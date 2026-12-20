@@ -12,6 +12,7 @@ logs/
 release/
 release-local/
 release-*/
+portable-runtime-backup-*/
 coverage/
 *.log
 *.db
