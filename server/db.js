@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { DATA_DIR, STORAGE_DIR } from './env.js';
 import { dataPath, ensureDir, nowIso, jsonParse, storagePath } from './util.js';
 import { createStatementCache } from './query-cache.js';
-import { generateUserUuid } from './userUuid.js';
+import { generateUserUuid, isUserUuid } from './userUuid.js';
 
 ensureDir(DATA_DIR);
 ensureDir(STORAGE_DIR);
@@ -339,12 +339,12 @@ ensureColumn('users', 'last_login_ip', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('activity_logs', 'ip', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('users', 'uuid', 'TEXT');
 {
-  const missing = db.prepare("SELECT id FROM users WHERE uuid IS NULL OR trim(uuid) = ''").all();
-  const exists = db.prepare('SELECT id FROM users WHERE uuid = ?');
+  const rows = db.prepare('SELECT id, uuid FROM users ORDER BY id').all();
+  const exists = db.prepare('SELECT id FROM users WHERE uuid = ? AND id != ?');
   const update = db.prepare('UPDATE users SET uuid = ? WHERE id = ?');
-  for (const row of missing) {
-    let uuid = generateUserUuid();
-    while (exists.get(uuid)) uuid = generateUserUuid();
+  for (const row of rows) {
+    if (isUserUuid(row.uuid)) continue;
+    const uuid = generateUserUuid({ isTaken: (candidate) => Boolean(exists.get(candidate, row.id)) });
     update.run(uuid, row.id);
   }
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uuid ON users(uuid)');

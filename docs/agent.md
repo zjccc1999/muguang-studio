@@ -95,7 +95,7 @@ node scripts/configure-agent.mjs --data-home ./runtime --allow-generation --outp
 
 ## 用户 UUID 与批量上传素材
 
-每个用户都有独立的 `uuid`。新账号默认生成标准 UUID v4；管理员新建或编辑成员时也可以传入自定义 UUID，要求长度为 **4–64 位**，仅允许字母、数字、下划线和连字符，保存时转为小写并检查全局唯一。旧数据库升级后会在启动时自动补齐已有用户的 UUID。`/api/auth/me`、`/api/auth/login`、成员列表与管理接口都会返回该字段。
+每个用户都有独立的 `uuid`，界面显示为“用户 ID”。新账号默认生成 4 位随机数字，空间不足时自动扩展到最多 8 位；管理员新建或编辑成员时也可以传入自定义用户 ID，要求长度为 **4–8 位数字**并检查全局唯一。旧数据库升级后会在启动时把旧的缺失值或长 UUID 自动替换为短数字 ID。`/api/auth/me`、`/api/auth/login`、成员列表与管理接口都会返回该字段。普通用户可在右上角头像菜单看到并复制自己的用户 ID。
 
 - 每个已启用的登录账号可以通过 `GET/POST /api/agent-keys` 管理自己的 Agent API Key，`DELETE /api/agent-keys/{id}` 撤销自己的 Key。管理员仍可使用 `/api/admin/agent-keys`，创建时额外传 `userId` 即可为指定用户签发。
 - 创建 Key 的响应包含 `key.userId` 与 `key.userUuid`。Bearer `mgk_` Key 访问 `/api/agent/v1/capabilities` 时会返回所属用户的 `userUuid`。完整 token 仅创建时返回一次。

@@ -28,6 +28,10 @@
 .user-dropdown-head div { display: flex; flex-direction: column; line-height: 1.35; min-width: 0; }
 .user-dropdown-head strong { font-size: 13.5px; }
 .user-dropdown-head span { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.user-dropdown-id { display: flex; align-items: center; gap: 5px; padding: 4px 8px 9px; margin-bottom: 5px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.user-dropdown-id strong { color: var(--ink-2); font-weight: 650; letter-spacing: .03em; }
+.user-id-copy { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: none; border-radius: 6px; background: transparent; color: var(--muted); padding: 0; }
+.user-id-copy:hover { background: #f3f5fa; color: var(--primary-strong); }
 .user-dropdown-role { font-size: 11px; color: var(--primary-strong); background: var(--primary-soft); padding: 6px 9px; border-radius: 8px; margin: 2px 0 6px; }
 .user-dropdown-item { width: 100%; display: flex; align-items: center; gap: 8px; border: none; background: transparent; padding: 9px 9px; border-radius: 8px; font-size: 13px; color: var(--ink-2); font-weight: 550; }
 .user-dropdown-item:hover { background: #f4f6fa; }

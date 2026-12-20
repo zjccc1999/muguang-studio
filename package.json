@@ -1,6 +1,6 @@
 {
   "name": "muguang-studio",
-  "version": "2.0.6",
+  "version": "2.0.7",
   "private": true,
   "type": "module",
   "description": "幕光 AI · 本地短剧视频生成工作台与管理后台",

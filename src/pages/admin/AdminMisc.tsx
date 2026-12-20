@@ -300,7 +300,7 @@ export function AdminUsers() {
   function openEdit(u: User) { setEditing(u); setForm({ uuid: u.uuid || '', name: u.name, email: u.email, password: '', role: u.role, status: u.status, credits: u.credits, avatarColor: u.avatarColor }); setOpen(true); }
   async function save() {
     if (!form.name.trim() || !form.email.trim()) { notify('请填写姓名与邮箱', 'error'); return; }
-    if (form.uuid.trim() && form.uuid.trim().length < 4) { notify('用户 UUID 至少 4 位', 'error'); return; }
+    if (form.uuid.trim() && !/^[0-9]{4,8}$/.test(form.uuid.trim())) { notify('用户 ID 需为 4–8 位数字', 'error'); return; }
     if (!editing && form.password.length < 8) { notify('初始密码至少 8 位', 'error'); return; }
     if (editing && form.password && form.password.length < 8) { notify('新密码至少 8 位', 'error'); return; }
     setSaving(true);
@@ -325,7 +325,7 @@ export function AdminUsers() {
           <tbody>
             {users.map((u) => (
               <tr key={u.id}>
-                <td><div className="user-cell"><button type="button" className="user-avatar-btn" title={`查看 ${u.name} 的操作记录`} aria-label={`查看 ${u.name} 的操作记录`} onClick={() => setViewingUser(u)}><span className="avatar" style={{ background: u.avatarColor, width: 36, height: 36, fontSize: 15 }}>{Array.from(u.name)[0]}</span><span className="avatar-activity-dot"><Activity size={10}/></span></button><div><strong>{u.name}{u.id === current?.id && <em className="self-chip">当前账号</em>}</strong><span>{u.email}</span>{u.uuid && <small className="block-muted mono" title="用户 UUID">UUID {u.uuid}</small>}</div></div></td>
+                <td><div className="user-cell"><button type="button" className="user-avatar-btn" title={`查看 ${u.name} 的操作记录`} aria-label={`查看 ${u.name} 的操作记录`} onClick={() => setViewingUser(u)}><span className="avatar" style={{ background: u.avatarColor, width: 36, height: 36, fontSize: 15 }}>{Array.from(u.name)[0]}</span><span className="avatar-activity-dot"><Activity size={10}/></span></button><div><strong>{u.name}{u.id === current?.id && <em className="self-chip">当前账号</em>}</strong><span>{u.email}</span>{u.uuid && <small className="block-muted mono" title="用户 ID">用户 ID: {u.uuid}</small>}</div></div></td>
                 <td><span className={`role-chip ${u.role}`}>{u.role === 'admin' ? <ShieldCheck size={13}/> : <Users size={13}/>}{u.role === 'admin' ? '管理员' : '创作者'}</span></td>
                 <td><strong>{formatCredits(u.credits)}</strong><small className="block-muted">{creditsToYuan(u.credits)}</small></td>
                 <td><span className="muted small">{u.projectCount || 0} 个项目 · {u.generationCount || 0} 个任务</span></td>
@@ -341,7 +341,7 @@ export function AdminUsers() {
         <div className="form-grid-2">
           <Field label="姓名" required><input className="input" value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} maxLength={30}/></Field>
           <Field label="邮箱" required><input className="input" value={form.email} disabled={Boolean(editing)} onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))} placeholder="name@muguang.local"/></Field>
-          <Field label="用户 UUID" hint="至少 4 位，支持字母、数字、下划线和连字符；留空自动生成"><input className="input mono" value={form.uuid} onChange={(e) => setForm((f) => ({ ...f, uuid: e.target.value }))} placeholder={editing ? '' : '留空自动生成'} maxLength={64}/></Field>
+          <Field label="用户 ID" hint="4–8 位数字，留空自动生成；也可手动指定唯一数字 ID"><input className="input mono" inputMode="numeric" pattern="[0-9]*" value={form.uuid} onChange={(e) => setForm((f) => ({ ...f, uuid: e.target.value }))} placeholder={editing ? '' : '留空自动生成'} maxLength={8}/></Field>
           <Field label={editing ? '重置密码（可选）' : '初始密码'} required={!editing} hint="至少 8 位，建议包含字母、数字与符号"><input className="input" type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} placeholder={editing ? '留空则不修改密码' : ''}/></Field>
           <Field label="可用算力"><input className="input" type="number" min={0} value={form.credits} onChange={(e) => setForm((f) => ({ ...f, credits: Number(e.target.value) || 0 }))}/></Field>
           <Field label="账号角色" hint="管理员可以配置 API 链接与密钥"><SelectMenu value={form.role} onChange={(v) => setForm((f) => ({ ...f, role: String(v) }))} options={[{ value: 'creator', label: '创作者', sublabel: '使用创作台、图片生成与内置技能' }, { value: 'admin', label: '管理员', sublabel: '额外拥有后台与全部配置权限' }]}/></Field>

@@ -7,16 +7,17 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { normalizeUserUuid, generateUserUuid, USER_UUID_MIN_LENGTH } from '../server/userUuid.js';
 
-const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const NUMERIC_ID = /^[0-9]{4,8}$/;
 
-test('user UUID normalization enforces four characters, allowed alphabet and a bounded length', () => {
+test('user ID normalization enforces 4 to 8 digits and the generator falls back to longer numeric IDs', () => {
   assert.equal(USER_UUID_MIN_LENGTH, 4);
-  assert.equal(normalizeUserUuid(' AbC4 '), 'abc4');
-  assert.equal(normalizeUserUuid('User-02_x'), 'user-02_x');
-  assert.match(generateUserUuid(), UUID_V4);
+  assert.equal(normalizeUserUuid(' 0293 '), '0293');
+  assert.equal(normalizeUserUuid('12345678'), '12345678');
   assert.equal(normalizeUserUuid('1234'), '1234');
-  for (const invalid of ['abc', '  123  ', 'ab c4', '用户一二', 'a/bcd', 'a'.repeat(65), '', null, undefined, 1234]) {
-    assert.throws(() => normalizeUserUuid(invalid), (error) => error.status === 400 && /4–64/.test(error.message));
+  assert.match(generateUserUuid(), /^[1-9][0-9]{3}$/);
+  assert.match(generateUserUuid({ isTaken: (candidate) => candidate.length === 4 }), /^[1-9][0-9]{4}$/);
+  for (const invalid of ['abc4', '123', '123456789', '12 34', '用户一二', '2014aa1c-90b9-44e7-8d4e-2960f478ce10', '', null, undefined, 1234]) {
+    assert.throws(() => normalizeUserUuid(invalid), (error) => error.status === 400 && /4–8/.test(error.message));
   }
 });
 
@@ -31,6 +32,7 @@ test('opening a legacy database backfills unique user UUIDs and keeps mapped use
   legacy.exec(`
     CREATE TABLE users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      uuid TEXT,
       name TEXT NOT NULL,
       email TEXT NOT NULL UNIQUE,
       password_hash TEXT NOT NULL,
@@ -45,9 +47,10 @@ test('opening a legacy database backfills unique user UUIDs and keeps mapped use
     );
   `);
   legacy.exec(`
-    INSERT INTO users (name, email, password_hash, role, created_at, updated_at) VALUES
-      ('旧管理员', 'legacy-admin@test.local', 'unused', 'admin', '2026-01-01', '2026-01-01'),
-      ('旧创作者', 'legacy-creator@test.local', 'unused', 'creator', '2026-01-01', '2026-01-01');
+    INSERT INTO users (uuid, name, email, password_hash, role, created_at, updated_at) VALUES
+      ('2014aa1c-90b9-44e7-8d4e-2960f478ce10', '旧管理员', 'legacy-admin@test.local', 'unused', 'admin', '2026-01-01', '2026-01-01'),
+      ('27226f6d-bbe8-4bfb-8336-b3094cd7ffad', '旧创作者', 'legacy-creator@test.local', 'unused', 'creator', '2026-01-01', '2026-01-01'),
+      ('2993', '短 ID 创作者', 'legacy-short@test.local', 'unused', 'creator', '2026-01-01', '2026-01-01');
   `);
   legacy.close();
 
@@ -66,9 +69,10 @@ test('opening a legacy database backfills unique user UUIDs and keeps mapped use
   });
 
   const rows = database.all('SELECT id, uuid FROM users ORDER BY id');
-  assert.equal(rows.length, 2);
-  assert.ok(rows.every((row) => UUID_V4.test(row.uuid)));
-  assert.notEqual(rows[0].uuid, rows[1].uuid);
+  assert.equal(rows.length, 3);
+  assert.ok(rows.every((row) => NUMERIC_ID.test(row.uuid)));
+  assert.equal(rows[2].uuid, '2993', 'an existing valid short numeric ID is preserved');
+  assert.equal(new Set(rows.map((row) => row.uuid)).size, 3);
   assert.equal(database.mapUser(database.one('SELECT * FROM users WHERE id = ?', rows[0].id)).uuid, rows[0].uuid);
   assert.equal(database.one("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'idx_users_uuid'").n, 1);
 });

@@ -1781,13 +1781,13 @@ app.post('/api/admin/users', requireAuth, requireAdmin, (req, res) => {
   const password = String(req.body?.password || '');
   const suppliedUuid = req.body?.uuid;
   const uuid = suppliedUuid === undefined || suppliedUuid === null || String(suppliedUuid).trim() === ''
-    ? generateUserUuid()
+    ? generateUserUuid({ isTaken: (candidate) => Boolean(one('SELECT id FROM users WHERE uuid = ?', candidate)) })
     : normalizeUserUuid(suppliedUuid);
   assert(name.length >= 1 && name.length <= 30, '姓名需为 1–30 个字符');
   assert(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), '请输入有效邮箱');
   assert(password.length >= 8, '初始密码至少 8 位');
   assert(!one('SELECT id FROM users WHERE lower(email) = ?', email), '该邮箱已被使用');
-  assert(!one('SELECT id FROM users WHERE lower(uuid) = ?', uuid), '用户 UUID 已被使用', 409);
+  assert(!one('SELECT id FROM users WHERE uuid = ?', uuid), '用户 ID 已被使用', 409);
   const role = req.body?.role === 'admin' ? 'admin' : 'creator';
   const credits = Math.max(0, toInt(req.body?.credits, 10000));
   const color = /^#[0-9a-fA-F]{6}$/.test(req.body?.avatarColor || '') ? req.body.avatarColor : '#4263ff';
@@ -1796,7 +1796,7 @@ app.post('/api/admin/users', requireAuth, requireAdmin, (req, res) => {
     `INSERT INTO users (uuid, name, email, password_hash, role, status, credits, avatar_color, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
     uuid, name, email, hashPassword(password), role, credits, color, now, now
   ).lastInsertRowid);
-  logFromReq(req, '新建成员账号', 'user', String(id), `${name} · ${role} · UUID ${uuid}`);
+  logFromReq(req, '新建成员账号', 'user', String(id), `${name} · ${role} · 用户 ID ${uuid}`);
   res.status(201).json({ user: freshUser(id) });
 });
 
@@ -1809,7 +1809,7 @@ app.patch('/api/admin/users/:id', requireAuth, requireAdmin, (req, res) => {
   const push = (col, val) => { fields.push(`${col} = ?`); params.push(val); };
   if (req.body.uuid !== undefined) {
     const uuid = normalizeUserUuid(req.body.uuid);
-    assert(!one('SELECT id FROM users WHERE lower(uuid) = ? AND id != ?', uuid, id), '用户 UUID 已被使用', 409);
+    assert(!one('SELECT id FROM users WHERE uuid = ? AND id != ?', uuid, id), '用户 ID 已被使用', 409);
     push('uuid', uuid);
   }
   if (req.body.name !== undefined) {

@@ -81,7 +81,7 @@ test('user UUIDs bind to per-user Agent keys and batch asset uploads', { timeout
   });
   assert.equal(login.response.status, 200);
   adminToken = login.json.token;
-  assert.match(login.json.user.uuid, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.match(login.json.user.uuid, /^[1-9][0-9]{3}$/);
   const me = await request('/api/auth/me');
   assert.equal(me.json.user.uuid, login.json.user.uuid);
 
@@ -89,29 +89,29 @@ test('user UUIDs bind to per-user Agent keys and batch asset uploads', { timeout
     name: '批量创作者', email: 'creator@test.local', password: 'fixture-creator-password-123',
     role: 'creator', credits: 1000
   };
-  for (const uuid of ['abc', 'ab c4', '用户一二', 'a/bcd']) {
+  for (const uuid of ['abc', '123', '123456789', '4293a', '用户一二', '2014aa1c-90b9-44e7-8d4e-2960f478ce10']) {
     const bad = await request('/api/admin/users', { method: 'POST', body: { ...userPayload, email: `bad-${Math.random()}@test.local`, uuid } });
     assert.equal(bad.response.status, 400, `invalid UUID accepted: ${uuid}`);
-    assert.match(bad.json.error, /4–64/);
+    assert.match(bad.json.error, /4–8/);
   }
-  const creator = await request('/api/admin/users', { method: 'POST', body: { ...userPayload, uuid: ' AbC4 ' } });
+  const creator = await request('/api/admin/users', { method: 'POST', body: { ...userPayload, uuid: ' 4293 ' } });
   assert.equal(creator.response.status, 201);
-  assert.equal(creator.json.user.uuid, 'abc4', 'four-character UUID is accepted and normalized');
+  assert.equal(creator.json.user.uuid, '4293', 'four-digit user ID is accepted');
   const duplicate = await request('/api/admin/users', {
-    method: 'POST', body: { ...userPayload, email: 'duplicate@test.local', uuid: 'ABC4' }
+    method: 'POST', body: { ...userPayload, email: 'duplicate@test.local', uuid: '4293' }
   });
   assert.equal(duplicate.response.status, 409);
   const autoUser = await request('/api/admin/users', {
-    method: 'POST', body: { ...userPayload, name: '自动 UUID', email: 'auto@test.local' }
+    method: 'POST', body: { ...userPayload, name: '自动 ID', email: 'auto@test.local' }
   });
   assert.equal(autoUser.response.status, 201);
   assert.notEqual(autoUser.json.user.uuid, creator.json.user.uuid);
-  assert.match(autoUser.json.user.uuid, /^[0-9a-f-]{36}$/);
+  assert.match(autoUser.json.user.uuid, /^[1-9][0-9]{3}$/);
   assert.equal((await request(`/api/admin/users/${autoUser.json.user.id}`, { method: 'PATCH', body: { uuid: 'abc' } })).response.status, 400);
-  assert.equal((await request(`/api/admin/users/${autoUser.json.user.id}`, { method: 'PATCH', body: { uuid: 'abc4' } })).response.status, 409);
-  const patchedUser = await request(`/api/admin/users/${autoUser.json.user.id}`, { method: 'PATCH', body: { uuid: 'User-02' } });
+  assert.equal((await request(`/api/admin/users/${autoUser.json.user.id}`, { method: 'PATCH', body: { uuid: '4293' } })).response.status, 409);
+  const patchedUser = await request(`/api/admin/users/${autoUser.json.user.id}`, { method: 'PATCH', body: { uuid: ' 8821 ' } });
   assert.equal(patchedUser.response.status, 200);
-  assert.equal(patchedUser.json.user.uuid, 'user-02');
+  assert.equal(patchedUser.json.user.uuid, '8821');
 
   const project = await request('/api/projects', { method: 'POST', body: { title: '批量上传验收项目' } });
   assert.equal(project.response.status, 201);
@@ -122,24 +122,24 @@ test('user UUIDs bind to per-user Agent keys and batch asset uploads', { timeout
   });
   assert.equal(creatorLogin.response.status, 200);
   const creatorToken = creatorLogin.json.token;
-  assert.equal((await request('/api/agent-keys', { token: creatorToken })).json.userUuid, 'abc4');
+  assert.equal((await request('/api/agent-keys', { token: creatorToken })).json.userUuid, '4293');
   const creatorKey = await request('/api/agent-keys', {
     method: 'POST', token: creatorToken, body: { name: '批量上传创作者', scopes: ['read', 'write'] }
   });
   assert.equal(creatorKey.response.status, 201);
   assert.equal(creatorKey.json.key.userId, creator.json.user.id);
-  assert.equal(creatorKey.json.key.userUuid, 'abc4');
+  assert.equal(creatorKey.json.key.userUuid, '4293');
   const creatorTokenKey = creatorKey.json.token;
   assert.match(creatorTokenKey, /^mgk_/);
   const capabilities = await request('/api/agent/v1/capabilities', { token: creatorTokenKey });
-  assert.equal(capabilities.json.userUuid, 'abc4');
+  assert.equal(capabilities.json.userUuid, '4293');
 
   const delegatedKey = await request('/api/admin/agent-keys', {
     method: 'POST', body: { userId: autoUser.json.user.id, name: '管理员代发 Key', scopes: ['read', 'write'] }
   });
   assert.equal(delegatedKey.response.status, 201);
   assert.equal(delegatedKey.json.key.userId, autoUser.json.user.id);
-  assert.equal(delegatedKey.json.key.userUuid, 'user-02');
+  assert.equal(delegatedKey.json.key.userUuid, '8821');
   const userTwoKey = delegatedKey.json.token;
   const readOnlyKey = await request('/api/agent-keys', {
     method: 'POST', token: creatorToken, body: { name: '只读', scopes: ['read'] }

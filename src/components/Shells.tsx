@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Bell, ChevronDown, Coins, FolderKanban, Home, Images, LayoutDashboard, ListChecks, LogOut,
+  Bell, Check, ChevronDown, Coins, Copy, FolderKanban, Home, Images, LayoutDashboard, ListChecks, LogOut,
   Cable, Settings, Sparkles, Users, ScrollText, ShieldCheck, ArrowLeft, Clapperboard, ImagePlus, BrainCircuit
 } from 'lucide-react';
 import { useApp } from '../context';
 import { useClickOutside } from '../hooks';
-import { formatCredits } from '../utils';
+import { copyText, formatCredits } from '../utils';
 import { Avatar } from './ui';
 import { TASK_ROUTES } from '../taskRoutes';
 
@@ -48,11 +48,23 @@ const userNav = [
 export function AppShell() {
   const { user, logout, notify } = useApp();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [idCopied, setIdCopied] = useState(false);
   const menuRef = useClickOutside<HTMLDivElement>(() => setMenuOpen(false));
   const navigate = useNavigate();
   const location = useLocation();
-  useEffect(() => { setMenuOpen(false); }, [location.pathname]);
+  useEffect(() => { setMenuOpen(false); setIdCopied(false); }, [location.pathname]);
   if (!user) return null;
+  async function copyUserId() {
+    if (!user.uuid) return;
+    try {
+      await copyText(user.uuid);
+      setIdCopied(true);
+      notify('用户 ID 已复制', 'info');
+      window.setTimeout(() => setIdCopied(false), 1600);
+    } catch {
+      notify('复制失败，请手动选择用户 ID', 'error');
+    }
+  }
   async function handleLogout() {
     await logout();
     notify('已安全退出登录', 'info');
@@ -89,6 +101,10 @@ export function AppShell() {
                   <div className="user-dropdown-head">
                     <Avatar name={user.name} color={user.avatarColor} size={38}/>
                     <div><strong>{user.name}</strong><span>{user.email}</span></div>
+                  </div>
+                  <div className="user-dropdown-id">
+                    <span>用户 ID: <strong className="mono">{user.uuid || '—'}</strong></span>
+                    {user.uuid && <button type="button" className="user-id-copy" onClick={copyUserId} title={idCopied ? '已复制' : '复制用户 ID'} aria-label={idCopied ? '用户 ID 已复制' : '复制用户 ID'}>{idCopied ? <Check size={13}/> : <Copy size={13}/>}</button>}
                   </div>
                   <div className="user-dropdown-role">{user.role === 'admin' ? '管理员 · 可进入管理后台' : '创作者 · 本地创作成员'}</div>
                   {user.role === 'admin' && (
