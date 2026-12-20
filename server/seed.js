@@ -53,7 +53,8 @@ function seedUsers() {
     run(
       `INSERT INTO users (uuid, name, email, password_hash, role, status, credits, avatar_color, created_at, updated_at)
        VALUES (?, ?, ?, ?, 'creator', 'active', 20000, '#e06645', ?, ?)`,
-      nextUuid(), process.env.APP_DEMO_EMAIL || 'creator@muguang.local', hashPassword(process.env.APP_DEMO_PASSWORD || crypto.randomBytes(18).toString('base64url')), now, now
+      nextUuid(), process.env.APP_DEMO_NAME || '演示创作者', process.env.APP_DEMO_EMAIL || 'creator@muguang.local',
+      hashPassword(process.env.APP_DEMO_PASSWORD || crypto.randomBytes(18).toString('base64url')), now, now
     );
   }
   return adminId;

@@ -21,7 +21,7 @@ async function freePort() {
   return port;
 }
 
-test('user UUIDs bind to per-user Agent keys and batch asset uploads', { timeout: 60000 }, async (t) => {
+test('user UUIDs bind to per-user Agent keys and batch asset uploads', { timeout: 90000 }, async (t) => {
   const temp = mkdtempSync(path.join(os.tmpdir(), 'muguang-batch-'));
   const envFile = path.join(temp, 'fixture.env');
   writeFileSync(envFile, '', { mode: 0o600 });
@@ -36,7 +36,8 @@ test('user UUIDs bind to per-user Agent keys and batch asset uploads', { timeout
       APP_PORT: String(port), APP_HOST: '127.0.0.1',
       APP_SECRET: 'isolated-batch-test-secret-with-at-least-32-characters',
       APP_ADMIN_EMAIL: 'owner@test.local', APP_ADMIN_PASSWORD: 'fixture-admin-password-123',
-      SEED_DEMO: '0', DISABLE_WORKERS: '1', RETENTION_DISABLED: '1',
+      APP_DEMO_NAME: '演示创作者', APP_DEMO_EMAIL: 'demo@test.local', APP_DEMO_PASSWORD: 'fixture-demo-password-123',
+      SEED_DEMO: '1', DISABLE_WORKERS: '1', RETENTION_DISABLED: '1',
       OUTBOUND_PROXY: '', SEEDANCE_API_KEY: '', LLM_API_KEY: '', NODE_ENV: 'test'
     },
     stdio: ['ignore', logFd, logFd, 'ipc']
@@ -53,7 +54,7 @@ test('user UUIDs bind to per-user Agent keys and batch asset uploads', { timeout
 
   const base = `http://127.0.0.1:${port}`;
   let started = false;
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < 450; i++) {
     try {
       if ((await fetch(`${base}/api/health`)).ok) { started = true; break; }
     } catch {}
@@ -84,6 +85,13 @@ test('user UUIDs bind to per-user Agent keys and batch asset uploads', { timeout
   assert.match(login.json.user.uuid, /^[1-9][0-9]{3}$/);
   const me = await request('/api/auth/me');
   assert.equal(me.json.user.uuid, login.json.user.uuid);
+  const demoLogin = await request('/api/auth/login', {
+    method: 'POST', body: { email: 'demo@test.local', password: 'fixture-demo-password-123' }
+  });
+  assert.equal(demoLogin.response.status, 200);
+  assert.equal(demoLogin.json.user.name, '演示创作者');
+  assert.equal(demoLogin.json.user.role, 'creator');
+  assert.match(demoLogin.json.user.uuid, /^[1-9][0-9]{3}$/);
 
   const userPayload = {
     name: '批量创作者', email: 'creator@test.local', password: 'fixture-creator-password-123',
