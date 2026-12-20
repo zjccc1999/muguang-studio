@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { ROOT } from './env.js';
 import { all, one, run, mapSkill, getSetting, setSetting } from './db.js';
 import { nowIso } from './util.js';
@@ -34,6 +35,10 @@ function loadFlovaContent() {
     parts.push(`\n\n===== 必读参考：${title} · references/${file} =====\n`, fs.readFileSync(path.join(base, 'references', file), 'utf8'));
   }
   return parts.join('\n');
+}
+
+export function skillContentFingerprint(content) {
+  return crypto.createHash('sha256').update(String(content || '').replace(/\r\n/g, '\n')).digest('hex');
 }
 
 const BUILTIN_DEFS = [
@@ -73,7 +78,7 @@ const BUILTIN_DEFS = [
 ];
 
 export function seedBuiltinSkills() {
-  if (getSetting('skills_seeded_v1', '') === '1') { upgradeFlovaLatest(); return; }
+  if (getSetting('skills_seeded_v1', '') === '1') { syncFlovaBuiltin(); return; }
   const now = nowIso();
   let order = 1;
   for (const def of BUILTIN_DEFS) {
@@ -91,20 +96,38 @@ export function seedBuiltinSkills() {
   }
   setSetting('skills_seeded_v1', '1');
   setSetting('flova_45s_seeded_v1', '1');
+  setSetting('flova_builtin_fingerprint', skillContentFingerprint(loadFlovaContent()));
 }
 
-function upgradeFlovaLatest() {
-  if (getSetting('flova_45s_seeded_v1', '') === '1') return;
+export function syncFlovaBuiltin() {
   const existing = one("SELECT * FROM skills WHERE key = 'flova_emotion_director'");
-  if (!existing) { setSetting('flova_45s_seeded_v1', '1'); return; }
+  if (!existing) return false;
+  let content;
+  try { content = loadFlovaContent(); }
+  catch (error) { console.warn('[skills] load Flova builtin failed:', error?.message); return false; }
+  const fingerprint = skillContentFingerprint(content);
+  const appliedFingerprint = getSetting('flova_builtin_fingerprint', '');
+  if (appliedFingerprint === fingerprint) return false;
+  const currentFingerprint = skillContentFingerprint(existing.content);
+  if (appliedFingerprint && currentFingerprint !== appliedFingerprint) {
+    setSetting('flova_builtin_fingerprint', fingerprint);
+    console.log('[skills] Flova 内置技能存在管理员自定义内容，已保留当前版本');
+    return false;
+  }
   const def = BUILTIN_DEFS.find((d) => d.key === 'flova_emotion_director');
-  const content = loadFlovaContent();
-  run(
-    `UPDATE skills SET name = ?, short_name = ?, badge = ?, description = ?, task_label = ?, task_placeholder = ?, default_instruction = ?, fields_json = ?, content = ?, builtin = 1, updated_at = ? WHERE id = ?`,
-    def.name, def.short_name, def.badge, def.description, def.task_label, def.task_placeholder, def.default_instruction, JSON.stringify(def.fields), content, nowIso(), existing.id
-  );
+  const refreshMetadata = getSetting('flova_45s_seeded_v1', '') !== '1';
+  if (refreshMetadata) {
+    run(
+      `UPDATE skills SET name = ?, short_name = ?, badge = ?, description = ?, task_label = ?, task_placeholder = ?, default_instruction = ?, fields_json = ?, content = ?, builtin = 1, updated_at = ? WHERE id = ?`,
+      def.name, def.short_name, def.badge, def.description, def.task_label, def.task_placeholder, def.default_instruction, JSON.stringify(def.fields), content, nowIso(), existing.id
+    );
+  } else {
+    run('UPDATE skills SET content = ?, updated_at = ? WHERE id = ?', content, nowIso(), existing.id);
+  }
   setSetting('flova_45s_seeded_v1', '1');
-  console.log(`[skills] Flova 情绪分镜导演已升级为最新 45 秒版（${content.length} 字符）`);
+  setSetting('flova_builtin_fingerprint', fingerprint);
+  console.log(`[skills] Flova 情绪分镜导演已${refreshMetadata ? '升级' : '同步'}为最新内置规范（${content.length} 字符）`);
+  return true;
 }
 
 export function listSkills(includeDisabled = false, includeContent = false) {
@@ -224,8 +247,8 @@ export function buildSkillPrompt({ skillKey, project, script, instruction, optio
       '3. 每段必须完整包含且按顺序输出：`前置提示词（参与生成视频）：` 及其后的照片级写实、电影级调色等共享提示词；`【设备】拍摄设备与参数：`；`【场景时段与光线】`；动态的 `【整体人物站位】`（写明视频开头与视频结束的可见站位）；`【拍摄设备】`；`【清晰度与比例】`；`【仿真人】`；`【解说剧形式】`；`【negative_prompt】`；`镜头1` … `镜头N`；`【角色资产映射】`；`【场景资产映射】`；`【道具资产映射】`；以及 `后置提示词（参与生成视频）：` 后的 `【角色外观一致性】`。',
       '4. 每个镜头严格是连续的 `【景别】`、`【运镜】`、`【画面内容】`、`【台词】` 四行，不得缺行、换序或增写字段。画面内容只写该镜头实际能拍到的动作、视线、表演、空间、光线或道具，写清重要人物相对摄影机的身体朝向、可见脸部范围与视线目标；特写只写入画主体及其可见动作，手部特写必须写明手的主人、左右手、所持物件与画框裁切边界，禁止描写未入画角色的表演。',
       `5. 画幅只能有一个权威值，并与「${aspect}」保持一致：前置提示词之后【设备】中的画幅、【清晰度与比例】中的画幅，以及任何涉及画幅的字段都必须一致，不得同时出现多个画幅。`,
-      '6. 台词必须逐字保留剧本原文，不新增、不改写、不省略、不调换顺序，并按发生顺序准确归属说话角色；保留完整句义与原词序，只有为维持口型准确且能自然接续时才按规范转为画外余声；OS 要标记为内心独白且不张嘴；无台词镜头写 `【台词】：无（此时无人说话——沉默比台词沉重）`。',
-      '7. 按技能规范估算每句台词原语言的自然说话时间，并给可见动作、观察、停顿与反应留足时间，不堆砌持平的无信息反应镜头。情绪与表演从所附完整表演库中选取最贴近本场的少量条目取材，最终只写自然、可拍摄的可见行为，不出现情绪编号、肌肉名、强度档位或设计层术语。',
+      '6. 台词只取剧本原语言实际发声部分，逐字准确、不改写、不省略、不调换顺序，并按发生顺序归属说话角色；保留完整句义与原词序，只有为维持口型准确且能自然接续时才按规范转为画外余声；删除 `【字幕：...】`、中文字幕和翻译性括号，不写进台词行、不参与口型或时长计算，剧情要求的可见文字只写在画面内容并标明画面文字；OS 要标记为内心独白且不张嘴；无台词镜头写 `【台词】：无（此时无人说话——沉默比台词沉重）`。',
+      '7. 按原语言实际发声时长估算每句台词的说话时间。短剧、竖屏短剧或用户要求快节奏时，必须执行技能规范中的短剧快节奏模式：只按实际发声计时，动作与反应余量从紧，对白优先并镜，只把改变选择、揭示证据或产生笑点的反应单独切镜，不靠放慢表演或添加无效停顿凑时长；生成前抽查最长三条对白和每镜的 hold。一般场景仍为可见动作、观察与停顿留足时间，不堆砌无信息反应镜头。情绪与表演从所附完整表演库中选取最贴近本场的少量条目取材，最终只写自然、可拍摄的可见行为，不出现情绪编号、肌肉名、强度档位或设计层术语。',
       '8. 镜头调度、景别与运镜参考所附《景别与镜头语言》；多语言对白时长参考所附《多语言对白时长参考》。固定机位不得同时写推拉摇移；复合运镜要写清起点、路径、跟随对象与落幅构图。',
       '9. 只交付最终成片提示词正文：不写剧情分析、设计过程、自检表、镜头理由、开场白或总结，不使用代码围栏包裹整份输出。'
     ].join('\n');
