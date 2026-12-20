@@ -1,0 +1,13 @@
+{
+  "capturedAt": "2026-12-20T23:38:00+08:00",
+  "buildCommand": "node scripts/build.mjs",
+  "measurementCommand": "node:zlib.gzipSync(dist/assets/index-BRyPxY2i.js)",
+  "nodeVersion": "v24.18.0",
+  "viteVersion": "7.3.8",
+  "jsFile": "assets/index-BRyPxY2i.js",
+  "jsBytes": 1045548,
+  "jsGzipBytes": 309494,
+  "cssFile": "assets/index-Dks_Iqpp.css",
+  "cssBytes": 165358,
+  "notes": "Measured from the original production build before frontend changes. The original build has one JavaScript entry and no route splitting."
+}

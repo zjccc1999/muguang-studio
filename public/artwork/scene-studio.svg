@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 1200 820">
+    <defs>
+      <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#210b0b" stop-opacity="0"/><stop offset=".62" stop-color="#210b0b" stop-opacity=".12"/><stop offset="1" stop-color="#210b0b" stop-opacity=".94"/></linearGradient>
+      <filter id="grain" x="-10%" y="-10%" width="120%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.82" numOctaves="3" seed="17" result="n"/>
+    <feColorMatrix in="n" type="saturate" values="0"/>
+    <feComponentTransfer><feFuncA type="table" tableValues="0 0.16"/></feComponentTransfer>
+    <feBlend in="SourceGraphic" mode="soft-light"/>
+  </filter>
+    </defs>
+    <g filter="url(#grain)">
+      <rect x="0" y="0" width="1200" height="820" fill="#210b0b"/>
+      <rect x="720" y="86" width="386" height="440" fill="#173650" opacity=".85"/>
+      <rect x="746" y="110" width="334" height="392" fill="#6f231e" opacity=".9"/>
+      <path d="M746 502 L1080 110" stroke="#f17a4f" stroke-opacity=".22" stroke-width="2"/>
+      <ellipse cx="275" cy="278" rx="310" ry="230" fill="#ffd18c" opacity=".19"/>
+      <path d="M198 266 L252 148 L344 148 L398 266Z" fill="#ffd18c" opacity=".9"/>
+      <rect x="294" y="266" width="8" height="156" fill="#17110d"/>
+      <ellipse cx="298" cy="426" rx="74" ry="18" fill="#210b0b"/>
+      <rect x="0" y="562" width="1200" height="258" fill="#1b130f"/>
+      <rect x="0" y="562" width="1200" height="18" fill="#ffd18c" opacity=".23"/>
+      <rect x="98" y="456" width="418" height="106" rx="6" fill="#3e291c"/>
+      <rect x="128" y="310" width="16" height="250" fill="#2b1c14"/><rect x="334" y="334" width="14" height="226" fill="#2b1c14"/>
+      <rect x="158" y="350" width="80" height="86" rx="4" fill="#513424" opacity=".9"/><rect x="269" y="374" width="80" height="86" rx="4" fill="#102131" opacity=".9"/><rect x="380" y="350" width="80" height="86" rx="4" fill="#513424" opacity=".9"/><rect x="491" y="374" width="80" height="86" rx="4" fill="#102131" opacity=".9"/><rect x="602" y="350" width="80" height="86" rx="4" fill="#513424" opacity=".9"/><rect x="713" y="374" width="80" height="86" rx="4" fill="#102131" opacity=".9"/>
+      <g transform="translate(714 500)"><rect width="150" height="94" rx="12" fill="#0d1016"/><circle cx="62" cy="50" r="33" fill="#1b2430" stroke="#ffd18c" stroke-width="4"/><circle cx="62" cy="50" r="18" fill="#070b10"/><rect x="102" y="18" width="34" height="20" rx="4" fill="#26313d"/></g></g>
+    <rect width="1200" height="820" fill="url(#shade)"/>
+    <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+      <text x="52" y="72" fill="#fff4e8" opacity=".8" font-size="19" letter-spacing="4">SCENE · LOCATION REFERENCE</text>
+      <text x="52" y="738" fill="#fff4e8" font-family="'Noto Serif SC','SimSun',serif" font-weight="800" font-size="62">旧照相馆</text>
+      <text x="54" y="780" fill="#fff4e8" opacity=".68" font-size="21">电影感光影设定 · 16:9 参考画面</text>
+    </g>
+  </svg>

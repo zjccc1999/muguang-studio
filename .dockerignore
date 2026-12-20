@@ -1,0 +1,16 @@
+.env
+.git
+.gitignore
+node_modules
+dist
+data
+storage
+logs
+runtime
+.tmp
+便携版exe
+二进制版
+Docker版
+*.log
+*.zip
+*.tar.gz

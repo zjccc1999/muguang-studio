@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 1200 820">
+    <defs>
+      <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#07153f" stop-opacity="0"/><stop offset=".62" stop-color="#07153f" stop-opacity=".12"/><stop offset="1" stop-color="#07153f" stop-opacity=".94"/></linearGradient>
+      <filter id="grain" x="-10%" y="-10%" width="120%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.82" numOctaves="3" seed="17" result="n"/>
+    <feColorMatrix in="n" type="saturate" values="0"/>
+    <feComponentTransfer><feFuncA type="table" tableValues="0 0.16"/></feComponentTransfer>
+    <feBlend in="SourceGraphic" mode="soft-light"/>
+  </filter>
+    </defs>
+    <g filter="url(#grain)">
+      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#16264e"/><stop offset=".52" stop-color="#ae5d62"/><stop offset="1" stop-color="#f3b36f"/></linearGradient>
+      <rect width="1200" height="820" fill="url(#sky)"/>
+      <circle cx="880" cy="398" r="118" fill="#ffd795" opacity=".88"/>
+      <path d="M0 472 L100 430 L158 454 L248 384 L310 452 L420 422 L490 478 L600 436 L704 464 L790 406 L866 460 L962 420 L1040 448 L1112 388 L1200 432 L1200 820 L0 820Z" fill="#171c2d"/>
+      <rect x="18" y="498" width="6" height="8" fill="#ffd38a" opacity="0.35"/><rect x="89" y="541" width="6" height="8" fill="#ffd38a" opacity="0.5"/><rect x="160" y="584" width="6" height="8" fill="#ffd38a" opacity="0.6499999999999999"/><rect x="231" y="627" width="6" height="8" fill="#ffd38a" opacity="0.7999999999999999"/><rect x="302" y="520" width="6" height="8" fill="#ffd38a" opacity="0.35"/><rect x="373" y="563" width="6" height="8" fill="#ffd38a" opacity="0.5"/><rect x="444" y="606" width="6" height="8" fill="#ffd38a" opacity="0.6499999999999999"/><rect x="515" y="499" width="6" height="8" fill="#ffd38a" opacity="0.7999999999999999"/><rect x="586" y="542" width="6" height="8" fill="#ffd38a" opacity="0.35"/><rect x="657" y="585" width="6" height="8" fill="#ffd38a" opacity="0.5"/><rect x="728" y="628" width="6" height="8" fill="#ffd38a" opacity="0.6499999999999999"/><rect x="799" y="521" width="6" height="8" fill="#ffd38a" opacity="0.7999999999999999"/><rect x="870" y="564" width="6" height="8" fill="#ffd38a" opacity="0.35"/><rect x="941" y="607" width="6" height="8" fill="#ffd38a" opacity="0.5"/><rect x="1012" y="500" width="6" height="8" fill="#ffd38a" opacity="0.6499999999999999"/><rect x="1083" y="543" width="6" height="8" fill="#ffd38a" opacity="0.7999999999999999"/><rect x="1154" y="586" width="6" height="8" fill="#ffd38a" opacity="0.35"/><rect x="65" y="629" width="6" height="8" fill="#ffd38a" opacity="0.5"/><rect x="136" y="522" width="6" height="8" fill="#ffd38a" opacity="0.6499999999999999"/><rect x="207" y="565" width="6" height="8" fill="#ffd38a" opacity="0.7999999999999999"/><rect x="278" y="608" width="6" height="8" fill="#ffd38a" opacity="0.35"/><rect x="349" y="501" width="6" height="8" fill="#ffd38a" opacity="0.5"/><rect x="420" y="544" width="6" height="8" fill="#ffd38a" opacity="0.6499999999999999"/><rect x="491" y="587" width="6" height="8" fill="#ffd38a" opacity="0.7999999999999999"/><rect x="562" y="630" width="6" height="8" fill="#ffd38a" opacity="0.35"/><rect x="633" y="523" width="6" height="8" fill="#ffd38a" opacity="0.5"/><rect x="704" y="566" width="6" height="8" fill="#ffd38a" opacity="0.6499999999999999"/><rect x="775" y="609" width="6" height="8" fill="#ffd38a" opacity="0.7999999999999999"/><rect x="846" y="502" width="6" height="8" fill="#ffd38a" opacity="0.35"/><rect x="917" y="545" width="6" height="8" fill="#ffd38a" opacity="0.5"/><rect x="988" y="588" width="6" height="8" fill="#ffd38a" opacity="0.6499999999999999"/><rect x="1059" y="631" width="6" height="8" fill="#ffd38a" opacity="0.7999999999999999"/><rect x="1130" y="524" width="6" height="8" fill="#ffd38a" opacity="0.35"/><rect x="41" y="567" width="6" height="8" fill="#ffd38a" opacity="0.5"/><rect x="112" y="610" width="6" height="8" fill="#ffd38a" opacity="0.6499999999999999"/><rect x="183" y="503" width="6" height="8" fill="#ffd38a" opacity="0.7999999999999999"/>
+      <rect x="0" y="670" width="1200" height="150" fill="#0d1320"/>
+      <rect x="330" y="706" width="368" height="14" fill="#2d3447"/><rect x="352" y="720" width="12" height="84" fill="#22293b"/><rect x="664" y="720" width="12" height="84" fill="#22293b"/>
+      <g transform="translate(480 614)"><circle cx="0" cy="34" r="21" fill="#0c111d"/><path d="M-24 180 L-16 68 Q0 48 16 68 L26 180Z" fill="#0c111d"/><rect x="18" y="54" width="42" height="68" rx="5" fill="#0c111d"/><circle cx="43" cy="62" r="9" fill="#52617a"/></g></g>
+    <rect width="1200" height="820" fill="url(#shade)"/>
+    <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+      <text x="52" y="72" fill="#f4f6ff" opacity=".8" font-size="19" letter-spacing="4">SCENE · LOCATION REFERENCE</text>
+      <text x="52" y="738" fill="#f4f6ff" font-family="'Noto Serif SC','SimSun',serif" font-weight="800" font-size="62">天台夜色</text>
+      <text x="54" y="780" fill="#f4f6ff" opacity=".68" font-size="21">电影感光影设定 · 16:9 参考画面</text>
+    </g>
+  </svg>

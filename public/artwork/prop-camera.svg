@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="900" viewBox="0 0 900 900">
+    <defs>
+      <radialGradient id="bg" cx="50%" cy="44%" r="72%"><stop stop-color="#522366"/><stop offset=".62" stop-color="#160a25"/><stop offset="1" stop-color="#08070d"/></radialGradient>
+      <radialGradient id="spot" cx="50%" cy="42%" r="40%"><stop stop-color="#db73a7" stop-opacity=".55"/><stop offset="1" stop-color="#db73a7" stop-opacity="0"/></radialGradient>
+      <filter id="grain" x="-10%" y="-10%" width="120%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.82" numOctaves="3" seed="17" result="n"/>
+    <feColorMatrix in="n" type="saturate" values="0"/>
+    <feComponentTransfer><feFuncA type="table" tableValues="0 0.16"/></feComponentTransfer>
+    <feBlend in="SourceGraphic" mode="soft-light"/>
+  </filter>
+    </defs>
+    <rect width="900" height="900" fill="url(#bg)"/><rect width="900" height="900" fill="url(#spot)"/>
+    <g filter="url(#grain)"><rect x="220" y="284" width="460" height="322" rx="34" fill="#13161e" stroke="#ffca8f" stroke-opacity=".35" stroke-width="3"/>
+      <rect x="280" y="222" width="132" height="74" rx="14" fill="#1b202b"/>
+      <rect x="564" y="244" width="76" height="44" rx="10" fill="#ffca8f"/>
+      <circle cx="448" cy="446" r="138" fill="#0a0c11" stroke="#38414f" stroke-width="16"/>
+      <circle cx="448" cy="446" r="98" fill="#14233b" stroke="#db73a7" stroke-width="8"/>
+      <circle cx="448" cy="446" r="64" fill="#09111e"/><circle cx="420" cy="415" r="20" fill="#db73a7" opacity=".55"/>
+      <rect x="248" y="328" width="54" height="18" rx="7" fill="#ffca8f" opacity=".7"/></g>
+    <rect y="670" width="900" height="230" fill="#160a25" opacity=".6"/>
+    <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+      <text x="56" y="78" fill="#fff1f6" opacity=".78" font-size="20" letter-spacing="4">PROP · VINTAGE CAMERA</text>
+      <text x="56" y="806" fill="#fff1f6" font-family="'Noto Serif SC','SimSun',serif" font-weight="800" font-size="70">银盐相机</text>
+      <text x="842" y="800" text-anchor="end" fill="#ffca8f" font-size="18" letter-spacing="3">KEY OBJECT</text>
+    </g>
+  </svg>

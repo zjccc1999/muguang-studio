@@ -1,0 +1,4 @@
+interface:
+  display_name: "AI短剧资产设计师"
+  short_description: "生成人物五格、道具三视图与无人物45°俯视场景设定板提示词"
+  default_prompt: "使用 $ai-short-drama-asset-designer，根据我提供的角色、道具、场景或人物参考图，生成可直接使用的专业AI绘图提示词。"

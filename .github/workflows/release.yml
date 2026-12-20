@@ -1,0 +1,118 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            platform: windows
+            artifact: windows
+          - os: ubuntu-24.04
+            platform: linux
+            artifact: linux
+          - os: macos-14
+            platform: macos
+            artifact: macos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          architecture: ${{ matrix.platform == 'macos' && 'arm64' || 'x64' }}
+          cache: npm
+      - uses: actions/setup-dotnet@v4
+        if: matrix.platform == 'windows'
+        with:
+          dotnet-version: 8.0.x
+      - name: Assert macOS native architecture
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          test "$(node -p 'process.arch')" = "arm64"
+          test "$(uname -m)" = "arm64"
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Build release archive
+        run: node scripts/package-release.mjs --platform ${{ matrix.platform }} --out-dir release
+      - name: Install source package on target runner
+        if: matrix.platform != 'windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp_dir="$(mktemp -d)"
+          trap 'rm -rf "$temp_dir"' EXIT
+          archive="$(find release -maxdepth 1 -type f -name '*.tar.gz' -print -quit)"
+          test -n "$archive"
+          tar -xzf "$archive" -C "$temp_dir"
+          package_dir="$(find "$temp_dir" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$package_dir"
+          (
+            cd "$package_dir"
+            APP_DATA_HOME="$package_dir/runtime" MUGUANG_NO_BROWSER=1 sh scripts/install.sh
+            node -e "import('sharp').then(() => console.log('sharp native module loaded'))"
+          )
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: muguang-${{ matrix.artifact }}
+          path: release/*
+          if-no-files-found: error
+
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build --tag muguang-studio:release .
+      - name: Docker smoke test
+        run: |
+          docker run -d --name muguang-release -p 127.0.0.1:8787:8787 muguang-studio:release
+          for i in {1..30}; do curl --fail --silent http://127.0.0.1:8787/api/health && exit 0 || sleep 1; done
+          docker logs muguang-release
+          exit 1
+      - if: always()
+        run: docker rm -f muguang-release || true
+
+  publish:
+    needs: [package, docker]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          pattern: muguang-*
+          merge-multiple: true
+      - name: Create release checksums
+        shell: bash
+        run: |
+          cd release
+          sha256sum *.zip *.tar.gz 2>/dev/null | sort -k2 > SHA256SUMS.txt || true
+          cp ../scripts/install-release.sh .
+          cp ../scripts/install-release.ps1 .
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*.zip
+            release/*.tar.gz
+            release/*.exe
+            release/SHA256SUMS.txt
+            release/install-release.sh
+            release/install-release.ps1
+          generate_release_notes: true

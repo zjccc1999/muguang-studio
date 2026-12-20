@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="640" viewBox="0 0 1200 820">
+    <defs>
+      <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#081c1b" stop-opacity="0"/><stop offset=".62" stop-color="#081c1b" stop-opacity=".12"/><stop offset="1" stop-color="#081c1b" stop-opacity=".94"/></linearGradient>
+      <filter id="grain" x="-10%" y="-10%" width="120%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.82" numOctaves="3" seed="17" result="n"/>
+    <feColorMatrix in="n" type="saturate" values="0"/>
+    <feComponentTransfer><feFuncA type="table" tableValues="0 0.16"/></feComponentTransfer>
+    <feBlend in="SourceGraphic" mode="soft-light"/>
+  </filter>
+    </defs>
+    <g filter="url(#grain)">
+      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#69c4a2"/><stop offset="1" stop-color="#eed38a"/></linearGradient>
+      <rect width="1200" height="820" fill="url(#sky)"/>
+      <circle cx="994" cy="145" r="76" fill="#fff4ce" opacity=".8"/>
+      <rect x="118" y="226" width="674" height="470" fill="#f1d8b4"/>
+      <path d="M88 300 L164 214 H750 L822 300Z" fill="#7c3e2b"/>
+      <path d="M100 302 H810 V360 H100Z" fill="#cf6f54"/>
+      <path d="M100 302 h78 v62 q-39 30 -78 0 Z" fill="#a9503d"/><path d="M178 302 h78 v62 q-39 30 -78 0 Z" fill="#f7e4c6"/><path d="M256 302 h78 v62 q-39 30 -78 0 Z" fill="#a9503d"/><path d="M334 302 h78 v62 q-39 30 -78 0 Z" fill="#f7e4c6"/><path d="M412 302 h78 v62 q-39 30 -78 0 Z" fill="#a9503d"/><path d="M490 302 h78 v62 q-39 30 -78 0 Z" fill="#f7e4c6"/><path d="M568 302 h78 v62 q-39 30 -78 0 Z" fill="#a9503d"/><path d="M646 302 h78 v62 q-39 30 -78 0 Z" fill="#f7e4c6"/><path d="M724 302 h78 v62 q-39 30 -78 0 Z" fill="#a9503d"/>
+      <rect x="164" y="410" width="560" height="286" fill="#34251d"/>
+      <rect x="190" y="436" width="248" height="218" fill="#7ca7a3" opacity=".8"/>
+      <rect x="470" y="436" width="226" height="286" fill="#4a2e20"/>
+      <g fill="#f5c469"><circle cx="222" cy="470" r="15"/><circle cx="268" cy="488" r="15"/><circle cx="314" cy="470" r="15"/><circle cx="360" cy="488" r="15"/><circle cx="406" cy="470" r="15"/></g>
+      <rect x="0" y="686" width="1200" height="134" fill="#3c2a21"/>
+      <rect x="860" y="460" width="228" height="230" rx="8" fill="#2b1e18"/>
+      <rect x="878" y="482" width="192" height="148" fill="#61422e"/>
+      <text x="974" y="572" text-anchor="middle" font-family="'Noto Serif SC','SimSun',serif" font-size="42" fill="#ffe7b6">杂货铺</text></g>
+    <rect width="1200" height="820" fill="url(#shade)"/>
+    <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+      <text x="52" y="72" fill="#f4f7ee" opacity=".8" font-size="19" letter-spacing="4">SCENE · LOCATION REFERENCE</text>
+      <text x="52" y="738" fill="#f4f7ee" font-family="'Noto Serif SC','SimSun',serif" font-weight="800" font-size="62">外婆杂货铺</text>
+      <text x="54" y="780" fill="#f4f7ee" opacity=".68" font-size="21">电影感光影设定 · 16:9 参考画面</text>
+    </g>
+  </svg>

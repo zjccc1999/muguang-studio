@@ -1,0 +1,34 @@
+.style-picker { display: grid; grid-template-columns: minmax(0, 1fr) 228px; gap: 18px; min-height: 460px; }
+.style-picker-left { min-width: 0; }
+.style-cats { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 12px; }
+.style-cats button { border: 1px solid transparent; background: transparent; padding: 5px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.style-cats button:hover { background: #f3f5fa; color: var(--ink); }
+.style-cats button.is-active { background: #111b35; color: #fff; }
+.style-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 9px; max-height: 52vh; overflow-y: auto; padding: 2px 3px 4px 2px; }
+.style-card { border: 2px solid transparent; background: transparent; border-radius: 12px; padding: 0; overflow: hidden; aspect-ratio: 1.18; position: relative; text-align: left; transition: all .17s; }
+.style-card:hover { transform: translateY(-2px); }
+.style-card.is-selected { border-color: #f0b15c; box-shadow: 0 0 0 2px rgba(240,177,92,.22); }
+.style-card-img { position: absolute; inset: 0; background: #111a2d; }
+.style-card-img img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform .35s; }
+.style-card:hover img { transform: scale(1.06); }
+.style-card-tint { position: absolute; inset: 0; }
+.style-card-img strong { position: absolute; left: 8px; right: 8px; bottom: 7px; color: #fff; font-size: 12px; font-weight: 700; text-shadow: 0 1px 8px rgba(0,0,0,.5); z-index: 2; }
+.style-card-check { position: absolute; right: 6px; top: 6px; width: 22px; height: 22px; border-radius: 50%; background: #f0b15c; color: #2d1a06; display: inline-flex; align-items: center; justify-content: center; z-index: 3; box-shadow: 0 3px 8px rgba(0,0,0,.25); }
+.style-picker-side { border-left: 1px solid var(--line-2); padding-left: 16px; display: flex; flex-direction: column; gap: 11px; }
+.style-preview-big { position: relative; aspect-ratio: 1.25; border-radius: 12px; overflow: hidden; background: #101827; }
+.style-preview-big img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.style-preview-badge { position: absolute; left: 9px; top: 9px; background: rgba(8,12,24,.62); border: 1px solid; color: #fff; font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: 6px; backdrop-filter: blur(6px); }
+.style-side-copy h3 { font-family: var(--font-display); font-size: 19px; font-weight: 800; }
+.style-side-copy p { font-size: 11.5px; color: var(--muted); line-height: 1.65; margin-top: 4px; }
+.style-snippet-card { background: #111b35; color: #fff; border-radius: 10px; padding: 10px 11px; }
+.style-snippet-card span { font-size: 9.5px; color: rgba(255,255,255,.46); letter-spacing: .03em; }
+.style-snippet-card p { font-size: 11px; line-height: 1.7; color: rgba(255,255,255,.88); margin-top: 5px; }
+.style-side-note { display: flex; align-items: flex-start; gap: 5px; font-size: 10.5px; line-height: 1.55; color: var(--muted-2); margin-top: auto; }
+.style-side-note svg { flex-shrink: 0; margin-top: 2px; }
+.style-trigger-chip { display: inline-flex; align-items: center; gap: 4px; height: 23px; padding: 0 6px 0 7px; border-radius: 6px; background: #fff3e3; border: 1px solid #f4d4aa; color: #985717; font-size: 10.5px; font-weight: 650; white-space: nowrap; }
+.style-trigger-chip button { border: none; background: none; padding: 0; display: inline-flex; color: #a26424; }
+.style-trigger-chip button:hover { color: var(--red); }
+.style-trigger-btn { display: inline-flex; align-items: center; gap: 4px; height: 27px; padding: 0 9px; border-radius: 7px; border: 1px solid #f0d8b9; background: #fff8ef; color: #925618; font-size: 11px; font-weight: 650; white-space: nowrap; }
+.style-trigger-btn:hover { background: #fff1df; border-color: #e5b77b; }
+@media (max-width: 760px) { .style-picker { grid-template-columns: 1fr; } .style-picker-side { border-left: none; border-top: 1px solid var(--line-2); padding-left: 0; padding-top: 14px; } .style-grid { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 520px) { .style-grid { grid-template-columns: repeat(2, 1fr); } }

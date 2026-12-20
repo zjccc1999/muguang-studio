@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800" viewBox="0 0 820 1000">
+    <defs>
+      <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#071126"/><stop offset=".65" stop-color="#153f58"/><stop offset="1" stop-color="#071126"/></linearGradient>
+      <radialGradient id="rim" cx="68%" cy="33%" r="52%"><stop stop-color="#ffbd73" stop-opacity=".8"/><stop offset=".55" stop-color="#54c6d6" stop-opacity=".25"/><stop offset="1" stop-color="#54c6d6" stop-opacity="0"/></radialGradient>
+      <linearGradient id="skin" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f2cdb2"/><stop offset=".58" stop-color="#c18e78"/><stop offset="1" stop-color="#6a4250"/></linearGradient>
+      <linearGradient id="skinShade" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#071126" stop-opacity=".1"/><stop offset="1" stop-color="#071126" stop-opacity=".72"/></linearGradient>
+      <linearGradient id="bottom" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#071126" stop-opacity="0"/><stop offset="1" stop-color="#071126" stop-opacity=".94"/></linearGradient>
+      <filter id="grain" x="-10%" y="-10%" width="120%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.82" numOctaves="3" seed="17" result="n"/>
+    <feColorMatrix in="n" type="saturate" values="0"/>
+    <feComponentTransfer><feFuncA type="table" tableValues="0 0.16"/></feComponentTransfer>
+    <feBlend in="SourceGraphic" mode="soft-light"/>
+  </filter>
+    </defs>
+    <rect width="820" height="1000" fill="url(#bg)"/>
+    <rect width="820" height="1000" fill="url(#rim)"/>
+    <circle cx="625" cy="260" r="226" fill="none" stroke="#f6f1e7" stroke-opacity=".15"/>
+    <circle cx="625" cy="260" r="182" fill="none" stroke="#f6f1e7" stroke-opacity=".1"/>
+    <g filter="url(#grain)">
+      <path d="M218 1000 C214 760 264 622 344 584 L366 516 C388 544 430 544 452 516 L474 584 C552 622 602 764 596 1000Z" fill="#111722"/>
+       <path d="M366 516 L409 626 L452 516 L476 626 L410 742 L344 626Z" fill="#e9e2d5"/>
+       <path d="M218 1000 C226 790 266 650 338 600 L356 1000Z" fill="#54c6d6" opacity=".34"/>
+      <path d="M372 410 L450 410 L448 536 C430 562 390 562 372 536Z" fill="url(#skin)"/>
+      <path d="M275 402 C250 230 312 150 405 148 C510 148 560 228 522 420 C510 476 486 500 468 512 L470 388 C438 330 342 316 312 384 L306 512 C292 486 282 450 275 402Z" fill="#0a0c12"/>
+       <path d="M286 430 C272 500 292 552 328 590 L348 388 C332 340 306 352 286 430Z" fill="#0d1018"/>
+      <ellipse cx="410" cy="388" rx="98" ry="130" fill="url(#skin)"/>
+      <ellipse cx="410" cy="388" rx="98" ry="130" fill="url(#skinShade)"/>
+      <path d="M318 360 C348 300 460 286 503 356 C462 326 374 330 326 386Z" fill="#0c0d12"/>
+      <path d="M360 398 Q380 388 398 398 M432 398 Q450 388 470 398" fill="none" stroke="#30242a" stroke-width="5" stroke-linecap="round"/>
+      <ellipse cx="380" cy="408" rx="8" ry="5" fill="#181317"/><ellipse cx="450" cy="408" rx="8" ry="5" fill="#181317"/>
+      <path d="M409 410 L402 454 Q412 462 422 454" fill="none" stroke="#8e5f59" stroke-width="4" stroke-linecap="round" opacity=".75"/>
+      <path d="M382 478 Q410 492 440 476 Q412 500 382 478Z" fill="#9a535b"/>
+      <path d="M312 368 C352 300 460 290 508 360" fill="none" stroke="#ffbd73" stroke-opacity=".6" stroke-width="5" stroke-linecap="round"/>
+    </g>
+    <rect y="650" width="820" height="350" fill="url(#bottom)"/>
+    <g font-family="'Noto Sans SC','Microsoft YaHei',sans-serif">
+      <text x="48" y="80" fill="#f6f1e7" opacity=".74" font-size="20" letter-spacing="4">CHARACTER · 01</text>
+      <text x="48" y="866" fill="#f6f1e7" font-family="'Noto Serif SC','SimSun',serif" font-size="78" font-weight="800">林晚</text>
+      <line x1="50" y1="892" x2="168" y2="892" stroke="#ffbd73" stroke-width="3"/>
+      <text x="48" y="936" fill="#f6f1e7" opacity=".76" font-size="25">调查记者</text>
+      <text x="754" y="930" fill="#ffbd73" opacity=".8" font-size="18" text-anchor="end" letter-spacing="3">REFERENCE SHEET</text>
+    </g>
+  </svg>
