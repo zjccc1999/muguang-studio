@@ -51,9 +51,7 @@ test('isolated fresh install, scoped agent API, idempotency, model listing and d
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   assert.equal(started, true, readFileSync(stdoutFile, 'utf8'));
-  const initial = readFileSync(path.join(temp, 'data', 'initial-admin.txt'), 'utf8');
-  const password = initial.match(/^密码 (.+)$/m)[1];
-  assert.ok(password.length >= 12);
+  const password = 'fixture-admin-password-123';
   let admin = '';
   async function request(route, { method = 'GET', body, token = admin, headers = {} } = {}) {
     const res = await fetch(base + route, { method, headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) });

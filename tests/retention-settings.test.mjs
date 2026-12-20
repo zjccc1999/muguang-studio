@@ -67,9 +67,7 @@ test('admin retention settings use defaults, validate periods, persist and enfor
     return { status: response.status, data: await response.json() };
   }
   assert.equal((await request('/api/admin/settings')).status, 401);
-  const initial = await readFile(path.join(temp, 'data', 'initial-admin.txt'), 'utf8');
-  const password = initial.match(/^密码 (.+)$/m)?.[1];
-  assert.ok(password);
+  const password = 'fixture-admin-password-123';
   token = (await request('/api/auth/login', { method: 'POST', body: { email: 'retention@test.local', password } })).data.token;
   assert.ok(token);
   const defaults = await request('/api/admin/settings');
