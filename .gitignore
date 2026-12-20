@@ -33,3 +33,6 @@ tests/frontend/browser-round-*.mjs
 便携版exe/
 二进制版/
 Docker版/
+/bin/
+/muguang-go-*
+*.test

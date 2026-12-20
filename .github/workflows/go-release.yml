@@ -1,0 +1,191 @@
+name: Go Runtime Release
+
+on:
+  push:
+    tags:
+      - 'go-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+      - name: Run Go tests
+        run: go test ./...
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: windows
+            goarch: amd64
+            ext: .exe
+          - goos: windows
+            goarch: arm64
+            ext: .exe
+          - goos: linux
+            goarch: amd64
+            ext: ''
+          - goos: linux
+            goarch: arm64
+            ext: ''
+          - goos: darwin
+            goarch: amd64
+            ext: ''
+          - goos: darwin
+            goarch: arm64
+            ext: ''
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.mod
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/go-v* ]]; then
+            version="${GITHUB_REF_NAME#go-v}"
+          else
+            version="1.0.0"
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a stable tag named go-vMAJOR.MINOR.PATCH; got ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          output="dist/muguang-go-${GOOS}-${GOARCH}"
+          if [[ "$GOOS" == "windows" ]]; then
+            output="${output}.exe"
+          fi
+          CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath \
+            -ldflags "-s -w -X github.com/zjccc1999/muguang-studio/internal/version.Version=${VERSION}" \
+            -o "$output" ./cmd/muguang
+          test -s "$output"
+      - name: Upload ${{ matrix.goos }}-${{ matrix.goarch }} binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: muguang-go-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/muguang-go-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.ext }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/go-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: muguang-go-*
+          path: dist
+          merge-multiple: true
+      - name: Validate assets and create checksums
+        id: release
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#go-v}"
+          if [[ "$GITHUB_REF_NAME" != go-v* || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a stable tag named go-vMAJOR.MINOR.PATCH; got ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+          expected=(
+            muguang-go-windows-amd64.exe
+            muguang-go-windows-arm64.exe
+            muguang-go-linux-amd64
+            muguang-go-linux-arm64
+            muguang-go-darwin-amd64
+            muguang-go-darwin-arm64
+          )
+          cd dist
+          for file in "${expected[@]}"; do
+            if [[ ! -f "$file" ]]; then
+              echo "::error::Missing release asset: $file"
+              exit 1
+            fi
+          done
+          sha256sum muguang-go-* | LC_ALL=C sort -k2 > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          cd ..
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - name: Write release notes
+        shell: bash
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/go-release-notes.md"
+          {
+            printf '# Muguang Studio Go %s\n\n' "$VERSION"
+            cat <<'NOTES'
+          Go Runtime 是独立于 Node 版的发行、启动与守护层，保留现有 React 前端、Node API 与数据；它不是完整后端改写。
+
+          ## 下载资产
+
+          - Windows amd64：`muguang-go-windows-amd64.exe`
+          - Windows arm64：`muguang-go-windows-arm64.exe`
+          - Linux amd64 / arm64：`muguang-go-linux-amd64` / `muguang-go-linux-arm64`
+          - macOS（Darwin）amd64 / arm64：`muguang-go-darwin-amd64` / `muguang-go-darwin-arm64`
+          - 校验文件：`SHA256SUMS.txt`
+
+          所有二进制仅使用 Go 标准库，以 `CGO_ENABLED=0` 交叉编译。校验方法：在资产所在目录执行 `sha256sum --check SHA256SUMS.txt`；Windows PowerShell 可用 `Get-FileHash -Algorithm SHA256 .\muguang-go-windows-amd64.exe` 与校验文件对照。
+
+          ## 使用
+
+          Windows 便携包：将 `muguang-go-windows-amd64.exe` 放到现有 Node 便携包根目录，在包根目录运行即可作为新启动器。Linux/macOS：需要本机可用的 Node，并把现有应用代码按 `docs/go-runtime.md` 的候选布局放置。
+
+          ```sh
+          muguang version
+          muguang start --root <便携包根目录>
+          muguang status --root <便携包根目录>
+          muguang stop --root <便携包根目录>
+          muguang check-update
+          ```
+
+          `check-update` 只联网检查稳定 `go-vMAJOR.MINOR.PATCH` 发行版并报告当前版本、可用资产与下载地址，不会自动下载或替换二进制。
+
+          启动器只管理有归属记录的进程，不杀未知进程，也不自动更新。完整说明、环境变量与安全边界见仓库 `docs/go-runtime.md`。
+          NOTES
+          } > "$notes"
+          cat "$notes"
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" \
+            dist/muguang-go-* dist/SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Muguang Studio Go ${VERSION}" \
+            --notes-file "$RUNNER_TEMP/go-release-notes.md" \
+            --verify-tag \
+            --latest

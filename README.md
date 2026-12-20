@@ -4,6 +4,33 @@
 
 私有仓库位于 [zjccc1999/muguang-studio](https://github.com/zjccc1999/muguang-studio)，克隆和下载发行包需要有访问权限的 GitHub 身份。
 
+## Go Runtime 1.0.0（跨平台启动器）
+
+Go Runtime 是独立于 Node 版的 **1.0.0** 发行线，定位为跨平台便携启动器与守护进程：替代 Windows 原 C# `launch.exe` 的启动能力，并提供 Linux、macOS、Windows 的 amd64 / arm64 二进制。它**不是**把整个业务后端重写为 Go：React 前端、Express/Node 后端与 SQLite 数据兼容继续保留，后续可按模块渐进迁移。
+
+| 发行线 | 版本 | Release 标签 | 负责范围 |
+| --- | --- | --- | --- |
+| Node 全功能版 | v2.0.9 | `v*` | React 前端、Express/Node 后端、SQLite 数据与现有安装方式 |
+| Go Runtime 启动层 | 1.0.0 | `go-v1.0.0`（`go-v*`） | 拉起并守护现有 Node 应用、记录运行状态、检查新版本 |
+
+- **纯 Go 标准库**，以 `CGO_ENABLED=0` 交叉编译，六个资产：`muguang-go-windows-amd64.exe`、`muguang-go-windows-arm64.exe`、`muguang-go-linux-amd64`、`muguang-go-linux-arm64`、`muguang-go-darwin-amd64`、`muguang-go-darwin-arm64`。
+- **Windows 便携包**：把 `muguang-go-windows-amd64.exe` 放到现有便携包根目录（与 `app/`、`node/` 同级），在该目录运行即可，无需删除原 `launch.exe`。**Linux / macOS**：资产只有启动器，需要本机可用的 Node，并按 [Go Runtime 文档](docs/go-runtime.md) 的布局放置应用与 Node（如 `root/node/node`、`root/node/bin/node`）。
+- **自动发布**：[go-release.yml](.github/workflows/go-release.yml) 在推送 `go-v*` 标签后自动测试，在 Ubuntu 交叉编译六个平台、生成 `SHA256SUMS.txt`，再由 `GITHUB_TOKEN` 以 `github-actions[bot]` 身份发布 Go 版资产；与 Node 版 `v*` 发布流程相互独立，互不覆盖。
+
+```powershell
+.\muguang-go-windows-amd64.exe version
+.\muguang-go-windows-amd64.exe start --root . --port 8787 --no-browser
+.\muguang-go-windows-amd64.exe status --root . --json
+.\muguang-go-windows-amd64.exe stop --root .
+.\muguang-go-windows-amd64.exe check-update --json
+```
+
+- **CLI**：`muguang version`、`muguang start [--root DIR] [--port N] [--no-browser]`、`muguang stop [--root DIR]`、`muguang status [--root DIR] [--json]`、`muguang check-update [--json]`；兼容旧式 `--stop`、`--status`、`--help`、`--version`。
+- **环境变量**：`MUGUANG_ROOT` 指定根目录，`MUGUANG_NO_BROWSER=1` 关闭自动打开浏览器，`MUGUANG_PORT` / `APP_PORT` 指定端口，`MUGUANG_GITHUB_TOKEN` / `GITHUB_TOKEN` / `GH_TOKEN` 提供检查更新凭据。
+- **检查新版本**：`check-update` 只识别稳定的 `go-vX.Y.Z` Release（忽略 draft 与 prerelease），匹配当前 OS/arch 的资产及 SHA256 digest 并提示结果；**不会自动下载或替换**二进制。私有仓库需要预先配置 token、`gh` 或 `git` 凭据，命令不会输出凭据。
+
+完整布局、端口优先级与退出行为见 [Go Runtime 使用指南](docs/go-runtime.md)。
+
 ## 选择安装方式
 
 | 方式 | 启动入口 | 数据位置 |
