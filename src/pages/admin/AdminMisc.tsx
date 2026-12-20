@@ -471,8 +471,20 @@ export function AdminLogs() {
 export function AdminProjects() {
   const { notify } = useApp();
   const [projects, setProjects] = useState<Project[]>([]); const [loading, setLoading] = useState(true); const [search, setSearch] = useState('');
+  const [deleting, setDeleting] = useState<Project | null>(null); const [deleteBusy, setDeleteBusy] = useState(false);
   async function load() { try { const r = await api<{ projects: Project[] }>(`/projects${search.trim() ? `?search=${encodeURIComponent(search.trim())}` : ''}`); setProjects(r.projects); } catch (e: any) { notify(e.message, 'error'); } finally { setLoading(false); } }
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [search]);
+  async function confirmDelete() {
+    if (!deleting || deleteBusy) return;
+    setDeleteBusy(true);
+    try {
+      await del(`/projects/${deleting.id}`);
+      notify(`已删除《${deleting.title}》`);
+      setDeleting(null);
+      await load();
+    } catch (error: any) { notify(error.message, 'error'); }
+    finally { setDeleteBusy(false); }
+  }
   return (
     <div className="admin-page">
       <div className="assets-toolbar panel"><div className="assets-toolbar-row"><div><strong>全部短剧项目</strong><span className="muted small" style={{ marginLeft: 10 }}>共 {projects.length} 个 · 剧本工坊与视频创作台共用同一份项目数据</span></div><div className="toolbar-right"><div className="search-box"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索项目名称、题材或梗概"/></div><Link to="/projects?new=1" className="btn btn-primary btn-sm"><Plus size={15}/>新建项目</Link></div></div></div>
@@ -480,11 +492,12 @@ export function AdminProjects() {
         {loading ? <div className="page-loading inner"><Spinner size={20}/></div> : (
           <table className="admin-table">
             <thead><tr><th>项目</th><th>题材 / 画幅</th><th>分集与片段</th><th>成片进度</th><th>负责人</th><th>最近更新</th><th className="align-right">操作</th></tr></thead>
-            <tbody>{projects.map((p) => <tr key={p.id}><td><div className="user-cell"><div className="project-mini-cover"><Clapperboard size={17}/></div><div><strong>{p.title}</strong><span>{shortPrompt(p.synopsis, 40)}</span></div></div></td><td><strong>{p.genre}</strong><small className="block-muted">{p.aspectRatio} · {p.style}</small></td><td><span>{p.episodeCount} 集 · {p.shotCount} 个片段</span></td><td><div className="table-progress"><span><i style={{ width: `${Math.round(((p.readyCount || 0) / Math.max(1, p.shotCount || 1)) * 100)}%` }}/></span><small>{p.readyCount || 0}/{p.shotCount || 0}</small></div></td><td><span className="muted small">{p.ownerName || '—'}</span></td><td><StatusPill status={p.status}/><small className="block-muted">{timeAgo(p.updatedAt)}</small></td><td><div className="task-actions"><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-xs"><FileTextIcon/>剧本工坊</Link><Link to={`/projects/${p.id}/studio`} className="btn btn-secondary btn-xs"><Clapperboard size={13}/>视频台</Link></div></td></tr>)}</tbody>
+            <tbody>{projects.map((p) => <tr key={p.id}><td><div className="user-cell"><div className="project-mini-cover"><Clapperboard size={17}/></div><div><strong>{p.title}</strong><span>{shortPrompt(p.synopsis, 40)}</span></div></div></td><td><strong>{p.genre}</strong><small className="block-muted">{p.aspectRatio} · {p.style}</small></td><td><span>{p.episodeCount} 集 · {p.shotCount} 个片段</span></td><td><div className="table-progress"><span><i style={{ width: `${Math.round(((p.readyCount || 0) / Math.max(1, p.shotCount || 1)) * 100)}%` }}/></span><small>{p.readyCount || 0}/{p.shotCount || 0}</small></div></td><td><span className="muted small">{p.ownerName || '—'}</span></td><td><StatusPill status={p.status}/><small className="block-muted">{timeAgo(p.updatedAt)}</small></td><td><div className="task-actions"><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-xs"><FileTextIcon/>剧本工坊</Link><Link to={`/projects/${p.id}/studio`} className="btn btn-secondary btn-xs"><Clapperboard size={13}/>视频台</Link><button type="button" className="icon-btn soft danger-hover" title="删除项目" aria-label={`删除项目《${p.title}》`} onClick={() => setDeleting(p)}><Trash2 size={14}/></button></div></td></tr>)}</tbody>
           </table>
         )}
         {!loading && projects.length === 0 && <EmptyState compact title="没有找到项目" description="换一个关键词试试。"/>}
       </div>
+      <ConfirmDialog open={Boolean(deleting)} title="删除短剧项目" description={<>确定要删除《{deleting?.title}》吗？该项目的分集与片段会一并移除，已有生成成片会保留在任务中心。此操作不可撤销。</>} confirmText="确认删除" loading={deleteBusy} onClose={() => { if (!deleteBusy) setDeleting(null); }} onConfirm={confirmDelete}/>
     </div>
   );
 }
