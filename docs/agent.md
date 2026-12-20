@@ -93,6 +93,32 @@ node scripts/configure-agent.mjs --data-home ./runtime --allow-generation --outp
 
 生成新配置不会自动撤销旧 key。确认平台切换后按后文撤销旧 key。
 
+## 用户 UUID 与批量上传素材
+
+每个用户都有独立的 `uuid`。新账号默认生成标准 UUID v4；管理员新建或编辑成员时也可以传入自定义 UUID，要求长度为 **4–64 位**，仅允许字母、数字、下划线和连字符，保存时转为小写并检查全局唯一。旧数据库升级后会在启动时自动补齐已有用户的 UUID。`/api/auth/me`、`/api/auth/login`、成员列表与管理接口都会返回该字段。
+
+- 每个已启用的登录账号可以通过 `GET/POST /api/agent-keys` 管理自己的 Agent API Key，`DELETE /api/agent-keys/{id}` 撤销自己的 Key。管理员仍可使用 `/api/admin/agent-keys`，创建时额外传 `userId` 即可为指定用户签发。
+- 创建 Key 的响应包含 `key.userId` 与 `key.userUuid`。Bearer `mgk_` Key 访问 `/api/agent/v1/capabilities` 时会返回所属用户的 `userUuid`。完整 token 仅创建时返回一次。
+- 共享工作区模式不变；批量上传新建的素材 `createdBy` 始终取 Key 所属用户的 ID，不会接受请求体里的 `userId` 代替。
+
+批量入口是 `POST /api/agent/v1/assets/batch`，需要 `write` 权限，使用 `multipart/form-data`。`files` 可重复提交，一次最多 **50** 个文件，每个文件上限 **250MB**；支持位图、视频和音频，不允许 SVG。其他表单字段为 `projectId`、`category`（`character`、`scene`、`prop`、`voice`、`other`，省略为 `other`）、`tags` 和 `description`。`projectId` 若填写必须指向现存项目；素材名称取各文件的原始文件名。
+
+```sh
+curl -X POST http://127.0.0.1:8787/api/agent/v1/assets/batch \
+  -H "Authorization: Bearer $MUGUANG_API_KEY" \
+  -H "Idempotency-Key: batch-character-0001" \
+  -F "files=@角色甲_三视图.png" \
+  -F "files=@角色乙_三视图.png" \
+  -F "projectId=9" \
+  -F "category=character" \
+  -F "tags=东京,人物" \
+  -F "description=人物三视图批量导入"
+```
+
+全部成功返回 `201`，部分失败返回 `207`，全部失败返回 `422`。成功响应包含 `assets`、`uploaded`、`failed` 和 `errors`；单个失败不会回滚已成功入库的文件。请求体或分类校验失败、拒绝的请求会清理本次临时文件。OpenAPI 契约位于 `/api/openapi.json` 的 `/assets/batch`。
+
+Agent Key 调用时可附带 `Idempotency-Key`（8–128 位字母、数字、点、下划线、冒号或连字符）。相同 Key、相同文件内容与相同参数重试时返回原响应的状态码和 JSON，并带 `Idempotency-Replayed: true`，不会重复创建素材；同一个幂等键配不同文件或参数返回 `409 idempotency_conflict`。不传幂等键时不会去重。幂等记录按 API Key 隔离。
+
 ## 导入 Agent 平台
 
 支持 `mcpServers` JSON 的平台可导入生成文件，或者将 `muguang-studio` 条目合并到自己的 MCP 设置。DSH、Claude Desktop、Cursor、Cline、Roo Code 等平台的配置界面和文件位置不同，选择本地 `stdio` 类型并使用生成文件中的 `command`、`args`、`env` 即可。平台若支持只读环境 secret 引用，可把 `MUGUANG_API_KEY` 交给平台的 secret 管理。

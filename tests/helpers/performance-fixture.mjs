@@ -42,7 +42,7 @@ export function createPerformanceFixture({ projects = 80, generations = 12000, l
 
   for (const { database: target, withCurrentIndexes } of datasets) {
     const insertUsers = target.prepare(`INSERT INTO users
-      (name, email, password_hash, role, status, created_at, updated_at) VALUES (?, ?, '', 'creator', 'active', ?, ?)`);
+      (uuid, name, email, password_hash, role, status, created_at, updated_at) VALUES (?, ?, ?, '', 'creator', 'active', ?, ?)`);
     const insertProject = target.prepare(`INSERT INTO projects
       (title, synopsis, genre, style, aspect_ratio, cover_theme, cover_asset, status, owner_id,
        created_at, updated_at, script_text, script_filename, script_updated_at)
@@ -70,7 +70,7 @@ export function createPerformanceFixture({ projects = 80, generations = 12000, l
     try {
       const timestamp = '2026-12-20T12:00:00.000Z';
       for (let user = 1; user <= 40; user += 1) {
-        insertUsers.run(`Fixture user ${user}`, `fixture-${user}@example.test`, timestamp, timestamp);
+        insertUsers.run(`fixture-${String(user).padStart(4, '0')}`, `Fixture user ${user}`, `fixture-${user}@example.test`, timestamp, timestamp);
       }
 
       const projectIds = [];

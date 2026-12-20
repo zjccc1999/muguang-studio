@@ -10,6 +10,7 @@ import { ensureDir, nowIso, storagePath, fileExists, newId, jsonParse } from './
 import { characterSvg, sceneSvg, propSvg, svgToPng } from './art.js';
 import { renderDemoVideo } from './renderer.js';
 import { seedBuiltinSkills } from './skills.js';
+import { generateUserUuid } from './userUuid.js';
 
 const daysAgo = (days) => new Date(Date.now() - days * 86400000).toISOString();
 
@@ -38,9 +39,9 @@ function seedUsers() {
   const password = process.env.APP_ADMIN_PASSWORD || 'zjccc';
   if (password.length < 5) throw new Error('APP_ADMIN_PASSWORD 至少需要 5 个字符');
   const adminId = Number(run(
-    `INSERT INTO users (name, email, password_hash, role, status, credits, avatar_color, created_at, updated_at)
-     VALUES (?, ?, ?, 'admin', 'active', 50000, '#1d3fbf', ?, ?)`,
-    process.env.APP_ADMIN_NAME || '管理员', email, hashPassword(password), now, now
+    `INSERT INTO users (uuid, name, email, password_hash, role, status, credits, avatar_color, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'admin', 'active', 50000, '#1d3fbf', ?, ?)`,
+    generateUserUuid(), process.env.APP_ADMIN_NAME || '管理员', email, hashPassword(password), now, now
   ).lastInsertRowid);
   if (!process.env.APP_ADMIN_PASSWORD) {
     const file = path.join(DATA_DIR, 'initial-admin.txt');
@@ -49,9 +50,9 @@ function seedUsers() {
   }
   if (process.env.SEED_DEMO === '1') {
     run(
-      `INSERT INTO users (name, email, password_hash, role, status, credits, avatar_color, created_at, updated_at)
-       VALUES (?, ?, ?, 'creator', 'active', 20000, '#e06645', ?, ?)`,
-      process.env.APP_DEMO_EMAIL || 'creator@muguang.local', hashPassword(process.env.APP_DEMO_PASSWORD || crypto.randomBytes(18).toString('base64url')), now, now
+      `INSERT INTO users (uuid, name, email, password_hash, role, status, credits, avatar_color, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'creator', 'active', 20000, '#e06645', ?, ?)`,
+      generateUserUuid(), process.env.APP_DEMO_EMAIL || 'creator@muguang.local', hashPassword(process.env.APP_DEMO_PASSWORD || crypto.randomBytes(18).toString('base64url')), now, now
     );
   }
   return adminId;

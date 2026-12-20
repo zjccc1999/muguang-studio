@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { DATA_DIR, STORAGE_DIR } from './env.js';
 import { dataPath, ensureDir, nowIso, jsonParse, storagePath } from './util.js';
 import { createStatementCache } from './query-cache.js';
+import { generateUserUuid } from './userUuid.js';
 
 ensureDir(DATA_DIR);
 ensureDir(STORAGE_DIR);
@@ -17,6 +18,7 @@ db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeou
 db.exec(`
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
+  uuid TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
@@ -335,6 +337,18 @@ ensureColumn('projects', 'script_filename', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('projects', 'script_updated_at', 'TEXT');
 ensureColumn('users', 'last_login_ip', "TEXT NOT NULL DEFAULT ''");
 ensureColumn('activity_logs', 'ip', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('users', 'uuid', 'TEXT');
+{
+  const missing = db.prepare("SELECT id FROM users WHERE uuid IS NULL OR trim(uuid) = ''").all();
+  const exists = db.prepare('SELECT id FROM users WHERE uuid = ?');
+  const update = db.prepare('UPDATE users SET uuid = ? WHERE id = ?');
+  for (const row of missing) {
+    let uuid = generateUserUuid();
+    while (exists.get(uuid)) uuid = generateUserUuid();
+    update.run(uuid, row.id);
+  }
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uuid ON users(uuid)');
+}
 
 const statementCache = createStatementCache(db, 256);
 
@@ -405,6 +419,7 @@ export function mapUser(row, includeSensitive = false) {
   if (!row) return null;
   const user = {
     id: row.id,
+    uuid: row.uuid || '',
     name: row.name,
     email: row.email,
     role: row.role,

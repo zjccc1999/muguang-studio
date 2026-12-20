@@ -161,7 +161,7 @@ export function createReadQueries({ all, one }) {
       ), generation_counts AS (
         SELECT user_id, COUNT(*) AS generation_count FROM generations GROUP BY user_id
       )
-      SELECT u.id, u.name, u.email, u.role, u.status, u.credits, u.avatar_color,
+      SELECT u.id, u.uuid, u.name, u.email, u.role, u.status, u.credits, u.avatar_color,
         u.created_at, u.updated_at, u.last_login_at, u.last_login_ip,
         COALESCE(pc.project_count, 0) AS project_count,
         COALESCE(gc.generation_count, 0) AS generation_count

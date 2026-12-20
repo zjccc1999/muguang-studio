@@ -90,7 +90,7 @@ Windows 便携包首次启动后，在解压目录打开 PowerShell。
 
 将生成的 `mcpServers` 条目导入平台后，先调用 `studio_capabilities` 和 `studio_list_channels`。需要付费生成时，由管理员显式使用 `--allow-generation` 创建 key，每次调用仍必须提供布尔值 `confirmSpend=true` 和 `idempotencyKey`。超时重试同一任务要保持相同键与参数。
 
-12 个工具、只读配置、远程服务、管理员 Cookie、本机 key 创建和撤销命令见 [Agent 接入文档](docs/agent.md)。
+12 个工具、只读配置、远程服务、管理员 Cookie、本机 key 创建和撤销命令见 [Agent 接入文档](docs/agent.md)。每个成员账号都有独立 UUID，可通过自己的 Agent Key 调用 `POST /api/agent/v1/assets/batch` 批量上传素材，单次最多 50 个文件；支持可选 `Idempotency-Key` 防重复入库。
 
 ## 完成日常创作
 

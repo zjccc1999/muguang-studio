@@ -22,6 +22,27 @@ function operation(summary, { schema, parameters = [], paid = false, status = '2
     responses: { [status]: jsonResponse, '400': errorResponse, '401': errorResponse, '403': errorResponse, '409': errorResponse, '429': errorResponse } };
 }
 
+const batchAssetUpload = operation('Batch upload reference assets (up to 50 files). Optional Idempotency-Key replays the original result for an identical payload.', {
+  parameters: [{ name: 'Idempotency-Key', in: 'header', required: false, schema: { type: 'string', minLength: 8, maxLength: 128 }, description: 'Replay a completed batch upload instead of creating duplicate assets.' }],
+  status: '201'
+});
+batchAssetUpload.requestBody = {
+  required: true,
+  content: {
+    'multipart/form-data': {
+      schema: objectSchema({
+        files: { type: 'array', maxItems: 50, items: { type: 'string', format: 'binary' } },
+        projectId: num,
+        category: { type: 'string', enum: ['character', 'scene', 'prop', 'voice', 'other'] },
+        tags: str,
+        description: str
+      }, ['files'])
+    }
+  }
+};
+batchAssetUpload.responses['207'] = { ...jsonResponse, description: 'Some files uploaded and some failed.' };
+batchAssetUpload.responses['422'] = { ...errorResponse, description: 'Every file failed validation or processing.' };
+
 export const AGENT_OPENAPI = {
   openapi: '3.1.0',
   info: { title: 'Muguang Studio Agent API', version: APP_VERSION, description: 'Single-workspace AI short-drama studio. Provider credentials stay server-side. Generation operations may spend provider credits and require a generate-scoped key plus Idempotency-Key. DELETE and admin configuration are never exposed to agents.' },
@@ -40,6 +61,7 @@ export const AGENT_OPENAPI = {
       get: operation('List assets, optionally scoped by projectId'),
       post: { ...operation('Upload a reference asset', { status: '201' }), requestBody: { required: true, content: { 'multipart/form-data': { schema: objectSchema({ file: { type: 'string', format: 'binary' }, name: str, projectId: num, category: { type: 'string', enum: ['character', 'scene', 'prop', 'voice', 'other'] } }, ['file']) } } } }
     },
+    '/assets/batch': { post: batchAssetUpload },
     '/generations': { get: operation('List video tasks'), post: operation('Queue a video task', { schema: TASK_SCHEMAS.video, paid: true, status: '201' }) },
     '/image-generations': { get: operation('List image tasks'), post: operation('Queue an image task', { schema: TASK_SCHEMAS.image, paid: true, status: '201' }) },
     '/image-generations/{id}/save-asset': { post: operation('Copy completed image into shared asset library, independent of output retention', { parameters: [idParam], schema: objectSchema({ projectId: { type: ['integer', 'null'] }, category: { type: 'string', enum: ['character', 'scene', 'prop', 'other'] }, name: str, tags: { type: ['string', 'array'], items: str } }), status: '201' }) },

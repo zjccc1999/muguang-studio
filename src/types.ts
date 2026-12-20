@@ -2,6 +2,7 @@ export type Role = 'admin' | 'creator';
 
 export interface User {
   id: number;
+  uuid: string;
   name: string;
   email: string;
   role: Role;

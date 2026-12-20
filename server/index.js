@@ -24,12 +24,16 @@ import { listLlmModels, testLlmChannel } from './llm.js';
 import { lookupIps } from './ipGeo.js';
 import { seedDatabase } from './seed.js';
 import { probeMedia, extractThumb } from './renderer.js';
-import { authenticateAgent, authorizeAgent, idempotentAgentRequest, agentKeyAdminRoutes, consumeRateLimit, completeAgentTask } from './agentAuth.js';
+import {
+  authenticateAgent, authorizeAgent, idempotentAgentRequest, agentKeyAdminRoutes, consumeRateLimit, completeAgentTask,
+  claimAgentIdempotency, completeAgentIdempotency, abandonAgentIdempotency
+} from './agentAuth.js';
 import { APP_VERSION, AGENT_OPENAPI } from './agentContract.js';
 import { nextDuplicateCode } from './shotNaming.js';
 import { startRetention, stopRetention, readUserActivityRetention, updateUserActivityRetention } from './retention.js';
 import { saveImageToAsset } from './saveImageAsset.js';
 import { createNetworkController, initialLanEnabled, isLoopback } from './network.js';
+import { generateUserUuid, normalizeUserUuid } from './userUuid.js';
 
 const app = express();
 const readQueries = createReadQueries({ all, one });
@@ -164,7 +168,7 @@ app.use((req, res, next) => {
   req.url = req.url.slice(prefix.length) || '/capabilities';
   authenticateAgent(req, res, () => authorizeAgent(req, res, () => idempotentAgentRequest(req, res, () => {
     res.setHeader('Cache-Control', 'no-store');
-    if (req.path === '/capabilities') return res.json({ version: APP_VERSION, workspace: 'shared', scopes: req.agent.scopes, deletion: false, generationRequires: ['generate scope', 'Idempotency-Key'], openapi: '/api/openapi.json' });
+    if (req.path === '/capabilities') return res.json({ version: APP_VERSION, workspace: 'shared', userUuid: req.agent.userUuid, scopes: req.agent.scopes, deletion: false, generationRequires: ['generate scope', 'Idempotency-Key'], openapi: '/api/openapi.json' });
     if (req.path === '/openapi.json') return res.json(AGENT_OPENAPI);
     req.url = `/api${req.url}`;
     next();
@@ -1057,17 +1061,142 @@ const uploadStorage = multer.diskStorage({
     cb(null, `${Date.now()}_${newId('f')}${ext}`);
   }
 });
+function uploadFileFilter(req, file, cb) {
+  const ext = path.extname(file.originalname || '').toLowerCase();
+  const okMime = /^(image|video|audio)\//.test(file.mimetype || '');
+  if (String(file.mimetype || '').toLowerCase().includes('svg') || ext === '.svg') cb(Object.assign(new Error('请上传 JPG / PNG / WebP 等位图素材，不支持 SVG'), { status: 400 }));
+  else if (okMime || allowedExt.has(ext)) cb(null, true);
+  else cb(Object.assign(new Error('仅支持图片、视频或音频素材'), { status: 400 }));
+}
+function decodeUploadFilename(value) {
+  const raw = String(value || '');
+  if (!raw || [...raw].some((char) => char.codePointAt(0) > 0xff)) return raw;
+  const decoded = Buffer.from(raw, 'latin1').toString('utf8');
+  return decoded.includes('\uFFFD') ? raw : decoded;
+}
+const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
+const BATCH_UPLOAD_MAX_FILES = 50;
 const upload = multer({
   storage: uploadStorage,
-  limits: { fileSize: 250 * 1024 * 1024, files: 1 },
-  fileFilter(req, file, cb) {
-    const ext = path.extname(file.originalname || '').toLowerCase();
-    const okMime = /^(image|video|audio)\//.test(file.mimetype || '');
-    if (String(file.mimetype || '').toLowerCase().includes('svg') || ext === '.svg') cb(Object.assign(new Error('请上传 JPG / PNG / WebP 等位图素材，不支持 SVG'), { status: 400 }));
-    else if (okMime || allowedExt.has(ext)) cb(null, true);
-    else cb(Object.assign(new Error('仅支持图片、视频或音频素材'), { status: 400 }));
-  }
+  limits: { fileSize: MAX_UPLOAD_BYTES, files: 1 },
+  fileFilter: uploadFileFilter
 });
+const batchUpload = multer({
+  storage: uploadStorage,
+  limits: { fileSize: MAX_UPLOAD_BYTES, files: BATCH_UPLOAD_MAX_FILES },
+  fileFilter: uploadFileFilter
+});
+
+function removeUploadedFile(filePath) {
+  if (fileExists(filePath)) {
+    try { fs.unlinkSync(filePath); } catch {}
+  }
+}
+
+function removeUploadedFiles(files) {
+  for (const file of Array.isArray(files) ? files : []) removeUploadedFile(file?.path);
+}
+
+function parseAssetTags(value) {
+  const items = Array.isArray(value) ? value : String(value || '').split(/[,，]/);
+  return items.map((item) => String(item).trim()).filter(Boolean).slice(0, 12);
+}
+
+function parseAssetCategory(value, { strict = false } = {}) {
+  const category = String(value ?? 'other').trim();
+  if (CATEGORIES.includes(category)) return category;
+  if (strict) assert(false, '无效的素材分类', 400);
+  return 'other';
+}
+
+async function saveUploadedAsset(file, { userId, projectId, category, name, tags, description }) {
+  let filePath = file.path;
+  let generatedThumbPath = '';
+  const cleanup = () => {
+    removeUploadedFile(filePath);
+    if (generatedThumbPath) removeUploadedFile(generatedThumbPath);
+  };
+  try {
+    let mime = file.mimetype || '';
+    const ext = path.extname(file.filename).toLowerCase();
+    let type = mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : mime.startsWith('image/') ? 'image' : null;
+    if (!type) type = ['.mp4', '.mov', '.webm'].includes(ext) ? 'video' : ['.mp3', '.wav', '.m4a', '.ogg', '.flac'].includes(ext) ? 'audio' : 'image';
+    let width = null, height = null, duration = null, thumbPath = '';
+    if (type === 'image') {
+      try {
+        const meta = await sharp(filePath).metadata();
+        width = meta.width || null; height = meta.height || null;
+        if ((meta.width || 0) * (meta.height || 0) > 16000000) {
+          const resized = sharp(filePath).resize({ width: 4096, height: 4096, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 90 });
+          const out = `${filePath}.jpg`;
+          await resized.toFile(out);
+          removeUploadedFile(filePath);
+          filePath = out;
+          const newMeta = await sharp(out).metadata();
+          width = newMeta.width || width; height = newMeta.height || height;
+          file.filename = path.basename(out);
+          file.size = fs.statSync(out).size;
+          mime = 'image/jpeg';
+        }
+      } catch {}
+    } else {
+      const probe = await probeMedia(filePath);
+      width = probe.width || null; height = probe.height || null; duration = probe.duration || null;
+      if (type === 'video' && probe.hasVideo) {
+        const thumbName = `${path.parse(file.filename).name}.jpg`;
+        const thumbFull = storagePath('thumbs', thumbName);
+        if (await extractThumb(filePath, thumbFull, Math.min(0.5, (duration || 2) / 4))) {
+          thumbPath = `/media/thumbs/${thumbName}`;
+          generatedThumbPath = thumbFull;
+        }
+      }
+    }
+    const fileUrl = `/media/uploads/${file.filename}`;
+    const now = nowIso();
+    const info = run(
+      `INSERT INTO assets (project_id, name, type, category, file_path, thumb_path, mime, size, width, height, duration, tags_json, description, is_system, created_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+      projectId, name, type, category, fileUrl, thumbPath, mime, file.size || fs.statSync(filePath).size,
+      width, height, duration, JSON.stringify(tags), description, userId, now, now
+    );
+    const id = Number(info.lastInsertRowid);
+    const row = one('SELECT a.*, p.title AS project_title FROM assets a LEFT JOIN projects p ON p.id = a.project_id WHERE a.id = ?', id);
+    return mapAsset(row);
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
+function batchUploadMiddleware(req, res, next) {
+  batchUpload.array('files', BATCH_UPLOAD_MAX_FILES)(req, res, (error) => {
+    if (!error) return next();
+    removeUploadedFiles(req.files);
+    next(error);
+  });
+}
+
+function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', reject);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+async function batchUploadFingerprint(files, { projectId, category, tags, description }) {
+  const fileRecords = [];
+  for (const file of files) {
+    fileRecords.push({
+      originalName: file.originalname || '', mime: file.mimetype || '',
+      size: file.size || 0, sha256: await sha256File(file.path)
+    });
+  }
+  const payload = JSON.stringify({ projectId, category, tags, description, files: fileRecords });
+  return crypto.createHash('sha256').update(payload).digest('hex');
+}
 
 app.get('/api/assets', requireAuth, (req, res) => {
   const where = [];
@@ -1092,59 +1221,81 @@ app.get('/api/assets', requireAuth, (req, res) => {
 
 app.post('/api/assets', requireAuth, upload.single('file'), async (req, res) => {
   assert(req.file, '请选择要上传的文件');
-  let filePath = req.file.path;
+  req.file.originalname = decodeUploadFilename(req.file.originalname);
+  const category = parseAssetCategory(req.body.category);
+  const projectId = req.body.projectId && one('SELECT id FROM projects WHERE id = ?', toInt(req.body.projectId)) ? toInt(req.body.projectId) : null;
+  const originalBase = path.basename(req.file.originalname || '未命名素材', path.extname(req.file.originalname || ''));
+  const name = String(req.body.name || originalBase).trim().slice(0, 80) || '未命名素材';
+  const asset = await saveUploadedAsset(req.file, {
+    userId: req.user.id, projectId, category, name,
+    tags: parseAssetTags(req.body.tags),
+    description: String(req.body.description || '').trim().slice(0, 500)
+  });
+  logFromReq(req, '上传素材', 'asset', String(asset.id), name);
+  res.status(201).json({ asset });
+});
+
+app.post('/api/assets/batch', requireAuth, batchUploadMiddleware, async (req, res) => {
+  const files = Array.isArray(req.files) ? req.files : [];
+  for (const file of files) file.originalname = decodeUploadFilename(file.originalname);
+  let requestKey = '';
   try {
-    const mime = req.file.mimetype || '';
-    const ext = path.extname(req.file.filename).toLowerCase();
-    let type = mime.startsWith('video/') ? 'video' : mime.startsWith('audio/') ? 'audio' : mime.startsWith('image/') ? 'image' : null;
-    if (!type) type = ['.mp4', '.mov', '.webm'].includes(ext) ? 'video' : ['.mp3', '.wav', '.m4a', '.ogg', '.flac'].includes(ext) ? 'audio' : 'image';
-    const categoryRaw = String(req.body.category || 'other');
-    const category = CATEGORIES.includes(categoryRaw) ? categoryRaw : 'other';
-    const projectId = req.body.projectId && one('SELECT id FROM projects WHERE id = ?', toInt(req.body.projectId)) ? toInt(req.body.projectId) : null;
-    const originalBase = path.basename(req.file.originalname || '未命名素材', path.extname(req.file.originalname || ''));
-    const name = String(req.body.name || originalBase).trim().slice(0, 80) || '未命名素材';
+    assert(files.length > 0, '请至少上传一个文件');
+    assert(files.length <= BATCH_UPLOAD_MAX_FILES, `单次最多上传 ${BATCH_UPLOAD_MAX_FILES} 个文件`);
+    const category = parseAssetCategory(req.body.category, { strict: true });
+    let projectId = null;
+    if (req.body.projectId !== undefined && String(req.body.projectId).trim() !== '') {
+      projectId = toInt(req.body.projectId, 0);
+      assert(projectId > 0 && one('SELECT id FROM projects WHERE id = ?', projectId), '所属项目不存在', 404);
+    }
+    const tags = parseAssetTags(req.body.tags);
     const description = String(req.body.description || '').trim().slice(0, 500);
-    const tags = String(req.body.tags || '').split(/[,，]/).map((s) => s.trim()).filter(Boolean).slice(0, 12);
-    let width = null, height = null, duration = null, thumbPath = '';
-    if (type === 'image') {
-      try {
-        const meta = await sharp(filePath).metadata();
-        width = meta.width || null; height = meta.height || null;
-        if ((meta.width || 0) * (meta.height || 0) > 16000000) {
-          const resized = sharp(filePath).resize({ width: 4096, height: 4096, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 90 });
-          const out = `${filePath}.jpg`;
-          await resized.toFile(out);
-          try { fs.unlinkSync(filePath); } catch {}
-          filePath = out;
-          const newMeta = await sharp(out).metadata();
-          width = newMeta.width || width; height = newMeta.height || height;
-          req.file.filename = path.basename(out);
-          req.file.size = fs.statSync(out).size;
-        }
-      } catch {}
-    } else {
-      const probe = await probeMedia(filePath);
-      width = probe.width || null; height = probe.height || null; duration = probe.duration || null;
-      if (type === 'video' && probe.hasVideo) {
-        const thumbName = `${path.parse(req.file.filename).name}.jpg`;
-        const thumbFull = storagePath('thumbs', thumbName);
-        if (await extractThumb(filePath, thumbFull, Math.min(0.5, (duration || 2) / 4))) thumbPath = `/media/thumbs/${thumbName}`;
+    if (req.agent && req.headers['idempotency-key'] !== undefined) {
+      requestKey = String(req.headers['idempotency-key']).trim();
+      assert(/^[a-zA-Z0-9._:-]{8,128}$/.test(requestKey), 'Idempotency-Key 需为 8–128 位字母、数字、点、下划线、冒号或连字符');
+      const fingerprint = await batchUploadFingerprint(files, { projectId, category, tags, description });
+      const idempotency = claimAgentIdempotency(req.agent.keyId, requestKey, fingerprint);
+      if (idempotency.state === 'conflict') {
+        removeUploadedFiles(files);
+        return res.status(409).json({ error: '此 Idempotency-Key 已用于不同请求', code: 'idempotency_conflict' });
+      }
+      if (idempotency.state === 'pending') {
+        removeUploadedFiles(files);
+        return res.status(409).json({ error: '此请求正在执行或结果待核实，请稍后查询素材列表', code: 'request_in_progress' });
+      }
+      if (idempotency.state === 'replay') {
+        removeUploadedFiles(files);
+        res.setHeader('Idempotency-Replayed', 'true');
+        return res.status(idempotency.status).json(idempotency.payload);
       }
     }
-    const fileUrl = `/media/uploads/${req.file.filename}`;
-    const now = nowIso();
-    const info = run(
-      `INSERT INTO assets (project_id, name, type, category, file_path, thumb_path, mime, size, width, height, duration, tags_json, description, is_system, created_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
-      projectId, name, type, category, fileUrl, thumbPath, req.file.mimetype || '', req.file.size || fs.statSync(filePath).size,
-      width, height, duration, JSON.stringify(tags), description, req.user.id, now, now
-    );
-    const id = Number(info.lastInsertRowid);
-    logFromReq(req, '上传素材', 'asset', String(id), name);
-    const row = one('SELECT a.*, p.title AS project_title FROM assets a LEFT JOIN projects p ON p.id = a.project_id WHERE a.id = ?', id);
-    res.status(201).json({ asset: mapAsset(row) });
+    const assets = [];
+    const errors = [];
+    for (const file of files) {
+      try {
+        const originalBase = path.basename(file.originalname || '未命名素材', path.extname(file.originalname || ''));
+        const name = String(originalBase).trim().slice(0, 80) || '未命名素材';
+        const asset = await saveUploadedAsset(file, {
+          userId: req.user.id, projectId, category, name, tags, description
+        });
+        assets.push(asset);
+        logFromReq(req, '批量上传素材', 'asset', String(asset.id), asset.name);
+      } catch (error) {
+        removeUploadedFile(file.path);
+        errors.push({ fileName: file.originalname || '', error: error.message || '上传失败' });
+      }
+    }
+    if (!assets.length) {
+      if (requestKey) abandonAgentIdempotency(req.agent.keyId, requestKey);
+      return res.status(422).json({ error: '所有文件均上传失败', code: 'batch_upload_failed', uploaded: 0, failed: errors.length, errors });
+    }
+    const payload = { assets, uploaded: assets.length, failed: errors.length, errors };
+    const status = errors.length ? 207 : 201;
+    if (requestKey) completeAgentIdempotency(req.agent.keyId, requestKey, status, payload);
+    res.status(status).json(payload);
   } catch (error) {
-    if (fileExists(filePath)) { try { fs.unlinkSync(filePath); } catch {} }
+    removeUploadedFiles(files);
+    if (requestKey && req.agent) abandonAgentIdempotency(req.agent.keyId, requestKey);
     throw error;
   }
 });
@@ -1628,19 +1779,24 @@ app.post('/api/admin/users', requireAuth, requireAdmin, (req, res) => {
   const name = String(req.body?.name || '').trim();
   const email = String(req.body?.email || '').trim().toLowerCase();
   const password = String(req.body?.password || '');
+  const suppliedUuid = req.body?.uuid;
+  const uuid = suppliedUuid === undefined || suppliedUuid === null || String(suppliedUuid).trim() === ''
+    ? generateUserUuid()
+    : normalizeUserUuid(suppliedUuid);
   assert(name.length >= 1 && name.length <= 30, '姓名需为 1–30 个字符');
   assert(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email), '请输入有效邮箱');
   assert(password.length >= 8, '初始密码至少 8 位');
   assert(!one('SELECT id FROM users WHERE lower(email) = ?', email), '该邮箱已被使用');
+  assert(!one('SELECT id FROM users WHERE lower(uuid) = ?', uuid), '用户 UUID 已被使用', 409);
   const role = req.body?.role === 'admin' ? 'admin' : 'creator';
   const credits = Math.max(0, toInt(req.body?.credits, 10000));
   const color = /^#[0-9a-fA-F]{6}$/.test(req.body?.avatarColor || '') ? req.body.avatarColor : '#4263ff';
   const now = nowIso();
   const id = Number(run(
-    `INSERT INTO users (name, email, password_hash, role, status, credits, avatar_color, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
-    name, email, hashPassword(password), role, credits, color, now, now
+    `INSERT INTO users (uuid, name, email, password_hash, role, status, credits, avatar_color, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
+    uuid, name, email, hashPassword(password), role, credits, color, now, now
   ).lastInsertRowid);
-  logFromReq(req, '新建成员账号', 'user', String(id), `${name} · ${role}`);
+  logFromReq(req, '新建成员账号', 'user', String(id), `${name} · ${role} · UUID ${uuid}`);
   res.status(201).json({ user: freshUser(id) });
 });
 
@@ -1651,6 +1807,11 @@ app.patch('/api/admin/users/:id', requireAuth, requireAdmin, (req, res) => {
   const fields = [];
   const params = [];
   const push = (col, val) => { fields.push(`${col} = ?`); params.push(val); };
+  if (req.body.uuid !== undefined) {
+    const uuid = normalizeUserUuid(req.body.uuid);
+    assert(!one('SELECT id FROM users WHERE lower(uuid) = ? AND id != ?', uuid, id), '用户 UUID 已被使用', 409);
+    push('uuid', uuid);
+  }
   if (req.body.name !== undefined) {
     const name = String(req.body.name).trim();
     assert(name && name.length <= 30, '姓名需为 1–30 个字符');
@@ -2038,6 +2199,7 @@ app.use((err, req, res, next) => {
   let status = err.status || 500;
   let message = err.message || '服务器内部错误';
   if (err.code === 'LIMIT_FILE_SIZE') { status = 413; message = '文件不能超过 250MB'; }
+  else if (err.code === 'LIMIT_FILE_COUNT') { status = 413; message = `单次最多上传 ${BATCH_UPLOAD_MAX_FILES} 个文件`; }
   else if (err.code === 'LIMIT_UNEXPECTED_FILE') { status = 400; message = '一次只能上传一个文件'; }
   else if (err.code === 'SQLITE_CONSTRAINT') { status = 400; message = '数据约束冲突，请检查输入内容'; }
   if (status >= 500) console.error('[api]', req.method, req.path, err?.stack || err);

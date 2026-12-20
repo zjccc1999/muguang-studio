@@ -26,14 +26,16 @@ function parseScopes(text) {
 
 function publicKey(row) {
   return {
-    id: row.id, userId: row.user_id, name: row.name, prefix: row.prefix,
+    id: row.id, userId: row.user_id, userUuid: row.user_uuid || '', name: row.name, prefix: row.prefix,
     scopes: parseScopes(row.scopes_json), createdAt: row.created_at,
     expiresAt: row.expires_at, revokedAt: row.revoked_at, lastUsedAt: row.last_used_at
   };
 }
 
 export function listAgentKeys(userId) {
-  return all('SELECT * FROM agent_keys WHERE user_id = ? ORDER BY created_at DESC', userId).map(publicKey);
+  return all(`SELECT k.*, u.uuid AS user_uuid FROM agent_keys k
+    LEFT JOIN users u ON u.id = k.user_id
+    WHERE k.user_id = ? ORDER BY k.created_at DESC`, userId).map(publicKey);
 }
 
 export function createAgentKey({ userId, name = 'Agent integration', scopes = ['read', 'write'], expiresAt = null }) {
@@ -48,7 +50,11 @@ export function createAgentKey({ userId, name = 'Agent integration', scopes = ['
   run(`INSERT INTO agent_keys (id, user_id, name, token_hash, prefix, scopes_json, created_at, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, id, Number(userId), String(name).trim().slice(0, 80) || 'Agent',
   crypto.createHash('sha256').update(token).digest('hex'), token.slice(0, 12), JSON.stringify(uniqueScopes), createdAt, expiresAt);
-  return { key: publicKey(one('SELECT * FROM agent_keys WHERE id = ?', id)), token };
+  return {
+    key: publicKey(one(`SELECT k.*, u.uuid AS user_uuid FROM agent_keys k
+      LEFT JOIN users u ON u.id = k.user_id WHERE k.id = ?`, id)),
+    token
+  };
 }
 
 export function revokeAgentKey(id) {
@@ -67,6 +73,35 @@ export function completeAgentTask(req, payload, status = 201) {
   if (!req.agentRequestKey) return;
   run("UPDATE agent_requests SET state = 'completed', response_status = ?, response_json = ? WHERE key_id = ? AND request_key = ?",
     status, JSON.stringify(payload), req.agent.keyId, req.agentRequestKey);
+}
+
+export function claimAgentIdempotency(keyId, requestKey, fingerprint) {
+  const inserted = run('INSERT INTO agent_requests (key_id, request_key, fingerprint, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(key_id, request_key) DO NOTHING', keyId, requestKey, fingerprint, nowIso());
+  if (Number(inserted.changes)) return { state: 'new' };
+  const previous = one('SELECT * FROM agent_requests WHERE key_id = ? AND request_key = ?', keyId, requestKey);
+  if (previous.fingerprint !== fingerprint) return { state: 'conflict' };
+  if (previous.state !== 'completed') {
+    const age = Date.now() - Date.parse(previous.created_at);
+    if (Number.isFinite(age) && age > 10 * 60 * 1000) {
+      const removed = run("DELETE FROM agent_requests WHERE key_id = ? AND request_key = ? AND state = 'pending'", keyId, requestKey);
+      if (Number(removed.changes)) return claimAgentIdempotency(keyId, requestKey, fingerprint);
+    }
+    return { state: 'pending' };
+  }
+  return {
+    state: 'replay',
+    status: previous.response_status || 200,
+    payload: previous.response_json ? JSON.parse(previous.response_json) : null
+  };
+}
+
+export function completeAgentIdempotency(keyId, requestKey, status, payload) {
+  run("UPDATE agent_requests SET state = 'completed', response_status = ?, response_json = ? WHERE key_id = ? AND request_key = ? AND state = 'pending'",
+    status, JSON.stringify(payload), keyId, requestKey);
+}
+
+export function abandonAgentIdempotency(keyId, requestKey) {
+  run("DELETE FROM agent_requests WHERE key_id = ? AND request_key = ? AND state = 'pending'", keyId, requestKey);
 }
 
 const rateWindows = new Map();
@@ -100,7 +135,7 @@ export function authenticateAgent(req, res, next) {
     res.setHeader('Retry-After', quota.retryAfter);
     return res.status(429).json({ error: '请求过于频繁，请稍后重试', code: 'rate_limited' });
   }
-  req.agent = { keyId: key.id, scopes: parseScopes(key.scopes_json), userRow: user };
+  req.agent = { keyId: key.id, scopes: parseScopes(key.scopes_json), userRow: user, userUuid: user.uuid || '' };
   if (!key.last_used_at || Date.now() - Date.parse(key.last_used_at) >= 60000) run('UPDATE agent_keys SET last_used_at = ? WHERE id = ?', nowIso(), key.id);
   next();
 }
@@ -114,7 +149,7 @@ export function scopeForRequest(method, pathname) {
   if (method === 'POST') {
     if (/^\/(generations|image-generations)$/.test(p) || /^\/projects\/\d+\/skill-runs$/.test(p)) return 'generate';
     if (/^\/(generations|image-generations|skill-runs)\/[^/]+\/(cancel|retry)$/.test(p)) return 'generate';
-    if (/^\/(projects|assets)$/.test(p) || /^\/projects\/\d+\/(episodes|script\/upload)$/.test(p) || /^\/episodes\/\d+\/shots$/.test(p) || /^\/shots\/\d+\/duplicate$/.test(p) || /^\/image-generations\/[^/]+\/save-asset$/.test(p)) return 'write';
+    if (/^\/(projects|assets|assets\/batch)$/.test(p) || /^\/projects\/\d+\/(episodes|script\/upload)$/.test(p) || /^\/episodes\/\d+\/shots$/.test(p) || /^\/shots\/\d+\/duplicate$/.test(p) || /^\/image-generations\/[^/]+\/save-asset$/.test(p)) return 'write';
   }
   if (method === 'PUT' && /^\/projects\/\d+\/script$/.test(p)) return 'write';
   if (method === 'PATCH' && /^\/(projects|episodes|shots|assets)\/\d+$/.test(p)) return 'write';
@@ -168,11 +203,28 @@ export function agentKeyAdminRoutes(app, requireAuth, requireAdmin) {
     res.json({ keys: listAgentKeys(req.user.id), scopes: AGENT_SCOPES });
   });
   app.post('/api/admin/agent-keys', requireAuth, requireAdmin, (req, res) => {
-    const result = createAgentKey({ userId: req.user.id, name: req.body?.name, scopes: req.body?.scopes || ['read', 'write'], expiresAt: req.body?.expiresAt || null });
+    const ownerId = req.body?.userId === undefined || req.body?.userId === '' ? req.user.id : Number(req.body.userId);
+    assert(Number.isSafeInteger(ownerId) && ownerId > 0, '无效的用户 ID', 400);
+    const result = createAgentKey({ userId: ownerId, name: req.body?.name, scopes: req.body?.scopes || ['read', 'write'], expiresAt: req.body?.expiresAt || null });
     logActivity(req.user, '创建 Agent API Key', 'agent_key', result.key.id, `${result.key.name} · ${result.key.scopes.join(',')}`, req.ip);
     res.status(201).json(result);
   });
   app.delete('/api/admin/agent-keys/:id', requireAuth, requireAdmin, (req, res) => {
+    assert(one('SELECT id FROM agent_keys WHERE id = ?', req.params.id), 'API Key 不存在', 404);
+    revokeAgentKey(req.params.id);
+    logActivity(req.user, '撤销 Agent API Key', 'agent_key', req.params.id, '', req.ip);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/agent-keys', requireAuth, (req, res) => {
+    res.json({ keys: listAgentKeys(req.user.id), userUuid: req.user.uuid, scopes: AGENT_SCOPES });
+  });
+  app.post('/api/agent-keys', requireAuth, (req, res) => {
+    const result = createAgentKey({ userId: req.user.id, name: req.body?.name, scopes: req.body?.scopes || ['read', 'write'], expiresAt: req.body?.expiresAt || null });
+    logActivity(req.user, '创建 Agent API Key', 'agent_key', result.key.id, `${result.key.name} · ${result.key.scopes.join(',')}`, req.ip);
+    res.status(201).json(result);
+  });
+  app.delete('/api/agent-keys/:id', requireAuth, (req, res) => {
     assert(one('SELECT id FROM agent_keys WHERE id = ? AND user_id = ?', req.params.id, req.user.id), 'API Key 不存在', 404);
     revokeAgentKey(req.params.id);
     logActivity(req.user, '撤销 Agent API Key', 'agent_key', req.params.id, '', req.ip);
