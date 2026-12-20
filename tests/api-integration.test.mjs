@@ -30,7 +30,7 @@ test('isolated fresh install, scoped agent API, idempotency, model listing and d
     cwd: root,
     env: { ...process.env, APP_ENV_FILE: envFile, APP_DATA_HOME: temp, DATA_DIR: path.join(temp, 'data'), STORAGE_DIR: path.join(temp, 'storage'),
       APP_PORT: String(port), APP_HOST: '127.0.0.1', APP_SECRET: 'isolated-test-secret-with-more-than-32-characters',
-      APP_ADMIN_EMAIL: 'owner@test.local', APP_ADMIN_PASSWORD: '', SEED_DEMO: '0', DISABLE_WORKERS: '1',
+      APP_ADMIN_EMAIL: 'owner@test.local', APP_ADMIN_PASSWORD: 'fixture-admin-password-123', SEED_DEMO: '0', DISABLE_WORKERS: '1',
       RETENTION_DISABLED: '1', OUTBOUND_PROXY: '', SEEDANCE_API_KEY: '', LLM_API_KEY: '', NODE_ENV: 'test' },
     stdio: ['ignore', out, out, 'ipc']
   });

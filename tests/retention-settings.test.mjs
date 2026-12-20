@@ -34,7 +34,7 @@ test('admin retention settings use defaults, validate periods, persist and enfor
       ...process.env, APP_ENV_FILE: envFile, APP_DATA_HOME: temp,
       DATA_DIR: path.join(temp, 'data'), STORAGE_DIR: path.join(temp, 'storage'), DB_FILE: path.join(temp, 'fixture.sqlite'),
       APP_PORT: String(port), APP_HOST: '127.0.0.1', APP_SECRET: 'retention-fixture-secret-more-than-32-characters',
-      APP_ADMIN_EMAIL: 'retention@test.local', APP_ADMIN_PASSWORD: '', SEED_DEMO: '0', DISABLE_WORKERS: '1',
+      APP_ADMIN_EMAIL: 'retention@test.local', APP_ADMIN_PASSWORD: 'fixture-admin-password-123', SEED_DEMO: '0', DISABLE_WORKERS: '1',
       RETENTION_ENABLED: '0', RETENTION_DISABLED: '1', OUTPUT_RETENTION_DAYS: '30', LOG_RETENTION_DAYS: '30',
       OUTBOUND_PROXY: '', SEEDANCE_API_KEY: '', LLM_API_KEY: '', NODE_ENV: 'test'
     },
