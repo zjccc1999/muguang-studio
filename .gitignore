@@ -1,5 +1,7 @@
 node_modules/
-dist/
+/dist/
+/Node版/dist/
+/webdist/dist/
 .env
 .env.*
 !.env.example
@@ -29,7 +31,7 @@ coverage/
 agent-config*.json
 mcp-config*.json
 initial-admin.txt
-tests/frontend/browser-round-*.mjs
+Node版/tests/frontend/browser-round-*.mjs
 便携版exe/
 二进制版/
 Docker版/

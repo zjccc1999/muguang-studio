@@ -75,6 +75,7 @@ type Options struct {
 	Token          string
 	GOOS           string
 	GOARCH         string
+	Channel        string // "stable" (default) or "beta"
 	Client         *http.Client
 }
 
@@ -185,7 +186,10 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 	)
 	for i := range releases {
 		release := &releases[i]
-		if release.Draft || release.Prerelease {
+		if release.Draft {
+			continue
+		}
+		if release.Prerelease && !strings.EqualFold(strings.TrimSpace(opts.Channel), "beta") {
 			continue
 		}
 		parsed, ok := parseGoReleaseTag(release.TagName)

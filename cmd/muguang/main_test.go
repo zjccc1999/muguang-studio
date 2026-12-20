@@ -2,20 +2,27 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 
-	"github.com/zjccc1999/muguang-studio/internal/launcher"
 	"github.com/zjccc1999/muguang-studio/internal/updater"
 )
 
@@ -61,6 +68,8 @@ func TestHelp(t *testing.T) {
 				"version",
 				"check-update",
 				"Portable install",
+				"内嵌",
+				"无需 Node",
 				"MUGUANG_NO_BROWSER",
 				"MUGUANG_GITHUB_TOKEN",
 				"MUGUANG_UPDATE_REPO",
@@ -161,7 +170,7 @@ func assertEmptyStatusJSON(t *testing.T, args ...string) {
 		t.Errorf("stdout = %q, want one JSON object followed by a newline", stdout)
 	}
 
-	var status launcher.Status
+	var status Status
 	if err := json.Unmarshal([]byte(stdout), &status); err != nil {
 		t.Fatalf("unmarshal status: %v; stdout=%q", err, stdout)
 	}
@@ -210,6 +219,365 @@ func TestStatusText(t *testing.T) {
 	}
 	if stderr != "" {
 		t.Errorf("stderr = %q, want empty", stderr)
+	}
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen on ephemeral port: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+func TestHelperProcess(t *testing.T) {
+	if os.Getenv("MUGUANG_TEST_HELPER") != "1" {
+		return
+	}
+	time.Sleep(10 * time.Minute)
+	os.Exit(0)
+}
+
+// startHelperProcess launches this test binary as a long-lived child whose
+// image name contains "muguang", standing in for the Go backend process.
+func startHelperProcess(t *testing.T) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperProcess$")
+	cmd.Env = append(os.Environ(), "MUGUANG_TEST_HELPER=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start helper process: %v", err)
+	}
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	})
+	return cmd
+}
+
+func TestResolveRootPrecedence(t *testing.T) {
+	envRoot := t.TempDir()
+	flagRoot := t.TempDir()
+	t.Setenv("MUGUANG_ROOT", envRoot)
+	if got := resolveRoot(flagRoot); got != cleanAbs(flagRoot) {
+		t.Errorf("resolveRoot(flag) = %q, want %q", got, cleanAbs(flagRoot))
+	}
+	if got := resolveRoot(""); got != cleanAbs(envRoot) {
+		t.Errorf("resolveRoot(env) = %q, want %q", got, cleanAbs(envRoot))
+	}
+}
+
+func TestReadConfiguredPortPrecedence(t *testing.T) {
+	t.Run("MUGUANG_PORT wins", func(t *testing.T) {
+		root := t.TempDir()
+		t.Setenv("MUGUANG_PORT", "9123")
+		t.Setenv("APP_PORT", "9456")
+		if err := os.WriteFile(filepath.Join(root, ".env"), []byte("APP_PORT=9666\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := readConfiguredPort(root); got != 9123 {
+			t.Errorf("port = %d, want 9123", got)
+		}
+	})
+	t.Run("APP_PORT next", func(t *testing.T) {
+		root := t.TempDir()
+		t.Setenv("MUGUANG_PORT", "")
+		t.Setenv("APP_PORT", "9456")
+		if got := readConfiguredPort(root); got != 9456 {
+			t.Errorf("port = %d, want 9456", got)
+		}
+	})
+	t.Run("dotenv APP_PORT", func(t *testing.T) {
+		root := t.TempDir()
+		t.Setenv("MUGUANG_PORT", "")
+		t.Setenv("APP_PORT", "")
+		content := "\ufeff# comment\nexport APP_PORT=9666\n"
+		if err := os.WriteFile(filepath.Join(root, ".env"), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := readConfiguredPort(root); got != 9666 {
+			t.Errorf("port = %d, want 9666", got)
+		}
+	})
+	t.Run("default", func(t *testing.T) {
+		root := t.TempDir()
+		t.Setenv("MUGUANG_PORT", "not-a-port")
+		t.Setenv("APP_PORT", "")
+		if got := readConfiguredPort(root); got != defaultPort {
+			t.Errorf("port = %d, want %d", got, defaultPort)
+		}
+	})
+}
+
+func TestStatusHealthyAndUnhealthy(t *testing.T) {
+	helper := startHelperProcess(t)
+	root := t.TempDir()
+	l := newRuntimeLayout(root)
+	if err := l.ensureDirs(); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRunFile(l.pidFile, strconv.Itoa(helper.Process.Pid)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Live PID but nothing answering on the port: running yet unhealthy.
+	deadPort := freePort(t)
+	if err := writeRunFile(l.portFile, strconv.Itoa(deadPort)); err != nil {
+		t.Fatal(err)
+	}
+	st := getStatus(root)
+	if !st.Running || st.Healthy || st.PID != helper.Process.Pid || st.Port != deadPort {
+		t.Fatalf("unhealthy status = %+v", st)
+	}
+	if code, _, _ := invoke("status", "--root", root, "--json"); code != 1 {
+		t.Errorf("status --json exit = %d, want 1 for unhealthy instance", code)
+	}
+
+	// Health endpoint answers 2xx: healthy.
+	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/health" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"ok":true,"name":"muguang-studio"}`)
+	}))
+	defer health.Close()
+	u, err := url.Parse(health.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	healthPort, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRunFile(l.portFile, strconv.Itoa(healthPort)); err != nil {
+		t.Fatal(err)
+	}
+	st = getStatus(root)
+	wantURL := fmt.Sprintf("http://127.0.0.1:%d", healthPort)
+	if !st.Running || !st.Healthy || st.PID != helper.Process.Pid || st.Port != healthPort || st.URL != wantURL || st.Version != "1.0.0" {
+		t.Fatalf("healthy status = %+v", st)
+	}
+
+	code, stdout, stderr := invoke("status", "--root", root, "--json")
+	if code != 0 {
+		t.Fatalf("status --json exit = %d, want 0; stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	var decoded Status
+	if err := json.Unmarshal([]byte(stdout), &decoded); err != nil {
+		t.Fatalf("unmarshal status JSON: %v; stdout=%q", err, stdout)
+	}
+	if decoded != st {
+		t.Errorf("decoded status = %+v, want %+v", decoded, st)
+	}
+
+	code, stdout, stderr = invoke("status", "--root", root)
+	if code != 0 || stderr != "" {
+		t.Fatalf("status text exit = %d stderr=%q", code, stderr)
+	}
+	wantText := fmt.Sprintf("running=true\nhealthy=true\npid=%d\nport=%d\nurl=%s\nversion=1.0.0\n", helper.Process.Pid, healthPort, wantURL)
+	if stdout != wantText {
+		t.Errorf("status text = %q, want %q", stdout, wantText)
+	}
+}
+
+func TestStopInstance(t *testing.T) {
+	root := t.TempDir()
+	l := newRuntimeLayout(root)
+	if err := l.ensureDirs(); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := invoke("stop", "--root", root)
+	if code != 0 || stdout != "Muguang Studio is not running\n" || stderr != "" {
+		t.Fatalf("stop on empty root: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	helper := startHelperProcess(t)
+	if err := writeRunFile(l.pidFile, strconv.Itoa(helper.Process.Pid)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRunFile(l.startFile, strconv.FormatInt(time.Now().UnixNano(), 10)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRunFile(l.portFile, strconv.Itoa(freePort(t))); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr = invoke("stop", "--root", root)
+	if code != 0 || stdout != "Muguang Studio stopped\n" || stderr != "" {
+		t.Fatalf("stop live helper: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	_ = helper.Wait()
+	if _, alive, err := inspectProcess(helper.Process.Pid); err != nil || alive {
+		t.Errorf("helper still alive after stop (alive=%v err=%v)", alive, err)
+	}
+	for _, p := range []string{l.pidFile, l.startFile, l.portFile} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("run file %s was not removed", p)
+		}
+	}
+	code, stdout, stderr = invoke("stop", "--root", root)
+	if code != 0 || stdout != "Muguang Studio is not running\n" || stderr != "" {
+		t.Fatalf("second stop: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
+func TestStopIgnoresStaleAndUnrelatedPID(t *testing.T) {
+	root := t.TempDir()
+	l := newRuntimeLayout(root)
+	if err := l.ensureDirs(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A PID that already exited is stale: clean records, report not running.
+	exited := exec.Command(os.Args[0], "-test.run=^TestHelperProcess$")
+	if err := exited.Run(); err != nil {
+		t.Fatalf("run short-lived helper: %v", err)
+	}
+	if err := writeRunFile(l.pidFile, strconv.Itoa(exited.Process.Pid)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRunFile(l.portFile, strconv.Itoa(freePort(t))); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err := stopInstance(root)
+	if err != nil || stopped {
+		t.Fatalf("stale stop = (%v, %v), want (false, nil)", stopped, err)
+	}
+	if _, err := os.Stat(l.pidFile); !os.IsNotExist(err) {
+		t.Errorf("stale pid file was not removed")
+	}
+
+	// A live PID whose process is not muguang must not be killed.
+	var unrelated *exec.Cmd
+	if runtime.GOOS == "windows" {
+		unrelated = exec.Command("cmd", "/c", "ping -n 30 127.0.0.1 > nul")
+	} else {
+		unrelated = exec.Command("sleep", "30")
+	}
+	if err := unrelated.Start(); err != nil {
+		t.Fatalf("start unrelated process: %v", err)
+	}
+	t.Cleanup(func() {
+		if unrelated.Process != nil {
+			_ = unrelated.Process.Kill()
+		}
+		_ = unrelated.Wait()
+	})
+	if err := writeRunFile(l.pidFile, strconv.Itoa(unrelated.Process.Pid)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRunFile(l.portFile, strconv.Itoa(freePort(t))); err != nil {
+		t.Fatal(err)
+	}
+	stopped, err = stopInstance(root)
+	if err != nil || stopped {
+		t.Fatalf("unrelated stop = (%v, %v), want (false, nil)", stopped, err)
+	}
+	if _, alive, err := inspectProcess(unrelated.Process.Pid); err != nil || !alive {
+		t.Errorf("unrelated process was killed (alive=%v err=%v)", alive, err)
+	}
+	if _, err := os.Stat(l.pidFile); !os.IsNotExist(err) {
+		t.Errorf("unrelated pid record was not cleaned up")
+	}
+}
+
+func TestStartBackendLifecycle(t *testing.T) {
+	t.Setenv("MUGUANG_PORT", "")
+	t.Setenv("APP_PORT", "")
+	t.Setenv("MUGUANG_NO_BROWSER", "1")
+	root := t.TempDir()
+	port := freePort(t)
+
+	var stdout, stderr bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- startBackend(ctx, root, port, true, &stdout, &stderr)
+	}()
+
+	deadline := time.Now().Add(20 * time.Second)
+	for !probeHealth(port, 500*time.Millisecond) {
+		select {
+		case err := <-done:
+			t.Fatalf("backend exited before healthy: %v; stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("backend did not become healthy; stdout=%q stderr=%q", stdout.String(), stderr.String())
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	l := newRuntimeLayout(root)
+	for _, p := range []string{l.pidFile, l.startFile, l.portFile, l.logFile, filepath.Join(l.dataDir, "muguang.db")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("expected runtime file %s: %v", p, err)
+		}
+	}
+	if pid, ok := readPID(l.pidFile); !ok || pid != os.Getpid() {
+		t.Errorf("pid file = (%d, %v), want current PID %d", pid, ok, os.Getpid())
+	}
+	if got := readPortFile(l.portFile); got != port {
+		t.Errorf("port file = %d, want %d", got, port)
+	}
+	if data, err := os.ReadFile(l.startFile); err != nil {
+		t.Errorf("read started file: %v", err)
+	} else if n, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64); err != nil || n <= 0 {
+		t.Errorf("server.started = %q, want positive UnixNano", data)
+	}
+
+	code, out, errOut := invoke("status", "--root", root, "--json")
+	if code != 0 {
+		t.Fatalf("status while running: code=%d stdout=%q stderr=%q", code, out, errOut)
+	}
+	var st Status
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		t.Fatalf("unmarshal status: %v; stdout=%q", err, out)
+	}
+	if !st.Running || !st.Healthy || st.PID != os.Getpid() || st.Port != port || st.URL != fmt.Sprintf("http://127.0.0.1:%d", port) {
+		t.Errorf("status while running = %+v", st)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("startBackend returned %v; stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("backend did not stop after context cancellation")
+	}
+	for _, p := range []string{l.pidFile, l.startFile, l.portFile} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("run file %s was not cleaned up on exit", p)
+		}
+	}
+	if code, _, _ := invoke("status", "--root", root, "--json"); code != 1 {
+		t.Errorf("status after shutdown exit = %d, want 1", code)
+	}
+}
+
+func TestStartFailureReturnsOne(t *testing.T) {
+	root := t.TempDir()
+	blocker := filepath.Join(root, "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr := invoke("start", "--root", blocker, "--no-browser")
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	if !strings.HasPrefix(stderr, "muguang: ") {
+		t.Errorf("stderr = %q, want muguang: prefix", stderr)
 	}
 }
 

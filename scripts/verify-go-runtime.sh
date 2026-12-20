@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Repeatable QA verification for the Muguang Studio Go Runtime 1.0.0.
+# Repeatable QA verification for the Muguang Studio Go edition (embedded backend) 1.0.0.
 # Runs in WSL/Linux bash. ASCII output, no third-party test framework.
 # Optional: MUGUANG_VERIFY_ONLINE=1 also runs "check-update --json" against
 # GitHub (may need MUGUANG_GITHUB_TOKEN / GITHUB_TOKEN / GH_TOKEN or gh auth;
@@ -64,7 +64,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/.." >/dev/null 2>&1 && pwd)"
 cd -- "$REPO_ROOT"
 
-printf '== Muguang Studio Go Runtime 1.0.0 verification (Linux/WSL bash) ==\n'
+printf '== Muguang Studio Go edition 1.0.0 verification (Linux/WSL bash) ==\n'
 info "repo root: $REPO_ROOT"
 
 # ---------------------------------------------------------------------------
@@ -97,14 +97,16 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 2. Source layout preflight (clear pending hint while parallel code lands)
+# 2. Source layout preflight for the repository-root Go application
 # ---------------------------------------------------------------------------
 section '2. Source layout preflight'
 MISSING=()
-if [[ ! -f go.mod ]]; then
-  MISSING+=('go.mod')
-fi
-for rel in cmd/muguang internal/version internal/updater internal/launcher; do
+for rel in go.mod go.sum assets.go webdist/placeholder.txt; do
+  if [[ ! -f "$rel" ]]; then
+    MISSING+=("$rel")
+  fi
+done
+for rel in cmd/muguang internal/backend internal/version internal/updater; do
   if [[ ! -d "$rel" ]]; then
     MISSING+=("$rel/")
     continue
@@ -113,13 +115,18 @@ for rel in cmd/muguang internal/version internal/updater internal/launcher; do
     MISSING+=("$rel/*.go")
   fi
 done
+for rel in webdist/skills-data webdist/dist; do
+  if [[ ! -d "$rel" ]]; then
+    MISSING+=("$rel/")
+  fi
+done
 if (( ${#MISSING[@]} > 0 )); then
-  fail "source layout: Go runtime sources incomplete; verification PENDING until parallel implementation lands. Missing: ${MISSING[*]}"
-  skip 'gofmt, go test, go vet, native build, smoke, cross-build: blocked by missing Go runtime sources'
+  fail "source layout: Go edition layout incomplete (run scripts/build-go-frontend.mjs first). Missing: ${MISSING[*]}"
+  skip 'gofmt, go test, go vet, native build, smoke, cross-build: blocked by incomplete Go edition layout'
   print_summary
   exit 1
 fi
-pass 'source layout: go.mod, cmd/muguang, internal/version, internal/updater, internal/launcher present'
+pass 'source layout: go.mod, go.sum, assets.go, cmd/muguang, internal/backend, internal/version, internal/updater, webdist embed dirs present'
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/muguang-go-verify.XXXXXX")"
 info "temp dir: $TMP_DIR"

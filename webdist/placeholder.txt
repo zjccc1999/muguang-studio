@@ -1,0 +1,1 @@
+Muguang Studio Go frontend bundle is copied into webdist/dist at build time.

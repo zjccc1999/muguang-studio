@@ -7,12 +7,16 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
-	"github.com/zjccc1999/muguang-studio/internal/launcher"
+	"github.com/zjccc1999/muguang-studio/internal/backend"
 	"github.com/zjccc1999/muguang-studio/internal/updater"
 	"github.com/zjccc1999/muguang-studio/internal/version"
 )
@@ -23,7 +27,10 @@ const (
 	maxNotesRunes  = 800
 )
 
-const helpText = `Muguang Studio Go Runtime - 启动、守护与版本检查 / launcher, status and update check
+const helpText = `Muguang Studio Go - 内嵌后端、运行控制与版本检查 / embedded backend, status and update check
+
+Go 版已内嵌完整后端，直接运行 muguang 即可提供全部 HTTP 服务，无需 Node.js 或旧 launcher。
+The Go edition embeds the backend; no Node.js runtime or launcher is required.
 
 用法 / Usage:
   muguang [command] [flags]
@@ -31,18 +38,18 @@ const helpText = `Muguang Studio Go Runtime - 启动、守护与版本检查 / l
 
 命令 / Commands:
   start [--root DIR] [--port N] [--no-browser]
-        启动并守护 Muguang Studio，等待子进程退出。Start and supervise the app.
+        启动内嵌 Go 后端并阻塞运行，直到收到 Ctrl+C / SIGTERM。Run the embedded Go backend.
         --port 未指定时依次读取 MUGUANG_PORT / APP_PORT / .env / 8787。
         --no-browser 或 MUGUANG_NO_BROWSER=1 禁止自动打开浏览器。
   stop [--root DIR]
-        停止该根目录下由启动器管理的服务。Stop the managed service.
+        停止该根目录下由 muguang 启动的 Go 后端进程。Stop the managed Go backend.
   status [--root DIR] [--json]
         显示运行与健康状态；仅 healthy 时退出 0。Show running and health state.
         --json 只输出 JSON，适合脚本调用。
   version
-        输出 Go Runtime 版本。Print the Go Runtime version.
+        输出 Go 版版本。Print the Go edition version.
   check-update [--json] [--repo OWNER/REPO] [--api-base URL]
-        只检查稳定 Go Runtime Release；it does not download or replace files.
+        只检查稳定 Go Release；it does not download or replace files.
   help
         显示本帮助。Show this help.
 
@@ -53,12 +60,16 @@ const helpText = `Muguang Studio Go Runtime - 启动、守护与版本检查 / l
   --root DIR 优先于 MUGUANG_ROOT；都未设置时用可执行文件所在目录。
   --root DIR overrides MUGUANG_ROOT; otherwise the executable's directory is used.
 
+运行目录 / Runtime layout:
+  runtime/run/server.pid|server.started|server.port  运行状态文件 / run state
+  runtime/logs/server.log                             服务日志 / server log
+  runtime/data, runtime/storage                       数据库与媒体 / data and media
+
 Portable install / 便携安装:
-  1. 解压现有 Muguang Studio 便携包，保留 node/、app/、runtime/ 不动。
-  2. 将 muguang-go-windows-amd64.exe（或对应平台二进制）放到包根目录。
-  3. 在该目录运行 .\muguang-go-windows-amd64.exe start
+  1. 将 muguang-go-windows-amd64.exe（或对应平台二进制）放到任意目录。
+  2. 在该目录运行 .\muguang-go-windows-amd64.exe start
      Linux/macOS: ./muguang-go-linux-amd64 start
-  原 Node 启动器 launch.exe 不受影响。The original launch.exe is left untouched.
+  不再需要 node/、app/ 或 launch.exe。No Node.js runtime, app/ tree or launch.exe is needed.
 
 check-update 凭据与环境 / credentials and environment:
   不接受命令行 token 参数，也不会打印 token。A token is never a flag and is never printed.
@@ -114,21 +125,119 @@ func runStart(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 
-	exitCode, err := launcher.Start(launcher.StartOptions{
-		Root:          launcher.ResolveRoot(*root),
-		Port:          *port,
-		NoBrowser:     *noBrowser,
-		HealthTimeout: 30 * time.Second,
-		Out:           stdout,
-	})
-	if err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := startBackend(ctx, *root, *port, *noBrowser, stdout, stderr); err != nil {
 		fmt.Fprintf(stderr, "muguang: %v\n", err)
 		return 1
 	}
-	if exitCode < 0 {
-		return 1
+	return 0
+}
+
+// startBackend runs the embedded Go backend in-process until ctx is cancelled
+// or the backend fails. Runtime state lives under root/runtime.
+func startBackend(ctx context.Context, flagRoot string, flagPort int, noBrowser bool, stdout, stderr io.Writer) error {
+	root := resolveRoot(flagRoot)
+	l := newRuntimeLayout(root)
+	if err := l.ensureDirs(); err != nil {
+		return err
 	}
-	return exitCode
+
+	// Reuse a live instance recorded under the same root instead of racing it.
+	if pid, ok := readPID(l.pidFile); ok {
+		recordedPort := readPortFile(l.portFile)
+		mine, err := muguangProcess(pid, recordedPort)
+		if err != nil {
+			return fmt.Errorf("inspect recorded PID %d: %w", pid, err)
+		}
+		if mine {
+			if recordedPort > 0 && probeHealth(recordedPort, 2*time.Second) {
+				fmt.Fprintf(stdout, "Muguang Studio already running: %s (PID %d)\n", urlForPort(recordedPort), pid)
+				if shouldOpenBrowser(noBrowser) {
+					go openBrowser(urlForPort(recordedPort) + "/")
+				}
+				return nil
+			}
+			return fmt.Errorf("existing process (PID %d) is alive but not healthy on port %d; refusing to start another instance", pid, recordedPort)
+		}
+	}
+	if err := l.removeRunFiles(true); err != nil {
+		return fmt.Errorf("cleanup stale run files: %w", err)
+	}
+
+	preferred := flagPort
+	if preferred == 0 {
+		preferred = readConfiguredPort(root)
+	}
+	port, err := selectPort(preferred)
+	if err != nil {
+		return err
+	}
+
+	// Tee backend logs to stdout and runtime/logs/server.log.
+	logOut := stdout
+	logFile, logErr := os.OpenFile(l.logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if logErr == nil {
+		logOut = io.MultiWriter(stdout, logFile)
+		defer logFile.Close()
+	}
+	prevLogOut := log.Writer()
+	log.SetOutput(logOut)
+	defer log.SetOutput(prevLogOut)
+
+	app, err := backend.New(backend.Options{
+		Root:       root,
+		DataDir:    l.dataDir,
+		StorageDir: l.storageDir,
+		DBFile:     filepath.Join(l.dataDir, "muguang.db"),
+		Host:       "127.0.0.1",
+		Port:       port,
+		Version:    version.Version,
+		NoBrowser:  noBrowser,
+	})
+	if err != nil {
+		return fmt.Errorf("initialize backend: %w", err)
+	}
+
+	cleanup := func() {
+		_ = app.Close()
+		_ = l.removeRunFiles(true)
+	}
+	if err := writeRunFile(l.portFile, strconv.Itoa(port)); err != nil {
+		cleanup()
+		return fmt.Errorf("write %s: %w", l.portFile, err)
+	}
+	if err := writeRunFile(l.startFile, strconv.FormatInt(time.Now().UnixNano(), 10)); err != nil {
+		cleanup()
+		return fmt.Errorf("write %s: %w", l.startFile, err)
+	}
+	if err := writeRunFile(l.pidFile, strconv.Itoa(os.Getpid())); err != nil {
+		cleanup()
+		return fmt.Errorf("write %s: %w", l.pidFile, err)
+	}
+
+	fmt.Fprintf(stdout, "Muguang Studio Go backend starting: %s (PID %d)\n", urlForPort(port), os.Getpid())
+	if shouldOpenBrowser(noBrowser) {
+		go func() {
+			if waitHealthy(ctx, port, 15*time.Second) {
+				openBrowser(urlForPort(port) + "/")
+			}
+		}()
+	}
+
+	runErr := app.Run(ctx)
+	closeErr := app.Close()
+	removeErr := l.removeRunFiles(true)
+	if runErr != nil {
+		return fmt.Errorf("backend: %w", runErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close backend: %w", closeErr)
+	}
+	if removeErr != nil {
+		return fmt.Errorf("cleanup run files: %w", removeErr)
+	}
+	return nil
 }
 
 func runStop(args []string, stdout, stderr io.Writer) int {
@@ -138,7 +247,7 @@ func runStop(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 
-	stopped, err := launcher.Stop(launcher.ResolveRoot(*root))
+	stopped, err := stopInstance(*root)
 	if err != nil {
 		fmt.Fprintf(stderr, "muguang: %v\n", err)
 		return 1
@@ -159,7 +268,7 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 
-	status := launcher.GetStatus(launcher.ResolveRoot(*root))
+	status := getStatus(*root)
 	if *asJSON {
 		data, err := json.MarshalIndent(status, "", "  ")
 		if err != nil {

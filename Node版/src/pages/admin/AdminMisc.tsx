@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Activity, AlertCircle, ArrowRight, CheckCircle2, Clapperboard, Coins, Download, Eye, FolderKanban,
+  Activity, AlertCircle, ArrowRight, CheckCircle2, Clapperboard, Coins, Download, Eye, FolderKanban, FolderOpen, HardDrive, MemoryStick,
   Image as ImageIcon, Images, KeyRound, Layers3, ListChecks, Pencil, Plus, RefreshCw, RotateCcw, Save,
   Search, Settings, ShieldCheck, Sparkles, Star, Trash2, TrendingUp, Users, X
 } from 'lucide-react';
@@ -12,6 +12,7 @@ import { api, del, patch, post, put } from '../../api';
 import { useApp } from '../../context';
 import { usePolling } from '../../hooks';
 import { RenameProjectModal } from '../../components/RenameProjectModal';
+import { ProjectCostModal } from '../../components/ProjectCostModal';
 import { ConfirmDialog, EmptyState, Field, Modal, SelectMenu, Spinner, StatusPill, Switch } from '../../components/ui';
 import { TasksContent } from '../TasksPage';
 import { AssetsContent } from '../AssetsPage';
@@ -361,12 +362,17 @@ export function AdminSettings() {
   const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false);
   const [channels, setChannels] = useState<{ id: number; name: string; provider: string; enabled: boolean }[]>([]);
   const [storage, setStorage] = useState<any>(null);
+  const [runtime, setRuntime] = useState<any>(null);
   const [retention, setRetention] = useState<any>(null);
   const [network, setNetwork] = useState<{ localUrl: string; lanUrls: string[]; lanEnabled: boolean; boundHost: string } | null>(null);
   const [networkConfirm, setNetworkConfirm] = useState(false);
+  const [updateCheck, setUpdateCheck] = useState<any>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
+  const [showUpdateNotes, setShowUpdateNotes] = useState(true);
   const retentionOptions = [7, 15, 30, 90, 365, 0].map((days) => ({ value: days, label: days === 0 ? '永久保存' : `${days} 天`, sublabel: days === 30 ? '默认' : undefined }));
-  const [form, setForm] = useState<any>({ siteName: '幕光 AI', siteTagline: '短剧视频工坊', defaultVideoModel: 'happywan-standard-r2v', defaultResolution: '1080P', defaultRatio: '9:16', defaultDuration: 5, defaultChannelId: 0, allowRegistration: false, defaultCredits: 20000, publicBaseUrl: '', outboundProxy: '', storageNote: '', generatedRetentionDays: 30, logRetentionDays: 30, lanEnabled: false });
-  useEffect(() => { api<{ settings: any; channels: any[]; storage: any; retention: any; network: typeof network }>('/admin/settings').then((r) => { setForm((f: any) => ({ ...f, ...r.settings, defaultChannelId: r.settings.defaultChannelId || 0 })); setChannels(r.channels); setStorage(r.storage); setRetention(r.retention); setNetwork(r.network); }).catch((e) => notify(e.message, 'error')).finally(() => setLoading(false)); }, []);
+  const [form, setForm] = useState<any>({ siteName: '幕光 AI', siteTagline: '短剧视频工坊', defaultVideoModel: 'happywan-standard-r2v', defaultResolution: '1080P', defaultRatio: '9:16', defaultDuration: 5, defaultChannelId: 0, allowRegistration: false, defaultCredits: 20000, publicBaseUrl: '', outboundProxy: '', storageNote: '', generatedRetentionDays: 30, logRetentionDays: 30, lanEnabled: false, updateChannel: 'stable', updateNotesMode: 'before', updateButtonEnabled: true, autoCheckUpdates: false, updateCheckIntervalMinutes: 360, autoDownloadUpdates: false, autoRestartAfterUpdate: false });
+  useEffect(() => { api<{ settings: any; channels: any[]; storage: any; retention: any; network: any; runtime: any }>('/admin/settings').then((r) => { setForm((f: any) => ({ ...f, ...r.settings, defaultChannelId: r.settings.defaultChannelId || 0 })); setChannels(r.channels); setStorage(r.storage); setRuntime(r.runtime || null); setRetention(r.retention); setNetwork(r.network); }).catch((e) => notify(e.message, 'error')).finally(() => setLoading(false)); }, []);
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
   async function save() {
     setSaving(true);
@@ -377,6 +383,34 @@ export function AdminSettings() {
       if (!r.networkChanging) await refreshConfig();
     }
     catch (e: any) { notify(e.message, 'error'); } finally { setSaving(false); }
+  }
+  async function refreshRuntime() {
+    try {
+      const r = await api<{ runtime: any; storage: any; network: any }>('/admin/settings');
+      setRuntime(r.runtime || null); setStorage(r.storage || null); setNetwork(r.network || null);
+    } catch (e: any) { notify(e.message, 'error'); }
+  }
+  async function openConfigDir() {
+    try {
+      const r = await post<{ ok: boolean; path: string }>('/admin/open-config-dir');
+      notify(`已请求打开配置目录：${r.path}`);
+    } catch (e: any) { notify(e.message, 'error'); }
+  }
+  async function checkUpdates() {
+    setCheckingUpdate(true);
+    try {
+      const r = await post<any>('/admin/updates/check');
+      setUpdateCheck(r); setShowUpdateNotes(true);
+      notify(r.updateAvailable ? `发现新版本 ${r.latestVersion}` : (r.latestVersion ? `当前已是最新版本 ${r.latestVersion}` : (r.message || '暂无可用发行版')));
+    } catch (e: any) { notify(e.message, 'error'); } finally { setCheckingUpdate(false); }
+  }
+  async function downloadUpdate() {
+    setDownloadingUpdate(true);
+    try {
+      const r = await post<any>('/admin/updates/download');
+      notify(r.upToDate ? '当前已是最新版本' : `更新包已下载到 ${r.path}`);
+      if (!r.upToDate) await refreshRuntime();
+    } catch (e: any) { notify(e.message, 'error'); } finally { setDownloadingUpdate(false); }
   }
   if (loading) return <div className="page-loading inner"><Spinner size={22}/><span>加载系统设置…</span></div>;
   return (
@@ -435,6 +469,36 @@ export function AdminSettings() {
             <div><span>最近清理检查</span><strong>{retention?.lastRunAt ? formatDateTime(retention.lastRunAt) : '尚未执行'}</strong></div>
           </div>
         </section>
+        <section className="admin-panel">
+          <div className="admin-panel-head"><div><h3>配置目录与内存占用</h3><p>当前 Go 后端进程的资源状态与本地配置位置</p></div><MemoryStick size={18}/></div>
+          <div className="storage-info-list">
+            <div><span>配置目录</span><code>{storage?.configDir || storage?.dataDir || '—'}</code><button type="button" className="text-btn" onClick={openConfigDir}><FolderOpen size={13}/>打开目录</button></div>
+            <div><span>内存占用</span><strong>{runtime?.memory?.memoryUsageMB !== undefined ? `${runtime.memory.memoryUsageMB} MB` : '—'}</strong><button type="button" className="text-btn" onClick={refreshRuntime}><RefreshCw size={13}/>刷新</button></div>
+            <div><span>堆内存 / 协程</span><strong>{runtime?.memory?.memoryHeapMB !== undefined ? `${runtime.memory.memoryHeapMB} MB · ${runtime.memory.goroutines} goroutines` : '—'}</strong></div>
+            <div><span>运行信息</span><strong>{runtime ? `Go ${runtime.memory.goVersion} · ${runtime.memory.os}/${runtime.memory.arch} · PID ${runtime.memory.pid}` : '—'}</strong></div>
+          </div>
+          <div className="inline-tip"><HardDrive size={14}/><span>配置目录保存 SQLite 数据库、主密钥与更新暂存包；内存占用为 Go 运行时统计，刷新即可重新采样。点击「打开目录」会调用本机文件管理器。</span></div>
+        </section>
+        <section className="admin-panel">
+          <div className="admin-panel-head"><div><h3>版本与更新</h3><p>当前 Go 版 {form.currentVersion || updateCheck?.currentVersion || '1.0.0'} · 更新包只下载到配置目录 updates 暂存</p></div><Download size={18}/></div>
+          <div className="storage-info-list" style={{ marginBottom: 12 }}>
+            <div><span>当前版本</span><strong>{updateCheck?.currentVersion || form.currentVersion || '1.0.0'}</strong></div>
+            <div><span>最新可用版本</span><strong>{updateCheck ? (updateCheck.latestVersion || '暂无可用发行版') : '尚未检查'}</strong>{updateCheck && <button type="button" className="text-btn" onClick={() => setShowUpdateNotes((v) => !v)}><Eye size={13}/>更新内容</button>}</div>
+            {updateCheck?.tag && <div><span>发行标签</span><code>{updateCheck.tag}</code><button type="button" className="text-btn" onClick={checkUpdates} disabled={checkingUpdate}><RefreshCw size={13} className={checkingUpdate ? 'spin' : ''}/>重新检查</button></div>}
+          </div>
+          {updateCheck?.notes && showUpdateNotes && <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 150, overflow: 'auto', background: 'var(--surface-soft, #f6f8fc)', borderRadius: 10, padding: '10px 12px', fontSize: 12, marginBottom: 12 }}>{updateCheck.notes}</pre>}
+          {updateCheck?.updateAvailable && <div className="inline-tip" style={{ marginBottom: 12 }}><Download size={14}/><span>发现新版本 {updateCheck.latestVersion}；下载资产 {updateCheck.assetName || '（无匹配资产）'} 并校验 SHA-256 后保存到暂存目录。不会自动替换正在运行的程序。</span><button type="button" className="btn btn-primary btn-sm" onClick={downloadUpdate} disabled={downloadingUpdate || !updateCheck.assetName}>{downloadingUpdate ? <Spinner size={13}/> : <Download size={13}/>}下载更新</button></div>}
+          <div className="form-grid-2">
+            <Field label="更新渠道" hint="稳定版只匹配正式 go-v* 发行；尝鲜版也接受预发布标记"><SelectMenu value={form.updateChannel} onChange={(v) => set({ updateChannel: String(v) })} options={[{ value: 'stable', label: '稳定版' }, { value: 'beta', label: '尝鲜版（含预发布）' }]}/></Field>
+            <Field label="何时显示更新内容"><SelectMenu value={form.updateNotesMode} onChange={(v) => set({ updateNotesMode: String(v) })} options={[{ value: 'before', label: '更新前显示' }, { value: 'always', label: '总是显示' }, { value: 'never', label: '不显示' }]}/></Field>
+          </div>
+          <div className="inline-switch-card"><div><strong>更新按钮</strong><span>开启后允许在后台手动检查更新；关闭只隐藏检查入口</span></div><Switch checked={Boolean(form.updateButtonEnabled)} onChange={(v) => set({ updateButtonEnabled: v })}/></div>
+          <div className="inline-switch-card"><div><strong>自动检查更新</strong><span>按下方间隔查询 GitHub Releases</span></div><Switch checked={Boolean(form.autoCheckUpdates)} onChange={(v) => set({ autoCheckUpdates: v })}/></div>
+          <div className="form-field"><span className="form-label">检查更新间隔</span><div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{[{ value: 30, label: '30 分钟' }, { value: 60, label: '1 小时' }, { value: 360, label: '6 小时' }, { value: 1440, label: '24 小时' }].map((it) => <button key={it.value} type="button" className={`btn btn-sm ${Number(form.updateCheckIntervalMinutes) === it.value ? 'btn-primary' : 'btn-soft'}`} onClick={() => set({ updateCheckIntervalMinutes: it.value })}>{it.label}</button>)}</div></div>
+          <div className="inline-switch-card"><div><strong>自动下载更新</strong><span>仅下载并校验到 updates 暂存目录，不自动替换二进制</span></div><Switch checked={Boolean(form.autoDownloadUpdates)} onChange={(v) => set({ autoDownloadUpdates: v })}/></div>
+          <div className="inline-switch-card"><div><strong>自动重启更新</strong><span>当前版本只保存偏好；替换运行中的程序前需要手动确认</span></div><Switch checked={Boolean(form.autoRestartAfterUpdate)} onChange={(v) => set({ autoRestartAfterUpdate: v })}/></div>
+          <div className="form-field" style={{ marginTop: 8 }}><button type="button" className="btn btn-secondary" onClick={checkUpdates} disabled={checkingUpdate || form.updateButtonEnabled === false}>{checkingUpdate ? <Spinner size={14}/> : <RefreshCw size={14}/>}立即检查更新</button><span className="form-hint" style={{ marginLeft: 10 }}>当前版本号 {form.currentVersion || '1.0.0'}</span></div>
+        </section>
       </div>
       <div className="settings-save-bar"><span><CheckCircle2 size={15}/>保存后生效，清理按每日计划和宽限时间执行</span><button type="button" className="btn btn-primary btn-lg" onClick={save} disabled={saving}>{saving ? <Spinner size={16}/> : <Save size={16}/>}保存系统设置</button></div>
       <ConfirmDialog open={networkConfirm} title="允许局域网访问" description="开启并保存后，会监听所有 IPv4 网卡。同一局域网中的设备可以打开登录页和媒体地址，创作与后台操作仍须账号权限。系统不会自动开放路由器或防火墙。" confirmText="启用开关" onClose={() => setNetworkConfirm(false)} onConfirm={() => { set({ lanEnabled: true }); setNetworkConfirm(false); }}/>
@@ -476,6 +540,7 @@ export function AdminProjects() {
   const [projects, setProjects] = useState<Project[]>([]); const [loading, setLoading] = useState(true); const [search, setSearch] = useState('');
   const [deleting, setDeleting] = useState<Project | null>(null); const [deleteBusy, setDeleteBusy] = useState(false);
   const [renaming, setRenaming] = useState<Project | null>(null);
+  const [costProject, setCostProject] = useState<Project | null>(null);
   async function load() { try { const r = await api<{ projects: Project[] }>(`/projects${search.trim() ? `?search=${encodeURIComponent(search.trim())}` : ''}`); setProjects(r.projects); } catch (e: any) { notify(e.message, 'error'); } finally { setLoading(false); } }
   useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [search]);
   async function confirmDelete() {
@@ -496,13 +561,14 @@ export function AdminProjects() {
         {loading ? <div className="page-loading inner"><Spinner size={20}/></div> : (
           <table className="admin-table">
             <thead><tr><th>项目</th><th>题材 / 画幅</th><th>分集与片段</th><th>成片进度</th><th>负责人</th><th>最近更新</th><th className="align-right">操作</th></tr></thead>
-            <tbody>{projects.map((p) => <tr key={p.id}><td><div className="user-cell"><div className="project-mini-cover"><Clapperboard size={17}/></div><div><strong>{p.title}</strong><span>{shortPrompt(p.synopsis, 40)}</span></div></div></td><td><strong>{p.genre}</strong><small className="block-muted">{p.aspectRatio} · {p.style}</small></td><td><span>{p.episodeCount} 集 · {p.shotCount} 个片段</span></td><td><div className="table-progress"><span><i style={{ width: `${Math.round(((p.readyCount || 0) / Math.max(1, p.shotCount || 1)) * 100)}%` }}/></span><small>{p.readyCount || 0}/{p.shotCount || 0}</small></div></td><td><span className="muted small">{p.ownerName || '—'}</span></td><td><StatusPill status={p.status}/><small className="block-muted">{timeAgo(p.updatedAt)}</small></td><td><div className="task-actions"><button type="button" className="btn btn-soft btn-xs" aria-label={`改名项目《${p.title}》`} onClick={() => setRenaming(p)}><Pencil size={13}/>改名</button><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-xs"><FileTextIcon/>剧本工坊</Link><Link to={`/projects/${p.id}/studio`} className="btn btn-secondary btn-xs"><Clapperboard size={13}/>视频台</Link><button type="button" className="btn btn-secondary btn-xs danger-hover" title="删除项目" aria-label={`删除项目《${p.title}》`} onClick={() => setDeleting(p)}><Trash2 size={14}/>删除</button></div></td></tr>)}</tbody>
+            <tbody>{projects.map((p) => <tr key={p.id}><td><div className="user-cell"><div className="project-mini-cover"><Clapperboard size={17}/></div><div><button type="button" className="project-cost-link" title={`查看《${p.title}》每集消耗`} onClick={() => setCostProject(p)}><strong>{p.title}</strong><span>{shortPrompt(p.synopsis, 40)}</span></button></div></div></td><td><strong>{p.genre}</strong><small className="block-muted">{p.aspectRatio} · {p.style}</small></td><td><span>{p.episodeCount} 集 · {p.shotCount} 个片段</span></td><td><div className="table-progress"><span><i style={{ width: `${Math.round(((p.readyCount || 0) / Math.max(1, p.shotCount || 1)) * 100)}%` }}/></span><small>{p.readyCount || 0}/{p.shotCount || 0}</small></div></td><td><span className="muted small">{p.ownerName || '—'}</span></td><td><StatusPill status={p.status}/><small className="block-muted">{timeAgo(p.updatedAt)}</small></td><td><div className="task-actions"><button type="button" className="btn btn-soft btn-xs" aria-label={`改名项目《${p.title}》`} onClick={() => setRenaming(p)}><Pencil size={13}/>改名</button><button type="button" className="btn btn-soft btn-xs" aria-label={`查看项目《${p.title}》每集消耗`} onClick={() => setCostProject(p)}><Coins size={13}/>每集消耗</button><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-xs"><FileTextIcon/>剧本工坊</Link><Link to={`/projects/${p.id}/studio`} className="btn btn-secondary btn-xs"><Clapperboard size={13}/>视频台</Link><button type="button" className="btn btn-secondary btn-xs danger-hover" title="删除项目" aria-label={`删除项目《${p.title}》`} onClick={() => setDeleting(p)}><Trash2 size={14}/>删除</button></div></td></tr>)}</tbody>
           </table>
         )}
         {!loading && projects.length === 0 && <EmptyState compact title="没有找到项目" description="换一个关键词试试。"/>}
       </div>
       <ConfirmDialog open={Boolean(deleting)} title="删除短剧项目" description={<>确定要删除《{deleting?.title}》吗？该项目的分集与片段会一并移除，已有生成成片会保留在任务中心。此操作不可撤销。</>} confirmText="确认删除" loading={deleteBusy} onClose={() => { if (!deleteBusy) setDeleting(null); }} onConfirm={confirmDelete}/>
       <RenameProjectModal project={renaming} onClose={() => setRenaming(null)} onSaved={load}/>
+      <ProjectCostModal project={costProject} onClose={() => setCostProject(null)}/>
     </div>
   );
 }

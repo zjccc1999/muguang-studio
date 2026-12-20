@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-  Repeatable QA verification for the Muguang Studio Go Runtime 1.0.0.
+  Repeatable QA verification for the Muguang Studio Go edition (embedded backend) 1.0.0.
 
 .DESCRIPTION
   Runs offline by default against the repository that contains this script:
@@ -181,7 +181,7 @@ try {
         $origConsoleEncoding = $null
     }
 
-    Write-Output '== Muguang Studio Go Runtime 1.0.0 verification (Windows PowerShell) =='
+    Write-Output '== Muguang Studio Go edition 1.0.0 verification (Windows PowerShell) =='
     Write-Output ("[INFO] host PowerShell: " + $PSVersionTable.PSVersion.ToString())
     Write-Output ("[INFO] repo root: " + $repoRoot)
 
@@ -282,16 +282,17 @@ try {
         }
 
         # -------------------------------------------------------------------
-        # Source layout preflight: give a clear pending message while parallel
-        # implementation has not landed internal packages yet.
+        # Source layout preflight for the repository-root Go application.
         # -------------------------------------------------------------------
         Write-Section '2. Source layout preflight'
         $missing = @()
-        if (-not (Test-Path -LiteralPath (Join-Path $repoRoot 'go.mod') -PathType Leaf)) {
-            $missing += 'go.mod'
+        foreach ($rel in @('go.mod', 'go.sum', 'assets.go', 'webdist\placeholder.txt')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $repoRoot $rel) -PathType Leaf)) {
+                $missing += $rel
+            }
         }
-        $requiredDirs = @('cmd\muguang', 'internal\version', 'internal\updater', 'internal\launcher')
-        foreach ($rel in $requiredDirs) {
+        $requiredGoDirs = @('cmd\muguang', 'internal\backend', 'internal\version', 'internal\updater')
+        foreach ($rel in $requiredGoDirs) {
             $dirPath = Join-Path $repoRoot $rel
             if (-not (Test-Path -LiteralPath $dirPath -PathType Container)) {
                 $missing += ($rel + '/')
@@ -303,12 +304,17 @@ try {
                 $missing += ($rel + '/*.go')
             }
         }
+        foreach ($rel in @('webdist\skills-data', 'webdist\dist')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $repoRoot $rel) -PathType Container)) {
+                $missing += ($rel + '/')
+            }
+        }
 
         if ($missing.Count -gt 0) {
-            Add-Fail 'source layout' ("Go runtime sources incomplete; verification PENDING until parallel implementation lands. Missing: " + ($missing -join ', '))
-            Add-Skip 'gofmt, go test, go vet, native build, smoke, cross-build' 'blocked by missing Go runtime sources'
+            Add-Fail 'source layout' ("Go edition layout incomplete (run scripts/build-go-frontend.mjs first). Missing: " + ($missing -join ', '))
+            Add-Skip 'gofmt, go test, go vet, native build, smoke, cross-build' 'blocked by incomplete Go edition layout'
         } else {
-            Add-Pass 'source layout' 'go.mod, cmd/muguang, internal/version, internal/updater, internal/launcher present'
+            Add-Pass 'source layout' 'go.mod, go.sum, assets.go, cmd/muguang, internal/backend, internal/version, internal/updater, webdist embed dirs present'
 
             # ---------------------------------------------------------------
             # 3. gofmt -l (list must be empty)
