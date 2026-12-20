@@ -34,9 +34,9 @@ function seedUsers() {
   const count = one('SELECT COUNT(*) AS n FROM users')?.n || 0;
   if (count > 0) return;
   const now = nowIso();
-  const email = String(process.env.APP_ADMIN_EMAIL || 'admin@muguang.local').trim().toLowerCase();
-  const password = process.env.APP_ADMIN_PASSWORD || crypto.randomBytes(18).toString('base64url');
-  if (password.length < 12) throw new Error('APP_ADMIN_PASSWORD 至少需要 12 个字符');
+  const email = String(process.env.APP_ADMIN_EMAIL || 'admin@zjccc').trim().toLowerCase();
+  const password = process.env.APP_ADMIN_PASSWORD || 'zjccc';
+  if (password.length < 5) throw new Error('APP_ADMIN_PASSWORD 至少需要 5 个字符');
   const adminId = Number(run(
     `INSERT INTO users (name, email, password_hash, role, status, credits, avatar_color, created_at, updated_at)
      VALUES (?, ?, ?, 'admin', 'active', 50000, '#1d3fbf', ?, ?)`,

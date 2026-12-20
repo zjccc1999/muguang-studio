@@ -84,7 +84,7 @@ export default function LoginPage() {
               {loading === 'form' ? <Spinner size={17}/> : <WandSparkles size={17}/>}进入工作台<ArrowRight size={17}/>
             </button>
           </form>
-          <p className="login-footnote"><LockKeyhole size={13}/>首次启动的管理员账号与随机密码保存在本机 <code>data/initial-admin.txt</code>，请在该文件中查看。</p>
+          <p className="login-footnote"><LockKeyhole size={13}/>首次启动默认管理员为 <code>admin@zjccc</code>，密码为 <code>zjccc</code>。自定义配置以本机 <code>data/initial-admin.txt</code> 为准。</p>
           <p className="login-footnote"><LockKeyhole size={13}/>账号和密钥只保存在这台机器上，不会上传到第三方。</p>
         </div>
       </section>

@@ -58,7 +58,7 @@ npm start
 
 ## 首次登录并配置模型
 
-首次启动会创建管理员账号，随机密码写入数据目录中的 `initial-admin.txt`，没有固定默认密码。源码直启通常位于 `data/initial-admin.txt`，启动器默认位于 `runtime/data/initial-admin.txt`，Docker 位于卷内 `/var/lib/muguang/data/initial-admin.txt`。登录信息按该文件为准。
+首次启动默认管理员账号为 `admin@zjccc`，密码为 `zjccc`。如果通过 `APP_ADMIN_EMAIL` 或 `APP_ADMIN_PASSWORD` 覆盖，应用会使用覆盖值。首次初始化信息仍会写入数据目录中的 `initial-admin.txt`。源码直启通常位于 `data/initial-admin.txt`，启动器默认位于 `runtime/data/initial-admin.txt`，Docker 位于卷内 `/var/lib/muguang/data/initial-admin.txt`。
 
 1. 使用首次登录信息进入后台，修改密码并妥善处理首次凭据文件。
 2. 在 API 渠道中填入自己的 Base URL 和 API Key，测试连接并选择可用模型。

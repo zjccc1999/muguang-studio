@@ -44,7 +44,7 @@ macOS Apple Silicon 将下载文件名换为 `muguang-studio-macos-arm64-source.
 
 现有 [install-release.sh](../scripts/install-release.sh) 也支持 `GH_TOKEN` 或已登录的 `gh` 读取发行元数据。安装目录和版本由 `MUGUANG_INSTALL_DIR` 与 `MUGUANG_VERSION` 控制。若私有资产的浏览器下载地址返回 404，直接使用上述 `gh release download` 路径。安装脚本自身不会被本接入功能修改。
 
-Windows 从私有发行页或 GitHub CLI 下载 `muguang-studio-windows-x64-portable.zip`，解压后双击 `launch.exe` 完成首次初始化。默认管理员首次登录信息位于数据目录的 `initial-admin.txt`，按应用提示处理该文件。
+Windows 从私有发行页或 GitHub CLI 下载 `muguang-studio-windows-x64-portable.zip`，解压后双击 `launch.exe` 完成首次初始化。首次启动默认管理员为 `admin@zjccc`，密码为 `zjccc`。如果通过环境变量覆盖，首次登录信息以数据目录中的 `initial-admin.txt` 为准。
 
 ## 一条命令生成 MCP 配置
 
