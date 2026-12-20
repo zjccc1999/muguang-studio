@@ -158,7 +158,7 @@ internal static class PortableLauncher
         int pid;
         int port = ReadPort();
         bool alive = TryReadPid(out pid) && IsOwnedProcess(pid);
-        bool healthy = alive && IsHealthy(port, 1000);
+        bool healthy = alive && IsHealthy(port, 5000);
         Console.WriteLine("running=" + alive.ToString().ToLowerInvariant());
         Console.WriteLine("healthy=" + healthy.ToString().ToLowerInvariant());
         Console.WriteLine("pid=" + (alive ? pid.ToString() : ""));
