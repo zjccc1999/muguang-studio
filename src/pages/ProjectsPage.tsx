@@ -6,6 +6,7 @@ import {
 import { api, del, patch, post } from '../api';
 import { useApp } from '../context';
 import { CoverArt } from '../components/CoverArt';
+import { RenameProjectModal } from '../components/RenameProjectModal';
 import { ConfirmDialog, EmptyState, Field, Modal, SelectMenu, Spinner, StatusPill } from '../components/ui';
 import { PROJECT_STATUS, THEME_OPTIONS } from '../constants';
 import type { Project } from '../types';
@@ -105,6 +106,7 @@ export default function ProjectsPage() {
   const [editing, setEditing] = useState<Project | null>(null);
   const [menuId, setMenuId] = useState<number | null>(null);
   const [deleting, setDeleting] = useState<Project | null>(null);
+  const [renaming, setRenaming] = useState<Project | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [sort, setSort] = useState<'updated' | 'created' | 'title'>('updated');
 
@@ -207,6 +209,7 @@ export default function ProjectsPage() {
                     <button type="button" className="icon-btn soft" onClick={() => setMenuId(menuId === p.id ? null : p.id)} aria-label="项目操作"><Ellipsis size={17}/></button>
                     {menuId === p.id && (
                       <div className="card-dropdown">
+                        <button type="button" onClick={() => { setRenaming(p); setMenuId(null); }}><Pencil size={14}/>项目改名</button>
                         <button type="button" onClick={() => { setEditing(p); setModalOpen(true); setMenuId(null); }}><Pencil size={14}/>编辑项目</button>
                         {p.status !== 'completed' && <button type="button" onClick={() => changeStatus(p, 'completed')}><Clapperboard size={14}/>标记已完成</button>}
                         {p.status !== 'archived' && <button type="button" onClick={() => changeStatus(p, 'archived')}><FolderOpen size={14}/>归档项目</button>}
@@ -224,7 +227,7 @@ export default function ProjectsPage() {
                 </div>
                 <div className="project-card-foot">
                   <span>更新于 {timeAgo(p.updatedAt)}</span>
-                  <div className="project-card-links"><Link to={`/projects/${p.id}/studio`} className="btn btn-secondary btn-sm"><Clapperboard size={14}/>视频台</Link><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-sm">剧本工坊<ArrowRight size={14}/></Link></div>
+                  <div className="project-card-links"><button type="button" className="btn btn-soft btn-sm" aria-label={`改名项目《${p.title}》`} onClick={() => setRenaming(p)}><Pencil size={14}/>改名</button><Link to={`/projects/${p.id}/studio`} className="btn btn-secondary btn-sm"><Clapperboard size={14}/>视频台</Link><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-sm">剧本工坊<ArrowRight size={14}/></Link></div>
                 </div>
               </div>
             </article>
@@ -244,12 +247,13 @@ export default function ProjectsPage() {
               <div><span className="muted">题材</span><strong>{p.genre}</strong><small>{p.aspectRatio} · {p.episodeCount} 集 · {p.shotCount} 片段</small></div>
               <div><StatusPill status={p.status}/><small>{p.readyCount || 0}/{p.shotCount || 0} 片段已出片</small></div>
               <div><strong>{timeAgo(p.updatedAt)}</strong><small>{formatDateTime(p.updatedAt, true)}</small></div>
-              <div className="project-list-actions"><Link to={`/projects/${p.id}/studio`} className="btn btn-secondary btn-sm">视频台</Link><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-sm">剧本工坊<ArrowRight size={14}/></Link><button type="button" className="icon-btn soft" onClick={() => { setEditing(p); setModalOpen(true); }}><Pencil size={15}/></button></div>
+              <div className="project-list-actions"><button type="button" className="btn btn-soft btn-sm" aria-label={`改名项目《${p.title}》`} onClick={() => setRenaming(p)}><Pencil size={14}/>改名</button><Link to={`/projects/${p.id}/studio`} className="btn btn-secondary btn-sm">视频台</Link><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-sm">剧本工坊<ArrowRight size={14}/></Link><button type="button" className="icon-btn soft" title="编辑项目" onClick={() => { setEditing(p); setModalOpen(true); }}><Pencil size={15}/></button></div>
             </div>
           ))}
         </div>
       )}
       <ProjectModal open={modalOpen} editing={editing} onClose={() => setModalOpen(false)} onSaved={(p) => { if (!editing) navigate(`/projects/${p.id}/script`); else load(); }}/>
+      <RenameProjectModal project={renaming} onClose={() => setRenaming(null)} onSaved={load}/>
       <ConfirmDialog open={Boolean(deleting)} title="删除短剧项目" description={<>确定要删除《{deleting?.title}》吗？该项目的分集与片段会一并移除，已有生成成片会保留在任务中心。此操作不可撤销。</>} confirmText="确认删除" loading={deleteBusy} onClose={() => setDeleting(null)} onConfirm={confirmDelete}/>
     </div>
   );

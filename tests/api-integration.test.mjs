@@ -133,4 +133,30 @@ test('isolated fresh install, scoped agent API, idempotency, model listing and d
   await awaitHost('0.0.0.0');
   assert.equal((await request('/api/admin/settings', { method: 'PUT', body: { lanEnabled: false } })).res.status, 200);
   await awaitHost('127.0.0.1');
+
+  const renamedByAdmin = await request(`/api/projects/${pid}`, { method: 'PATCH', body: { title: '管理员改名后的项目' } });
+  assert.equal(renamedByAdmin.res.status, 200);
+  assert.equal(renamedByAdmin.json.project.title, '管理员改名后的项目');
+  const beforeRename = (await request(`/api/projects/${pid}`)).json;
+  const creator = await request('/api/admin/users', { method: 'POST', body: { name: '改名测试创作者', email: 'rename-creator@test.local', password: 'fixture-creator-password-123', role: 'creator', credits: 0 } });
+  assert.equal(creator.res.status, 201);
+  const creatorLogin = await request('/api/auth/login', { method: 'POST', body: { email: 'rename-creator@test.local', password: 'fixture-creator-password-123' } });
+  assert.equal(creatorLogin.res.status, 200);
+  const creatorToken = creatorLogin.json.token;
+  const renamedByCreator = await request(`/api/projects/${pid}`, { method: 'PATCH', token: creatorToken, body: { title: '  普通用户改名后的项目  ' } });
+  assert.equal(renamedByCreator.res.status, 200);
+  assert.equal(renamedByCreator.json.project.title, '普通用户改名后的项目');
+  assert.deepEqual(renamedByCreator.json.episodes, beforeRename.episodes, 'renaming preserves episodes, shots and their parameters');
+  assert.equal(renamedByCreator.json.project.ownerId, beforeRename.project.ownerId, 'renaming preserves project ownership');
+  for (const title of ['', '   ', '字'.repeat(41)]) {
+    assert.equal((await request(`/api/projects/${pid}`, { method: 'PATCH', token: creatorToken, body: { title } })).res.status, 400);
+  }
+  assert.equal((await request(`/api/projects/${pid}`, { method: 'PATCH', token: '', body: { title: 'anonymous' } })).res.status, 401);
+  assert.equal((await request(`/api/projects/${pid}`, { method: 'DELETE', token: creatorToken })).res.status, 403);
+  const renamedList = await request('/api/projects');
+  assert.equal(renamedList.json.projects.find((item) => item.id === pid).title, '普通用户改名后的项目');
+  const disposable = await request('/api/projects', { method: 'POST', body: { title: '仅用于测试删除的临时项目' } });
+  assert.equal(disposable.res.status, 201);
+  assert.equal((await request(`/api/projects/${disposable.json.project.id}`, { method: 'DELETE' })).res.status, 200);
+  assert.equal((await request(`/api/projects/${disposable.json.project.id}`)).res.status, 404);
 });

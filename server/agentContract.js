@@ -1,5 +1,5 @@
 // JavaScript ESM, server/agentContract.js, Node.js 24+, browser-independent API contract.
-export const APP_VERSION = '2.0.4';
+export const APP_VERSION = '2.0.5';
 const idParam = { name: 'id', in: 'path', required: true, schema: { type: 'string' } };
 const jsonResponse = { description: 'JSON response. Async task submissions return a task record with an id and status.', content: { 'application/json': { schema: { type: 'object', additionalProperties: true } } } };
 const errorResponse = { description: 'Request rejected', content: { 'application/json': { schema: { type: 'object', properties: { error: { type: 'string' }, code: { type: 'string' }, requestId: { type: 'string' } }, required: ['error'] } } } };

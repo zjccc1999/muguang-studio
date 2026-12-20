@@ -45,6 +45,15 @@ app.use('/api', (req, res) => {
   if (req.method === 'PATCH' && editId) return setTimeout(() => { const target = Number(editId) === shot.id ? shot : copies.find((item) => item.id === Number(editId)); Object.assign(target, req.body); writes.push({ operation: 'save', shotId: Number(editId), body: req.body, at: Date.now() }); res.json({ shot: target }); }, 150);
   const duplicateId = /^\/shots\/(\d+)\/duplicate$/.exec(req.path)?.[1];
   if (req.method === 'POST' && duplicateId) { const target = Number(duplicateId) === shot.id ? shot : copies.find((item) => item.id === Number(duplicateId)); const copy = { ...structuredClone(target), id: 72 + copies.length, code: `E01-F001-${copies.length + 1}`, status: 'draft' }; copies.push(copy); writes.push({ operation: 'duplicate', sourceId: Number(duplicateId), copy, at: Date.now() }); return res.json({ shot: copy }); }
+  if (req.method === 'PATCH' && req.path === '/projects/7') {
+    if (role === 'public') return res.status(401).json({ error: 'Fixture public session' });
+    const title = String(req.body.title || '').trim();
+    if (!title || title.length > 40) return res.status(400).json({ error: '项目名称需为 1–40 个字符' });
+    project.title = title;
+    project.updatedAt = new Date().toISOString();
+    writes.push({ operation: 'rename', role, body: req.body, at: Date.now() });
+    return res.json({ project });
+  }
   if (req.method !== 'GET') return res.status(405).json({ error: 'Fixture blocks all writes and generation calls.' });
   if (req.path === '/auth/me') return role === 'public' ? res.status(401).json({ error: 'Fixture public session' }) : res.json({ user: user(role) });
   if (['/config', '/public/config'].includes(req.path)) return res.json(config);
