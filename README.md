@@ -90,7 +90,64 @@ Windows 便携包首次启动后，在解压目录打开 PowerShell。
 
 将生成的 `mcpServers` 条目导入平台后，先调用 `studio_capabilities` 和 `studio_list_channels`。需要付费生成时，由管理员显式使用 `--allow-generation` 创建 key，每次调用仍必须提供布尔值 `confirmSpend=true` 和 `idempotencyKey`。超时重试同一任务要保持相同键与参数。
 
-12 个工具、只读配置、远程服务、管理员 Cookie、本机 key 创建和撤销命令见 [Agent 接入文档](docs/agent.md)。每个成员账号都有独立 UUID，可通过自己的 Agent Key 调用 `POST /api/agent/v1/assets/batch` 批量上传素材，单次最多 50 个文件；支持可选 `Idempotency-Key` 防重复入库。
+12 个工具、只读配置、远程服务、管理员 Cookie、本机 key 创建和撤销命令见 [Agent 接入文档](docs/agent.md)。
+
+## 每用户 API Key 与批量上传素材接口
+
+每个用户都有独立的 `uuid`：新账号默认生成标准 UUID v4；管理员可通过 `/api/admin/users` 新建或修改，要求 4–64 位，仅允许字母、数字、下划线和连字符，保存时转小写并检查全局唯一。`/api/auth/me`、`/api/auth/login` 与成员管理接口都会返回该字段，旧数据库升级后首次启动会自动回填。
+
+### 获取用户自己的 Agent API Key
+
+登录用户通过 `GET/POST /api/agent-keys` 管理自己的 Key，通过 `DELETE /api/agent-keys/{id}` 撤销。管理员可用 `/api/admin/agent-keys`，在 JSON 中额外传 `userId` 为指定用户签发。
+
+```sh
+curl -X POST http://127.0.0.1:8787/api/agent-keys \
+  -H "Authorization: Bearer $USER_LOGIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"素材批量上传","scopes":["read","write"]}'
+```
+
+响应中的 `token` 以 `mgk_` 开头，只在创建时返回一次；`key.userId` 与 `key.userUuid` 标明所属用户。后续 API 调用使用请求头 `Authorization: Bearer $MUGUANG_API_KEY`。
+
+### 批量上传素材
+
+`POST /api/agent/v1/assets/batch`，需要 `write` 权限，请求类型 `multipart/form-data`。
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `files` | 是 | 可重复提交多个文件，单次最多 **50** 个，每个上限 **250MB**；支持位图、视频和音频，不允许 SVG |
+| `projectId` | 否 | 所属项目 ID；若填写必须指向现有项目 |
+| `category` | 否 | `character`（角色）、`scene`（场景）、`prop`（道具）、`voice`（音色）、`other`（其他）；省略为 `other` |
+| `tags` | 否 | 逗号分隔，最多 12 个 |
+| `description` | 否 | 素材说明，最多 500 字 |
+
+素材名称取各文件的原始文件名，支持中文；`createdBy` 取 Key 所属用户，不接受客户端伪造的 `userId`。
+
+```sh
+curl -X POST http://127.0.0.1:8787/api/agent/v1/assets/batch \
+  -H "Authorization: Bearer $MUGUANG_API_KEY" \
+  -H "Idempotency-Key: batch-character-0001" \
+  -F "files=@角色甲_三视图.png" \
+  -F "files=@角色乙_三视图.png" \
+  -F "projectId=9" \
+  -F "category=character" \
+  -F "tags=东京,人物" \
+  -F "description=人物三视图批量导入"
+```
+
+响应 JSON 包含 `assets`（成功入库的素材数组，含 `id`、`name`、`projectId`、`category`、`filePath` 等）、`uploaded`（成功数）、`failed`（失败数）和 `errors`（逐文件失败原因）。
+
+| 状态码 | 含义 |
+| --- | --- |
+| `201` | 全部文件上传成功 |
+| `207` | 部分文件成功、部分失败；已成功入库的文件不会回滚 |
+| `422` | 全部文件失败，`code` 为 `batch_upload_failed` |
+| `400` / `401` / `403` | 参数或分类错误 / Key 无效或过期 / 缺少 `write` 权限 |
+| `409` | `idempotency_conflict` 或 `request_in_progress` |
+
+可选请求头 `Idempotency-Key` 为 8–128 位字母、数字、点、下划线、冒号或连字符。相同 Key、相同文件内容和参数重试时返回原响应，并带 `Idempotency-Replayed: true`，不会重复入库；同一个幂等键配不同内容返回 `409 idempotency_conflict`。不传幂等键时不会自动去重，幂等记录按 API Key 隔离。
+
+完整 OpenAPI 契约见 `GET /api/openapi.json` 中的 `/assets/batch`；更多鉴权与接入说明见 [Agent 接入文档](docs/agent.md)。
 
 ## 完成日常创作
 
