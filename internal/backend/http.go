@@ -28,18 +28,16 @@ func (a *App) serveOpenAPI(w http.ResponseWriter) {
 }
 
 func (a *App) Handler() http.Handler {
-	mux := http.NewServeMux()
-	a.registerCoreRoutes(mux)
-	a.registerMediaRoutes(mux)
-	a.registerAdminRoutes(mux)
-	a.registerExtrasRoutes(mux)
-	mux.HandleFunc("GET /api/openapi.json", func(w http.ResponseWriter, r *http.Request) {
+	apiMux := http.NewServeMux()
+	a.registerCoreRoutes(apiMux)
+	a.registerMediaRoutes(apiMux)
+	a.registerAdminRoutes(apiMux)
+	a.registerExtrasRoutes(apiMux)
+	apiMux.HandleFunc("GET /api/openapi.json", func(w http.ResponseWriter, r *http.Request) {
 		a.serveOpenAPI(w)
 	})
-	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		a.fail(w, 404, "接口不存在")
-	})
-	mux.Handle("GET /media/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	siteMux := http.NewServeMux()
+	siteMux.Handle("GET /media/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rel := strings.TrimPrefix(r.URL.Path, "/media/")
 		if rel == "" || strings.HasSuffix(rel, "/") {
 			http.NotFound(w, r)
@@ -53,6 +51,13 @@ func (a *App) Handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		lowerClean := strings.ToLower(clean)
+		for _, blocked := range []string{".svg", ".html", ".htm", ".xhtml", ".xml"} {
+			if strings.HasSuffix(lowerClean, blocked) {
+				http.NotFound(w, r)
+				return
+			}
+		}
 		full := filepath.Join(a.StorageDir, filepath.FromSlash(clean))
 		rootPrefix := absClean(a.StorageDir) + string(os.PathSeparator)
 		if !strings.HasPrefix(absClean(full), rootPrefix) {
@@ -64,6 +69,14 @@ func (a *App) Handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		realRoot, rootErr := filepath.EvalSymlinks(a.StorageDir)
+		realFull, fullErr := filepath.EvalSymlinks(full)
+		if rootErr != nil || fullErr != nil || !strings.HasPrefix(realFull, absClean(realRoot)+string(os.PathSeparator)) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; media-src 'self'; img-src 'self'; style-src 'unsafe-inline'; sandbox")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if strings.HasSuffix(clean, ".mp4") {
 			w.Header().Set("Accept-Ranges", "bytes")
 		}
@@ -82,7 +95,7 @@ func (a *App) Handler() http.Handler {
 		}
 	}
 	if webFS != nil {
-		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		siteMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet && r.Method != http.MethodHead {
 				http.NotFound(w, r)
 				return
@@ -119,7 +132,7 @@ func (a *App) Handler() http.Handler {
 			_, _ = w.Write(index)
 		})
 	} else {
-		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		siteMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 		})
 	}
@@ -129,17 +142,21 @@ func (a *App) Handler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-		if strings.HasPrefix(r.URL.Path, "/api/agent/v1") {
-			a.serveAgent(w, r, mux)
-			return
-		}
+		defer func() {
+			if rec := recover(); rec != nil {
+				logf("[api] panic %s %s: %v", r.Method, r.URL.Path, rec)
+				if !headerWritten(w) {
+					a.fail(w, 500, "服务器内部错误")
+				}
+			}
+		}()
 		if !a.networkEnabled() && !isLoopbackRemote(r.RemoteAddr) {
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":"管理员尚未启用局域网访问"}`))
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api") {
+		if strings.HasPrefix(r.URL.Path, "/api/") {
 			w.Header().Set("Cache-Control", "no-store")
 			if origin := r.Header.Get("Origin"); origin != "" && r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions && r.Header.Get("Cookie") != "" && r.Header.Get("Authorization") == "" {
 				allowed := map[string]bool{}
@@ -155,16 +172,14 @@ func (a *App) Handler() http.Handler {
 					return
 				}
 			}
-		}
-		defer func() {
-			if rec := recover(); rec != nil {
-				logf("[api] panic %s %s: %v", r.Method, r.URL.Path, rec)
-				if !headerWritten(w) {
-					a.fail(w, 500, "服务器内部错误")
-				}
+			if strings.HasPrefix(r.URL.Path, "/api/agent/v1") {
+				a.serveAgent(w, r, apiMux)
+				return
 			}
-		}()
-		mux.ServeHTTP(w, r)
+			apiMux.ServeHTTP(w, r)
+			return
+		}
+		siteMux.ServeHTTP(w, r)
 	})
 }
 

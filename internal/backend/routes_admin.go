@@ -35,7 +35,9 @@ var (
 	adminModes          = []string{"omniref", "first_last", "text"}
 	adminImageRes       = []string{"1K", "1.5K", "2K", "4K", "8K"}
 	adminImageRatios    = []string{"auto", "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "1:4", "4:1", "1:8", "8:1"}
-	adminImageFormats   = []string{"png", "jpeg", "webp", "gif", "svg"}
+	adminImageFormats   = []string{"png", "jpeg", "webp", "gif"}
+	adminMaxImagePrice  = 1000000.0
+	adminMaxVideoRate   = 1000000.0
 	adminLLMProtocols   = []string{"openai_responses", "openai", "anthropic"}
 	adminAgentScopes    = []string{"read", "write", "generate"}
 	adminSkillOutputs   = []string{"image", "costume", "storyboard", "text"}
@@ -840,20 +842,29 @@ func adminNormalizeModels(input any) ([]map[string]any, *adminHTTPError) {
 			}
 			for _, f := range rawFormats {
 				lower := strings.ToLower(f)
-				if adminContains(adminImageFormats, lower) {
-					outputFormats = append(outputFormats, lower)
+				if !adminContains(adminImageFormats, lower) {
+					return nil, adminErr(400, "不支持的图片输出格式："+lower)
 				}
+				outputFormats = append(outputFormats, lower)
 			}
 			outputFormats = adminUniqueStrings(outputFormats)
 			if len(outputFormats) == 0 {
 				outputFormats = []string{"png"}
 			}
-			price := math.Max(0, adminNumberJS(m["price"], 0))
+			rawPriceValue := adminNumberJS(m["price"], 0)
+			if math.IsNaN(rawPriceValue) || math.IsInf(rawPriceValue, 0) || rawPriceValue < 0 || rawPriceValue > adminMaxImagePrice {
+				return nil, adminErr(400, "图片模型价格必须在 0–1000000 之间")
+			}
+			price := rawPriceValue
 			priceByResolution := map[string]any{}
 			if byRes := adminMapOf(m["priceByResolution"]); byRes != nil {
 				for _, r := range resolutions {
 					if rawPrice, exists := byRes[r]; exists {
-						priceByResolution[r] = math.Max(0, adminNumberJS(rawPrice, price))
+						v := adminNumberJS(rawPrice, price)
+						if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > adminMaxImagePrice {
+							return nil, adminErr(400, "图片模型价格必须在 0–1000000 之间")
+						}
+						priceByResolution[r] = v
 					}
 				}
 			}
@@ -949,10 +960,14 @@ func adminNormalizeModels(input any) ([]map[string]any, *adminHTTPError) {
 		if b, isBool := m["supportsAudio"].(bool); isBool && !b {
 			supportsAudio = false
 		}
+		rawVideoRate := adminNumberJS(m["pricePerSecond"], 0)
+		if math.IsNaN(rawVideoRate) || math.IsInf(rawVideoRate, 0) || rawVideoRate < 0 || rawVideoRate > adminMaxVideoRate {
+			return nil, adminErr(400, "视频模型每秒价格必须在 0–1000000 之间")
+		}
 		out = append(out, map[string]any{
 			"kind": "video", "key": key, "id": id, "name": name, "description": description,
 			"durations": durations, "resolutions": resolutions, "ratios": ratios, "modes": modes,
-			"supportsAudio": supportsAudio, "pricePerSecond": math.Max(0, adminNumberJS(m["pricePerSecond"], 0)),
+			"supportsAudio": supportsAudio, "pricePerSecond": rawVideoRate,
 		})
 	}
 	return out, nil
@@ -1331,6 +1346,8 @@ func (a *App) adminListUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminCreateUser(w http.ResponseWriter, r *http.Request) {
+	userMutationMu.Lock()
+	defer userMutationMu.Unlock()
 	auth, ok := a.adminAuth(w, r)
 	if !ok {
 		return
@@ -1426,6 +1443,8 @@ func (a *App) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
+	userMutationMu.Lock()
+	defer userMutationMu.Unlock()
 	auth, ok := a.adminAuth(w, r)
 	if !ok {
 		return
@@ -1562,6 +1581,8 @@ func (a *App) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) adminDeleteUser(w http.ResponseWriter, r *http.Request) {
+	userMutationMu.Lock()
+	defer userMutationMu.Unlock()
 	auth, ok := a.adminAuth(w, r)
 	if !ok {
 		return
@@ -1581,9 +1602,9 @@ func (a *App) adminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if str(existing, "role") == "admin" {
-		countRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM users WHERE role = 'admin'")
+		countRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND status = 'active'")
 		if rowInt(countRow, "n") <= 1 {
-			a.fail(w, 400, "至少保留一个管理员账号")
+			a.fail(w, 400, "至少保留一个启用的管理员账号")
 			return
 		}
 	}
@@ -2738,16 +2759,28 @@ func (a *App) adminFetchLlmModels(w http.ResponseWriter, r *http.Request) {
 	} else {
 		protocol = "openai"
 	}
-	rawBaseURL := adminOrEmpty(body["baseUrl"])
-	if rawBaseURL == "" && row != nil {
-		rawBaseURL = str(row, "base_url")
+	rawBaseURL := strings.TrimSpace(adminOrEmpty(body["baseUrl"]))
+	storedBaseURL := ""
+	if row != nil {
+		storedBaseURL = strings.TrimSpace(str(row, "base_url"))
 	}
-	baseURL := strings.TrimSpace(rawBaseURL)
+	apiKey := strings.TrimSpace(adminOrEmpty(body["apiKey"]))
+	baseURL := rawBaseURL
+	if row != nil {
+		// A saved key is bound to its saved endpoint. Moving a request to a
+		// different base URL must present an explicit key instead of silently
+		// forwarding the stored credential to an attacker-controlled host.
+		if rawBaseURL == "" || rawBaseURL == storedBaseURL {
+			baseURL = storedBaseURL
+		} else if apiKey == "" {
+			a.fail(w, 400, "修改 Base URL 时必须重新填写 API Key，不能复用已保存的密钥")
+			return
+		}
+	}
 	if !adminHTTPURLRe.MatchString(baseURL) {
 		a.fail(w, 400, "请先填写合法的 Base URL（以 http:// 或 https:// 开头）")
 		return
 	}
-	apiKey := strings.TrimSpace(adminOrEmpty(body["apiKey"]))
 	if apiKey == "" && row != nil && !adminTruthy(body["clearApiKey"]) {
 		apiKey = a.decryptSecret(str(row, "api_key_enc"))
 	}

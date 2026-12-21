@@ -74,6 +74,9 @@ func TestHelp(t *testing.T) {
 				"MUGUANG_GITHUB_TOKEN",
 				"MUGUANG_UPDATE_REPO",
 				"MUGUANG_GITHUB_API",
+				"MUGUANG_TRAY",
+				"--tray",
+				"系统托盘",
 				"does not download or replace",
 			} {
 				if !strings.Contains(stdout, want) {
@@ -132,6 +135,58 @@ func TestStartHelpDoesNotLaunch(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "Usage: muguang start") || !strings.Contains(stderr, "muguang help") {
 		t.Errorf("stderr = %q, want concise start usage", stderr)
+	}
+}
+
+func TestStartHelpWithTrayDoesNotLaunch(t *testing.T) {
+	code, stdout, stderr := invoke("start", "--tray", "--help")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
+	}
+	if stdout != "" {
+		t.Errorf("stdout = %q, want empty", stdout)
+	}
+	if !strings.Contains(stderr, "Usage: muguang start") || !strings.Contains(stderr, "--tray") {
+		t.Errorf("stderr = %q, want tray-aware start usage", stderr)
+	}
+}
+
+func TestResolveTrayMode(t *testing.T) {
+	tests := []struct {
+		name        string
+		requested   bool
+		goos        string
+		wantEnabled bool
+		wantWarning bool
+	}{
+		{name: "off windows", requested: false, goos: "windows"},
+		{name: "on windows", requested: true, goos: "windows", wantEnabled: true},
+		{name: "on linux falls back", requested: true, goos: "linux", wantWarning: true},
+		{name: "on darwin falls back", requested: true, goos: "darwin", wantWarning: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			enabled, warning := resolveTrayMode(tc.requested, tc.goos)
+			if enabled != tc.wantEnabled {
+				t.Errorf("enabled = %v, want %v", enabled, tc.wantEnabled)
+			}
+			if tc.wantWarning {
+				if warning == "" || !strings.Contains(warning, "Windows") || !strings.Contains(warning, "foreground") {
+					t.Errorf("warning = %q, want clear Windows/foreground fallback notice", warning)
+				}
+			} else if warning != "" {
+				t.Errorf("warning = %q, want empty", warning)
+			}
+		})
+	}
+}
+
+func TestTrayEnvEnabled(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "0": false, "true": false, "1": true, " 1 ": true} {
+		t.Setenv("MUGUANG_TRAY", value)
+		if got := trayEnvEnabled(); got != want {
+			t.Errorf("MUGUANG_TRAY=%q: trayEnvEnabled() = %v, want %v", value, got, want)
+		}
 	}
 }
 

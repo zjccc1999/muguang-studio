@@ -144,7 +144,14 @@ func multipartFingerprint(contentType string, body []byte) string {
 		}
 		digest := partDigest{Field: part.FormName(), Filename: part.FileName(), ContentType: part.Header.Get("Content-Type")}
 		hasher := sha256.New()
-		data, readErr := io.ReadAll(io.TeeReader(part, hasher))
+		var data []byte
+		var readErr error
+		if digest.Filename != "" {
+			_, readErr = io.Copy(hasher, part)
+		} else {
+			data, readErr = io.ReadAll(io.LimitReader(part, 1<<20))
+			_, _ = hasher.Write(data)
+		}
 		part.Close()
 		if readErr != nil {
 			sum := sha256.Sum256(body)
@@ -254,12 +261,18 @@ func (a *App) serveAgent(w http.ResponseWriter, r *http.Request, mux *http.Serve
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": "生成任务必须携带 8–128 字符的 Idempotency-Key", "code": "idempotency_key_required"})
 			return
 		}
-		limit := int64(3<<20 + 1)
+		maxBody := int64(3 << 20)
 		if rest == "/assets/batch" {
-			limit = 300 << 20
+			maxBody = 300 << 20
 		}
-		originalBody, _ = io.ReadAll(io.LimitReader(r.Body, limit))
+		originalBody, _ = io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 		r.Body.Close()
+		if int64(len(originalBody)) > maxBody {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "请求体超过大小上限", "code": "request_too_large"})
+			return
+		}
 		r.Body = io.NopCloser(bytes.NewReader(originalBody))
 		fingerprintSource := ""
 		if rest == "/assets/batch" {

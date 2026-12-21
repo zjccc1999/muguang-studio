@@ -11,20 +11,24 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/zjccc1999/muguang-studio/internal/backend"
+	"github.com/zjccc1999/muguang-studio/internal/desktop"
 	"github.com/zjccc1999/muguang-studio/internal/updater"
 	"github.com/zjccc1999/muguang-studio/internal/version"
 )
 
 const (
-	helpSuggestion = "Run 'muguang help' for usage."
-	updateTimeout  = 20 * time.Second
-	maxNotesRunes  = 800
+	helpSuggestion   = "Run 'muguang help' for usage."
+	updateTimeout    = 20 * time.Second
+	maxNotesRunes    = 800
+	desktopTrayTitle = "幕光工作室"
 )
 
 const helpText = `Muguang Studio Go - 内嵌后端、运行控制与版本检查 / embedded backend, status and update check
@@ -37,10 +41,12 @@ The Go edition embeds the backend; no Node.js runtime or launcher is required.
   muguang                      等同 muguang start（默认命令 / default）
 
 命令 / Commands:
-  start [--root DIR] [--port N] [--no-browser]
+  start [--root DIR] [--port N] [--no-browser] [--tray]
         启动内嵌 Go 后端并阻塞运行，直到收到 Ctrl+C / SIGTERM。Run the embedded Go backend.
         --port 未指定时依次读取 MUGUANG_PORT / APP_PORT / .env / 8787。
         --no-browser 或 MUGUANG_NO_BROWSER=1 禁止自动打开浏览器。
+        --tray 或 MUGUANG_TRAY=1（仅 Windows）启用系统托盘与独立应用窗口；
+        其他平台会提示并回退普通前台模式。--tray --no-browser 可只驻留托盘。
   stop [--root DIR]
         停止该根目录下由 muguang 启动的 Go 后端进程。Stop the managed Go backend.
   status [--root DIR] [--json]
@@ -64,6 +70,7 @@ The Go edition embeds the backend; no Node.js runtime or launcher is required.
   runtime/run/server.pid|server.started|server.port  运行状态文件 / run state
   runtime/logs/server.log                             服务日志 / server log
   runtime/data, runtime/storage                       数据库与媒体 / data and media
+  runtime/desktop-profile                             Windows 托盘应用窗口配置 / app window profile
 
 Portable install / 便携安装:
   1. 将 muguang-go-windows-amd64.exe（或对应平台二进制）放到任意目录。
@@ -117,21 +124,43 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func runStart(args []string, stdout, stderr io.Writer) int {
-	fs := newCommandFlagSet("start", stderr, "muguang start [--root DIR] [--port N] [--no-browser]")
+	fs := newCommandFlagSet("start", stderr, "muguang start [--root DIR] [--port N] [--no-browser] [--tray]")
 	root := fs.String("root", "", "application root directory")
 	port := fs.Int("port", 0, "preferred port")
 	noBrowser := fs.Bool("no-browser", os.Getenv("MUGUANG_NO_BROWSER") == "1", "do not open the browser")
+	trayFlag := fs.Bool("tray", trayEnvEnabled(), "Windows desktop tray mode with a dedicated app window")
 	if code, ok := parseCommandFlags(fs, args, stderr); !ok {
 		return code
 	}
 
+	trayMode, trayWarning := resolveTrayMode(*trayFlag, runtime.GOOS)
+	if trayWarning != "" {
+		fmt.Fprintf(stderr, "muguang: %s\n", trayWarning)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := startBackend(ctx, *root, *port, *noBrowser, stdout, stderr); err != nil {
+	if err := startBackendWithTray(ctx, *root, *port, *noBrowser, trayMode, stdout, stderr); err != nil {
 		fmt.Fprintf(stderr, "muguang: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+func trayEnvEnabled() bool {
+	return strings.TrimSpace(os.Getenv("MUGUANG_TRAY")) == "1"
+}
+
+// resolveTrayMode enables the tray only on Windows. On other platforms an
+// explicit --tray/MUGUANG_TRAY=1 falls back to normal foreground mode with a
+// clear warning on stderr instead of changing default behaviour.
+func resolveTrayMode(requested bool, goos string) (bool, string) {
+	if !requested {
+		return false, ""
+	}
+	if goos != "windows" {
+		return false, "--tray is only supported on Windows; falling back to foreground mode"
+	}
+	return true, ""
 }
 
 // startBackend runs the embedded Go backend in-process until ctx is cancelled
@@ -174,6 +203,10 @@ func absCleanPath(path string) string {
 }
 
 func startBackend(ctx context.Context, flagRoot string, flagPort int, noBrowser bool, stdout, stderr io.Writer) error {
+	return startBackendWithTray(ctx, flagRoot, flagPort, noBrowser, false, stdout, stderr)
+}
+
+func startBackendWithTray(ctx context.Context, flagRoot string, flagPort int, noBrowser, trayMode bool, stdout, stderr io.Writer) error {
 	root := resolveRoot(flagRoot)
 	l := newRuntimeLayout(root)
 	if err := l.ensureDirs(); err != nil {
@@ -254,15 +287,21 @@ func startBackend(ctx context.Context, flagRoot string, flagPort int, noBrowser 
 	}
 
 	fmt.Fprintf(stdout, "Muguang Studio Go backend starting: %s (PID %d)\n", urlForPort(port), os.Getpid())
-	if shouldOpenBrowser(noBrowser) {
-		go func() {
-			if waitHealthy(ctx, port, 15*time.Second) {
-				openBrowser(urlForPort(port) + "/")
-			}
-		}()
+	var runErr error
+	if trayMode && desktop.Supported() {
+		runCtx, cancelRun := context.WithCancel(ctx)
+		runErr = runBackendWithTray(runCtx, cancelRun, app, root, port, noBrowser, stdout, stderr)
+		cancelRun()
+	} else {
+		if shouldOpenBrowser(noBrowser) {
+			go func() {
+				if waitHealthy(ctx, port, 15*time.Second) {
+					openBrowser(urlForPort(port) + "/")
+				}
+			}()
+		}
+		runErr = app.Run(ctx)
 	}
-
-	runErr := app.Run(ctx)
 	closeErr := app.Close()
 	removeErr := l.removeRunFiles(true)
 	if runErr != nil {
@@ -273,6 +312,153 @@ func startBackend(ctx context.Context, flagRoot string, flagPort int, noBrowser 
 	}
 	if removeErr != nil {
 		return fmt.Errorf("cleanup run files: %w", removeErr)
+	}
+	return nil
+}
+
+// waitDesktopReady polls /api/health until the backend answers, the backend
+// exits, ctx is cancelled, or timeout elapses.
+func waitDesktopReady(ctx context.Context, port int, backendDone <-chan struct{}, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if probeHealth(port, 500*time.Millisecond) {
+			return true
+		}
+		select {
+		case <-backendDone:
+			return false
+		case <-ctx.Done():
+			return false
+		default:
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		select {
+		case <-backendDone:
+			return false
+		case <-ctx.Done():
+			return false
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// runBackendWithTray owns the backend goroutine plus the tray message loop.
+// Quit flow: close our app window -> cancel backend context -> wait for
+// app.Run/app.Close in the caller -> return 0 from runStart.
+func runBackendWithTray(ctx context.Context, cancel context.CancelFunc, app *backend.App, root string, port int, noBrowser bool, stdout, stderr io.Writer) error {
+	backendDone := make(chan struct{})
+	var backendErr error
+	go func() {
+		backendErr = app.Run(ctx)
+		close(backendDone)
+	}()
+
+	if !waitDesktopReady(ctx, port, backendDone, 15*time.Second) {
+		select {
+		case <-backendDone:
+			if backendErr != nil {
+				return fmt.Errorf("backend: %w", backendErr)
+			}
+			if ctx.Err() != nil {
+				return nil
+			}
+			return errors.New("backend exited before becoming healthy")
+		default:
+		}
+		wasCancelled := ctx.Err() != nil
+		cancel()
+		<-backendDone
+		if backendErr != nil {
+			return fmt.Errorf("backend: %w", backendErr)
+		}
+		if wasCancelled {
+			return nil
+		}
+		return fmt.Errorf("backend did not become healthy on port %d within 15s", port)
+	}
+
+	appURL := urlForPort(port) + "/"
+	var (
+		windowMu sync.Mutex
+		appWin   *desktop.AppWindow
+	)
+
+	openWindow := func() error {
+		windowMu.Lock()
+		defer windowMu.Unlock()
+		if appWin != nil {
+			if err := appWin.Show(); err == nil {
+				return nil
+			}
+			_ = appWin.Close()
+			appWin = nil
+		}
+		w, err := desktop.OpenAppWindow(appURL, root, desktopTrayTitle)
+		if err != nil {
+			fmt.Fprintf(stderr, "muguang: desktop app window unavailable (%v); falling back to default browser\n", err)
+			openBrowser(appURL)
+			return nil
+		}
+		appWin = w
+		return nil
+	}
+	hideWindow := func() error {
+		windowMu.Lock()
+		defer windowMu.Unlock()
+		if appWin == nil {
+			return nil
+		}
+		return appWin.Hide()
+	}
+	closeWindow := func() {
+		windowMu.Lock()
+		defer windowMu.Unlock()
+		if appWin != nil {
+			_ = appWin.Close()
+			appWin = nil
+		}
+	}
+
+	// Exit the tray loop on Ctrl+C/SIGTERM or if the backend exits on its own.
+	stopTray := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-backendDone:
+		}
+		close(stopTray)
+	}()
+
+	trayErr := desktop.Run(desktop.Options{
+		Title: desktopTrayTitle,
+		URL:   appURL,
+		Root:  root,
+		Done:  stopTray,
+		OnReady: func() {
+			fmt.Fprintf(stdout, "Muguang Studio desktop tray ready: %s\n", appURL)
+			if shouldOpenBrowser(noBrowser) {
+				_ = openWindow()
+			}
+		},
+		OnOpen: openWindow,
+		OnHide: hideWindow,
+		OnQuit: func() {
+			closeWindow()
+			cancel()
+		},
+	})
+
+	// Idempotent cleanup for both tray-menu quit and external cancellation.
+	closeWindow()
+	cancel()
+	<-backendDone
+	if trayErr != nil {
+		return fmt.Errorf("desktop tray: %w", trayErr)
+	}
+	if backendErr != nil {
+		return fmt.Errorf("backend: %w", backendErr)
 	}
 	return nil
 }

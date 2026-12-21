@@ -55,7 +55,7 @@ Linux / macOS 首次运行前执行 `chmod +x`。下文以 `muguang` 指代下�
 muguang start --root <dir> --port 8787
 ```
 
-- 启动后访问默认地址 `http://127.0.0.1:8787`；`start` 在前台运行，`Ctrl+C` 或 `SIGTERM` 优雅退出。加 `--no-browser`（或设置 `MUGUANG_NO_BROWSER=1`）可禁止自动打开浏览器。
+- 启动后访问默认地址 `http://127.0.0.1:8787`；`start` 在前台运行，`Ctrl+C` 或 `SIGTERM` 优雅退出。加 `--no-browser`（或设置 `MUGUANG_NO_BROWSER=1`）可禁止自动打开浏览器。Windows 可用 `start --tray` 进入系统托盘并打开独立应用窗口，见下文[Windows 桌面托盘模式](#windows-桌面托盘模式)。
 - 根目录优先级：`--root <dir>` > `MUGUANG_ROOT` > 可执行文件所在目录。端口被占用时，会从首选值向后寻找最多 50 个可绑定端口，实际端口见 `status` 或 `runtime/run/server.port`。
 - 首次初始化管理员为 `admin@zjccc` / `zjccc`，可由 `APP_ADMIN_EMAIL` 与 `APP_ADMIN_PASSWORD` 覆盖。未用环境变量覆盖密码时，首启凭据写入 `<数据目录>/initial-admin.txt`（默认 `<root>/runtime/data/initial-admin.txt`）；登录后请修改密码并清理该文件。
 - 数据位于 `<root>/runtime/data`（SQLite、`master.key`、更新暂存等），媒体位于 `<root>/runtime/storage`，日志位于 `<root>/runtime/logs/server.log`。
@@ -68,6 +68,23 @@ muguang check-update --json
 ```
 
 `status --json` 输出运行与健康状态，仅健康时退出码为 0。`check-update` 只检查稳定 `go-vX.Y.Z` 发行并匹配当前平台资产，不下载、不替换文件。
+
+### Windows 桌面托盘模式
+
+Windows 上可把 Go 服务作为桌面应用运行：
+
+```powershell
+.\muguang.exe start --tray
+# 或先设置 $env:MUGUANG_TRAY='1' 再执行 .\muguang.exe start
+# 只驻留托盘、不自动打开窗口：
+.\muguang.exe start --tray --no-browser
+```
+
+- **托盘与独立窗口**：后端健康就绪后显示系统托盘图标，并气泡提示「幕光 Studio 已在托盘运行」。自动打开独立应用窗口时优先使用本机 Edge/Chrome 的 `--app=<url>` 模式（`--no-first-run --no-default-browser-check --window-size=1440,900`），浏览器配置隔离在 `<root>/runtime/desktop-profile`；找不到可用浏览器或启动失败时回退默认浏览器（此时“隐藏到托盘”没有可隐藏的窗口，为 no-op，服务与托盘仍正常）。
+- **菜单与双击**：右键菜单提供「打开幕光工作室」「隐藏到托盘」「退出并停止服务」；双击托盘图标等同“打开幕光工作室”。“隐藏到托盘”用 `ShowWindow(SW_HIDE)` 隐藏本应用启动的窗口，服务继续运行；再次“打开”会 `SW_SHOW`/`SW_RESTORE` 并置前。
+- **关闭窗口不等于退出服务**：点击应用窗口的关闭按钮只关闭该浏览器窗口，Go 服务与托盘图标继续运行；从托盘再次“打开幕光工作室”会重新启动独立窗口（同一隔离 profile）。要真正退出请选托盘菜单「退出并停止服务」：先向本应用启动的窗口发送 `WM_CLOSE`，宽限后仅终止经进程创建时间与映像名校验的本应用进程树残留，再取消后端 context、关闭 HTTP 与数据库、清理运行文件并以退出码 0 结束。`Ctrl+C`/`SIGTERM` 也会收起托盘图标、关闭自启窗口并停止服务。
+- **只驻留托盘**：`--tray --no-browser`（或 `MUGUANG_NO_BROWSER=1`）不自动打开窗口，仍可从托盘菜单或双击随时打开；`MUGUANG_TRAY=1` 等同 `--tray`。
+- **平台与其他行为**：托盘仅 Windows 支持；Linux/macOS 传入 `--tray` 或 `MUGUANG_TRAY=1` 时在 stderr 给出提示并回退普通前台模式。默认不带 `--tray` 的行为不变。同一根目录已有健康实例时沿用原有“已运行”行为（输出地址并返回 0；允许时打开普通浏览器），不会接管或重启已有实例。整条链路为纯 Go + Win32 API，无 cgo、无额外外部文件；应用窗口只跟踪本进程启动的浏览器 PID 树，不会操作其他浏览器窗口或日常 Edge/Chrome 进程。`muguang stop` 仍按原有受管进程规则强制终止托盘进程，不会触发托盘菜单的优雅收尾。
 
 ### Docker
 
@@ -91,6 +108,12 @@ docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:g
 - **版本与更新**：显示当前版本、最新 Go Release、发行说明、匹配资产，并提供“立即检查更新”“下载更新”。更新渠道支持稳定版与尝鲜版；更新内容显示、更新按钮开关、检查间隔（30 分钟 / 1 小时 / 6 小时 / 24 小时）、自动检查、自动下载与自动重启均可保存。当前自动检查、自动下载与自动重启只保存偏好，不运行后台定时任务；实际检查与下载由后台按钮或 CLI 触发。下载只写入 `<数据目录>/updates/`，按 Release 提供的摘要校验 SHA-256，**不会替换正在运行的程序**；升级前请先 `stop` 再手动替换二进制，Docker 部署则拉取新镜像重建容器。
 - **每集消耗**：在短剧项目列表点击“每集消耗”，数据来自 `GET /api/projects/{id}/costs`。按分集列出视频生成任务数、成功/失败/进行中/取消数、扣除算力、已退回算力、净消耗（算力与人民币），并汇总项目合计及可选的供应商实际成本。净消耗只统计视频生成任务的实际扣费，已退回部分不计入；`100 算力 = ¥1`，图片任务与尚未结算的估算费用不混入净消耗。
 
+### 内置真真 AI 与模型管理
+
+- **默认渠道**：真真 AI（`https://api.seedance.nz`，provider `seedance`）是内置默认渠道；首次安装或旧库升级会自动启用并设为默认，渠道 ID 写入 `default_channel_id`。API Key 从环境变量 `SEEDANCE_API_KEY` 加密导入，`SEEDANCE_BASE_URL` 可覆盖地址；未提供 Key 时渠道仍为默认，管理员在后台补填即可。
+- **内置模型**：默认包含 5 个视频模型（HappyWan Standard、Seedance 2.5 Standard / Flash、Seedance 2.0 Fast / Mini）与 7 个图片模型（Banana 3 低价版 / Banana 3、Seedream 5.5 海外版 / Seedream 5.5、Qwen Image 2.1 Turbo、Image 2.6 低价版、Banana Pro 低价版）。模型 ID 与站内 Key 已写入种子配置。
+- **管理员可增删改**：在“API 渠道 → 编辑配置”中，视频模型与图片模型分栏管理，可逐项删除、修改 Key / API 模型 ID / 名称 / 参数，或添加新模型并保存。修改结果持久化到 SQLite；启动时不会再把管理员删掉的默认模型自动加回。为安全起见，图片模型不再允许 SVG 输出，旧库中的 SVG 选项会自动清理。
+
 ## 配置与环境变量
 
 后端启动时会加载 `<root>/.env`（已存在的环境变量优先）；`APP_HOST`、`APP_DATA_HOME`、`DATA_DIR`、`STORAGE_DIR` 等启动期选项建议直接放在进程环境中。不要将真实密钥写入命令行参数、源码或仓库。
@@ -108,6 +131,7 @@ docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:g
 | `PUBLIC_BASE_URL` | 对外访问基址，参与 Cookie 会话的同源写请求校验；反向代理或自定义域名时设置。 |
 | `MUGUANG_GITHUB_TOKEN` | 检查和下载 GitHub Release 的可选读取令牌；依次回退 `GITHUB_TOKEN`、`GH_TOKEN`、`gh auth`、`git credential`，不会打印到日志。 |
 | `MUGUANG_ROOT` / `MUGUANG_NO_BROWSER` | `--root` 的默认值 / 设为 `1` 时禁止自动打开浏览器。 |
+| `MUGUANG_TRAY` | 设为 `1` 等同 `muguang start --tray`（仅 Windows 生效；其他平台提示并回退前台）。 |
 
 `MUGUANG_UPDATE_REPO`、`MUGUANG_GITHUB_API` 可覆盖更新仓库与 GitHub API 基址；完整变量、端口与路径优先级见 [Go 运行时与使用指南](docs/go-runtime.md)。
 

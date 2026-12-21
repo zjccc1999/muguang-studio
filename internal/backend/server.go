@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -118,6 +119,51 @@ func envInt(name string, fallback int) int {
 	return fallback
 }
 
+const sqlitePragmaParams = "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+
+// sqliteDSN builds a SQLite URI for dbFile with per-connection pragmas.
+// Path bytes outside the URI path-safe set are percent-encoded so '#', '?', '%', '&', '+', spaces and non-ASCII survive the URI round-trip instead of being read as query or fragment delimiters.
+func sqliteDSN(dbFile string) string {
+	if strings.HasPrefix(dbFile, "file:") {
+		sep := "?"
+		if strings.Contains(dbFile, "?") {
+			sep = "&"
+		}
+		return dbFile + sep + sqlitePragmaParams
+	}
+	path := filepath.ToSlash(dbFile)
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(path) + len(sqlitePragmaParams) + 7)
+	b.WriteString("file:")
+	for i := 0; i < len(path); i++ {
+		c := path[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '/', c == ':', c == '-', c == '.', c == '_', c == '~':
+			b.WriteByte(c)
+		default:
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&0x0f])
+		}
+	}
+	b.WriteByte('?')
+	b.WriteString(sqlitePragmaParams)
+	return b.String()
+}
+
+// sqliteMaxOpenConns sizes the WAL read pool: max(4, min(8, NumCPU)).
+func sqliteMaxOpenConns() int {
+	n := runtime.NumCPU()
+	if n < 4 {
+		return 4
+	}
+	if n > 8 {
+		return 8
+	}
+	return n
+}
+
 // New opens the database, applies schema/migrations and prepares the application.
 func New(opts Options) (*App, error) {
 	root := strings.TrimSpace(opts.Root)
@@ -170,16 +216,17 @@ func New(opts Options) (*App, error) {
 	if dbFile == "" {
 		dbFile = filepath.Join(dataDir, "muguang.db")
 	}
-	dsn := dbFile
-	if strings.ContainsAny(dsn, "?# ") {
-		dsn = "file:" + filepath.ToSlash(dsn) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
-	}
+	dsn := sqliteDSN(dbFile)
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
+	poolSize := sqliteMaxOpenConns()
+	if dbFile == ":memory:" || strings.HasPrefix(dbFile, "file::memory:") {
+		poolSize = 1
+	}
+	db.SetMaxOpenConns(poolSize)
+	db.SetMaxIdleConns(poolSize)
 	for _, pragma := range []string{"PRAGMA foreign_keys = ON", "PRAGMA journal_mode = WAL", "PRAGMA busy_timeout = 5000"} {
 		if _, err := db.Exec(pragma); err != nil {
 			db.Close()

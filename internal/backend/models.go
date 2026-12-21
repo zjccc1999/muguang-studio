@@ -289,7 +289,25 @@ func (a *App) channelPublicList(onlyEnabled bool) []map[string]any {
 	rows, _ := a.queryRows(query)
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, mapChannel(row, false))
+		out = append(out, mapChannelPublic(row))
 	}
 	return out
+}
+
+// mapChannelPublic exposes only the fields a creator needs to select a model.
+// Upstream URLs, proxy credentials, key hints and wallet data stay admin-only.
+func mapChannelPublic(row Row) map[string]any {
+	if row == nil {
+		return nil
+	}
+	var lastTestOk any
+	if row["last_test_ok"] != nil {
+		lastTestOk = rowBool(row, "last_test_ok")
+	}
+	return map[string]any{
+		"id": rowInt(row, "id"), "name": str(row, "name"), "provider": str(row, "provider"),
+		"enabled": rowBool(row, "enabled"), "isDefault": rowBool(row, "is_default"),
+		"priority": rowInt(row, "priority"), "models": jsonValue(str(row, "models_json"), []any{}),
+		"lastTestAt": nullableString(row, "last_test_at"), "lastTestOk": lastTestOk,
+	}
 }

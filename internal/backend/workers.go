@@ -35,6 +35,9 @@ type wkAppState struct {
 var (
 	wkStatesMu sync.Mutex
 	wkStates   = map[*App]*wkAppState{}
+	// taskStateMu serializes terminal state transitions and refunds so
+	// cancel, success and failure cannot overwrite one another.
+	taskStateMu sync.Mutex
 )
 
 func wkStateFor(a *App) *wkAppState {
@@ -513,6 +516,12 @@ func (a *App) kickScriptRun(id string) {
 // ---------- shared helpers for video / image patches ----------
 
 func (a *App) wkPatchTask(table, id string, patch map[string]any, logColumn string, logMax int, logLine, level string) Row {
+	taskStateMu.Lock()
+	defer taskStateMu.Unlock()
+	return a.wkPatchTaskLocked(table, id, patch, logColumn, logMax, logLine, level)
+}
+
+func (a *App) wkPatchTaskLocked(table, id string, patch map[string]any, logColumn string, logMax int, logLine, level string) Row {
 	current, ok, err := a.queryRow("SELECT * FROM "+table+" WHERE id = ?", id)
 	if err != nil || !ok || current == nil {
 		return nil
@@ -1084,20 +1093,22 @@ func (a *App) wkEnsureDemoCanceled(table, id, key, logLine string) {
 
 // cancelGeneration cancels a queued task or an in-flight local demo render and refunds credits.
 func (a *App) cancelGeneration(id string) {
+	taskStateMu.Lock()
+	defer taskStateMu.Unlock()
 	row, ok, err := a.queryRow("SELECT * FROM generations WHERE id = ?", id)
 	if err != nil || !ok || row == nil {
 		return
 	}
 	status := str(row, "status")
 	if status == "queued" {
-		a.wkPatchGeneration(id, map[string]any{"status": "canceled", "stage": "已取消", "completed_at": nowISO()}, "任务在排队阶段被取消", "warn")
+		a.wkPatchTaskLocked("generations", id, map[string]any{"status": "canceled", "stage": "已取消", "completed_at": nowISO()}, "logs_json", 80, "任务在排队阶段被取消", "warn")
 		a.refundGenerationCredits(id)
 		a.recomputeShot(rowInt(row, "shot_id"))
 		return
 	}
 	if str(row, "provider") == "demo" && (status == "processing" || status == "submitting") {
 		wkCancel(a, "gen:"+id)
-		a.wkPatchGeneration(id, map[string]any{"status": "canceled", "stage": "已取消", "completed_at": nowISO()}, "本地演示渲染已取消", "warn")
+		a.wkPatchTaskLocked("generations", id, map[string]any{"status": "canceled", "stage": "已取消", "completed_at": nowISO()}, "logs_json", 80, "本地演示渲染已取消", "warn")
 		a.refundGenerationCredits(id)
 		a.recomputeShot(rowInt(row, "shot_id"))
 	}
@@ -1491,20 +1502,22 @@ func (a *App) finalizeImage(ctx context.Context, gen Row, channel Row, apiKey st
 
 // cancelImageGeneration cancels a queued image task or an in-flight demo poster and refunds credits.
 func (a *App) cancelImageGeneration(id string) {
+	taskStateMu.Lock()
+	defer taskStateMu.Unlock()
 	row, ok, err := a.queryRow("SELECT * FROM image_generations WHERE id = ?", id)
 	if err != nil || !ok || row == nil {
 		return
 	}
 	status := str(row, "status")
 	if status == "queued" {
-		a.wkPatchImage(id, map[string]any{"status": "canceled", "stage": "已取消", "completed_at": nowISO()}, "任务在排队阶段被取消", "warn")
+		a.wkPatchTaskLocked("image_generations", id, map[string]any{"status": "canceled", "stage": "已取消", "completed_at": nowISO()}, "logs_json", 80, "任务在排队阶段被取消", "warn")
 		a.refundImageCredits(id)
 		a.wkForgetPoll(wkStateFor(a), "img:"+id)
 		return
 	}
 	if str(row, "provider") == "demo" && (status == "processing" || status == "submitting") {
 		wkCancel(a, "img:"+id)
-		a.wkPatchImage(id, map[string]any{"status": "canceled", "stage": "已取消", "completed_at": nowISO()}, "本地演示图片已取消", "warn")
+		a.wkPatchTaskLocked("image_generations", id, map[string]any{"status": "canceled", "stage": "已取消", "completed_at": nowISO()}, "logs_json", 80, "本地演示图片已取消", "warn")
 		a.refundImageCredits(id)
 		a.wkForgetPoll(wkStateFor(a), "img:"+id)
 	}

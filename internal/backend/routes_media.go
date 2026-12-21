@@ -499,9 +499,24 @@ func mediaResolveModelID(model map[string]any, mode string) string {
 
 func mediaVideoPrice(model map[string]any, duration int) (float64, int64) {
 	price := toFloat(model["pricePerSecond"], 0)
-	cost := math.Round(price*float64(duration)*100) / 100
-	credits := int64(math.Ceil(cost * 100))
-	return cost, credits
+	if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 {
+		price = 0
+	}
+	if price > 1000000 {
+		price = 1000000
+	}
+	if duration < 1 {
+		duration = 1
+	}
+	if duration > 60 {
+		duration = 60
+	}
+	raw := price * float64(duration)
+	if math.IsNaN(raw) || math.IsInf(raw, 0) || raw > 1000000 {
+		raw = 1000000
+	}
+	cost := math.Round(raw*100) / 100
+	return cost, int64(math.Ceil(cost * 100))
 }
 
 func mediaImagePrice(model map[string]any, resolution string) (float64, int64) {
@@ -521,9 +536,48 @@ func mediaImagePrice(model map[string]any, resolution string) (float64, int64) {
 	if price < 0 || math.IsNaN(price) || math.IsInf(price, 0) {
 		price = 0
 	}
+	if price > 1000000 {
+		price = 1000000
+	}
 	cost := math.Round(price*1000) / 1000
 	credits := int64(math.Ceil(cost * 100))
 	return cost, credits
+}
+
+// mediaRefAssetIDs collects unique, valid asset ids from the capped ref slice in encounter order.
+func mediaRefAssetIDs(arr []any, limit int) []int64 {
+	ids := make([]int64, 0, limit)
+	seen := make(map[int64]struct{}, limit)
+	for i := 0; i < limit; i++ {
+		obj := mediaMap(arr[i])
+		if obj == nil || !mediaTruthy(obj["assetId"]) {
+			continue
+		}
+		id := int64(toInt(obj["assetId"], 0))
+		if id <= 0 {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func mediaRefAssetQuery(n int) string {
+	var b strings.Builder
+	b.Grow(len("SELECT * FROM assets WHERE id IN ()") + 2*n)
+	b.WriteString("SELECT * FROM assets WHERE id IN (")
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteByte('?')
+	}
+	b.WriteByte(')')
+	return b.String()
 }
 
 func (a *App) mediaCleanRefs(raw any, requireAssets bool) ([]map[string]any, error) {
@@ -531,29 +585,38 @@ func (a *App) mediaCleanRefs(raw any, requireAssets bool) ([]map[string]any, err
 	if !ok {
 		return nil, mediaErr(400, "references 必须是数组")
 	}
-	out := []map[string]any{}
 	limit := len(arr)
 	if limit > 60 {
 		limit = 60
 	}
+	ids := mediaRefAssetIDs(arr, limit)
+	assetsByID := make(map[int64]Row, len(ids))
+	if len(ids) > 0 {
+		args := make([]any, len(ids))
+		for i, id := range ids {
+			args[i] = id
+		}
+		rows, err := a.queryRows(mediaRefAssetQuery(len(ids)), args...)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			assetsByID[rowInt(row, "id")] = row
+		}
+	}
+	out := make([]map[string]any, 0, limit)
 	for i := 0; i < limit; i++ {
 		obj := mediaMap(arr[i])
 		if obj == nil {
 			continue
 		}
 		var asset Row
-		found := false
 		if mediaTruthy(obj["assetId"]) {
-			row, ok, err := a.queryRow("SELECT * FROM assets WHERE id = ?", toInt(obj["assetId"], 0))
-			if err != nil {
-				return nil, err
-			}
-			if ok {
-				asset = row
-				found = true
+			if id := int64(toInt(obj["assetId"], 0)); id > 0 {
+				asset = assetsByID[id]
 			}
 		}
-		if found && asset != nil {
+		if asset != nil {
 			ref := map[string]any{
 				"assetId": rowInt(asset, "id"), "name": str(asset, "name"), "mediaType": str(asset, "type"),
 				"category": str(asset, "category"), "filePath": str(asset, "file_path"), "url": str(asset, "file_path"),
@@ -2110,6 +2173,17 @@ func (a *App) handleMediaImageGenerationSaveAsset(w http.ResponseWriter, r *http
 		return
 	}
 	id := r.PathValue("id")
+	if str(auth.UserRow, "role") != "admin" {
+		owner, found, qErr := a.queryRow("SELECT user_id FROM image_generations WHERE id = ?", id)
+		if qErr != nil {
+			a.mediaFailErr(w, qErr, "服务器内部错误")
+			return
+		}
+		if found && rowInt(owner, "user_id") != rowInt(auth.UserRow, "id") {
+			a.fail(w, 403, "只能保存自己的生成图片")
+			return
+		}
+	}
 	assetID, alreadySaved, err := a.mediaSaveImageToAsset(id, rowInt(auth.UserRow, "id"), input)
 	if err != nil {
 		a.mediaFailErr(w, err, "保存到资产库失败")
@@ -2680,6 +2754,10 @@ func (a *App) handleMediaAssetPatch(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 404, "素材不存在")
 		return
 	}
+	if rowBool(row, "is_system") && str(auth.UserRow, "role") != "admin" {
+		a.fail(w, 403, "系统内置素材仅管理员可修改")
+		return
+	}
 	b, err := mediaParseJSONBody(r)
 	if err != nil {
 		a.mediaFailErr(w, err, "请求体格式错误")
@@ -3175,6 +3253,14 @@ func (a *App) handleMediaSkillRunRetry(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		a.fail(w, 404, "原技能任务不存在")
+		return
+	}
+	if str(auth.UserRow, "role") != "admin" && rowInt(old, "user_id") != rowInt(auth.UserRow, "id") {
+		a.fail(w, 403, "只能重试自己的技能任务")
+		return
+	}
+	if st := str(old, "status"); st != "failed" && st != "canceled" {
+		a.fail(w, 409, "仅失败或已取消的技能任务可以重试")
 		return
 	}
 	project, pfound, err := a.queryRow("SELECT * FROM projects WHERE id = ?", rowInt(old, "project_id"))

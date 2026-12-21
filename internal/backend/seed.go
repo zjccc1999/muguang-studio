@@ -152,7 +152,7 @@ func seedImageModels() []map[string]any {
 			"description":  "PNG 支持 1K / 2K / 4K，GIF 动图 1K；最多 16 张参考图",
 			"resolutions":  []string{"1K", "2K", "4K"},
 			"ratios":       []string{"auto", "1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9"},
-			"supportsEdit": true, "maxRefs": 16, "outputFormats": []string{"png", "jpeg", "webp", "gif", "svg"}, "supportsTransparent": false, "supportsQuality": true,
+			"supportsEdit": true, "maxRefs": 16, "outputFormats": []string{"png", "jpeg", "webp", "gif"}, "supportsTransparent": false, "supportsQuality": true,
 			"qualityOptions": []string{"auto", "low", "medium", "high", "xhigh", "max"},
 			"price":          0.044, "priceByResolution": map[string]float64{"1K": 0.044, "2K": 0.12, "4K": 0.24},
 		},
@@ -332,24 +332,26 @@ func (a *App) seedChannels() error {
 	}
 	realReady := apiKey != ""
 	keyEnc, hint := "", ""
-	enabled, isDefault := 0, 0
+	// 真真 AI 是内置默认渠道；未填写 API Key 时仍保持启用，管理员在后台补齐即可。
+	enabled, isDefault := 1, 1
 	if realReady {
 		keyEnc = a.encryptSecret(apiKey)
 		hint = keyHint(apiKey)
-		enabled, isDefault = 1, 1
 	}
 	seedanceModels := append([]map[string]any{}, seedModels()...)
 	seedanceModels = append(seedanceModels, seedHappyWanModel())
 	seedanceModels = append(seedanceModels, seedImageModels()...)
-	if _, err := a.execSQL(
+	seedanceRes, err := a.execSQL(
 		`INSERT INTO channels (name, provider, base_url, api_key_enc, api_key_hint, models_json, enabled, is_default, priority, concurrency_limit, timeout_seconds, notes, created_at, updated_at)
 		 VALUES (?, 'seedance', ?, ?, ?, ?, ?, ?, 1, 3, 1800, ?, ?, ?)`,
 		"真真 AI · Seedance", baseURL, keyEnc, hint, jsonText(seedanceModels), enabled, isDefault,
 		"Seedance 异步 /v1/videos 接口；支持文生、首尾帧与多模态参考。模型 ID 中 {task} 会按模式自动替换为 t2v / i2v / multi。",
 		now, now,
-	); err != nil {
+	)
+	if err != nil {
 		return fmt.Errorf("seed seedance channel: %w", err)
 	}
+	seedanceID, _ := seedanceRes.LastInsertId()
 	if _, err := a.execSQL(
 		`INSERT INTO channels (name, provider, base_url, api_key_enc, api_key_hint, models_json, enabled, is_default, priority, concurrency_limit, timeout_seconds, notes, created_at, updated_at)
 		 VALUES (?, 'ark', ?, '', '', ?, 0, 0, 20, 2, 1800, ?, ?, ?)`,
@@ -368,33 +370,18 @@ func (a *App) seedChannels() error {
 	); err != nil {
 		return fmt.Errorf("seed openai_video channel: %w", err)
 	}
-	demoDefault := 0
-	if !realReady {
-		demoDefault = 1
-	}
 	res, err := a.execSQL(
 		`INSERT INTO channels (name, provider, base_url, api_key_enc, api_key_hint, models_json, enabled, is_default, priority, concurrency_limit, timeout_seconds, notes, created_at, updated_at)
 		 VALUES (?, 'demo', '', '', '', ?, 1, ?, 50, 1, 600, ?, ?, ?)`,
-		"本地演示通道", jsonText([]any{seedDemoModel(), seedDemoImageModel()}), demoDefault,
+		"本地演示通道", jsonText([]any{seedDemoModel(), seedDemoImageModel()}), 0,
 		"本地 FFmpeg 合成动态样片，用于零配置体验完整任务流程，不调用外部 AI 模型。",
 		now, now,
 	)
 	if err != nil {
 		return fmt.Errorf("seed demo channel: %w", err)
 	}
-	demoID, _ := res.LastInsertId()
-	if a.getSetting("default_channel_id", "") == "" {
-		if realReady {
-			_ = a.setSetting("default_channel_id", "1")
-		} else {
-			_ = a.setSetting("default_channel_id", fmt.Sprintf("%d", demoID))
-		}
-	}
-	if realReady {
-		if r, found, qerr := a.queryRow("SELECT id FROM channels WHERE provider = 'seedance' LIMIT 1"); qerr == nil && found {
-			_ = a.setSetting("default_channel_id", fmt.Sprintf("%d", rowInt(r, "id")))
-		}
-	}
+	_ = res
+	_ = a.setSetting("default_channel_id", fmt.Sprintf("%d", seedanceID))
 	return nil
 }
 
@@ -901,13 +888,99 @@ func (a *App) ensureNoBuiltinVoices() error {
 	return a.setSetting("no_builtin_voices_v1", "1")
 }
 
+// ensureZhenzhenDefaults makes True AI the built-in default once, preserves
+// administrator model edits afterwards, and strips the legacy SVG output option.
+func (a *App) ensureZhenzhenDefaults() error {
+	if a.getSetting("zhenzhen_defaults_v1", "") == "1" {
+		return nil
+	}
+	row, found, err := a.queryRow("SELECT * FROM channels WHERE provider = 'seedance' AND (lower(base_url) LIKE '%seedance.nz%' OR name LIKE '%真真%') ORDER BY id LIMIT 1")
+	if err != nil {
+		return err
+	}
+	var channelID int64
+	if found {
+		channelID = rowInt(row, "id")
+	} else {
+		now := nowISO()
+		apiKey := strings.TrimSpace(os.Getenv("SEEDANCE_API_KEY"))
+		baseURL := strings.TrimSpace(os.Getenv("SEEDANCE_BASE_URL"))
+		if baseURL == "" {
+			baseURL = "https://api.seedance.nz"
+		}
+		keyEnc, hint := "", ""
+		if apiKey != "" {
+			keyEnc, hint = a.encryptSecret(apiKey), keyHint(apiKey)
+		}
+		models := append([]map[string]any{}, seedModels()...)
+		models = append(models, seedHappyWanModel())
+		models = append(models, seedImageModels()...)
+		res, err := a.execSQL(`INSERT INTO channels (name, provider, base_url, api_key_enc, api_key_hint, models_json, enabled, is_default, priority, concurrency_limit, timeout_seconds, notes, created_at, updated_at)
+			VALUES (?, 'seedance', ?, ?, ?, ?, 1, 1, 1, 3, 1800, ?, ?, ?)`,
+			"真真 AI · Seedance", baseURL, keyEnc, hint, jsonText(models),
+			"内置真真 AI 渠道；模型可在管理后台逐项增删改。", now, now)
+		if err != nil {
+			return err
+		}
+		channelID, _ = res.LastInsertId()
+	}
+	if _, err := a.execSQL("UPDATE channels SET enabled = 1, is_default = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE is_default = 1 OR id = ?", channelID, channelID); err != nil {
+		return err
+	}
+	if _, err := a.execSQL("UPDATE channels SET enabled = 1, is_default = 1 WHERE id = ?", channelID); err != nil {
+		return err
+	}
+	if err := a.setSetting("default_channel_id", fmt.Sprintf("%d", channelID)); err != nil {
+		return err
+	}
+	rows, err := a.queryRows("SELECT id, models_json FROM channels")
+	if err != nil {
+		return err
+	}
+	for _, ch := range rows {
+		models, ok := jsonValue(str(ch, "models_json"), []any{}).([]any)
+		if !ok {
+			continue
+		}
+		changed := false
+		for _, item := range models {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			formats, ok := m["outputFormats"].([]any)
+			if !ok {
+				continue
+			}
+			clean := make([]any, 0, len(formats))
+			for _, f := range formats {
+				if strings.EqualFold(provText(f), "svg") {
+					changed = true
+					continue
+				}
+				clean = append(clean, f)
+			}
+			if len(clean) == 0 {
+				clean = []any{"png"}
+			}
+			m["outputFormats"] = clean
+		}
+		if changed {
+			if _, err := a.execSQL("UPDATE channels SET models_json = ?, updated_at = ? WHERE id = ?", jsonText(models), nowISO(), rowInt(ch, "id")); err != nil {
+				return err
+			}
+		}
+	}
+	return a.setSetting("zhenzhen_defaults_v1", "1")
+}
+
 // seedDatabase initializes users, settings, channels, templates, built-in skills and optional demo data.
 func (a *App) seedDatabase() error {
 	steps := []func() error{
 		a.seedUsers,
 		a.seedSettings,
 		a.seedChannels,
-		a.ensureImageModels,
+		a.ensureZhenzhenDefaults,
 		a.ensureVideoDefaults,
 		a.seedLlmChannels,
 		a.seedBuiltinSkills,

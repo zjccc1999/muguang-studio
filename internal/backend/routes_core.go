@@ -471,22 +471,56 @@ func (a *App) coreListRecentGenerations(limit int) ([]map[string]any, error) {
 // ---------- references / shot naming ----------
 
 func (a *App) coreCleanRefs(rawRefs []any, requireAssets bool) ([]any, error) {
-	out := make([]any, 0)
 	limit := len(rawRefs)
 	if limit > 60 {
 		limit = 60
 	}
+
+	// Collect the distinct asset IDs referenced in the capped window, keeping first-seen order.
+	ids := make([]int, 0, limit)
+	seen := make(map[int]struct{}, limit)
+	for i := 0; i < limit; i++ {
+		raw, ok := rawRefs[i].(map[string]any)
+		if !ok || raw == nil {
+			continue
+		}
+		assetID := raw["assetId"]
+		if !coreTruthy(assetID) {
+			continue
+		}
+		id := coreToInt(assetID, 0)
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+
+	// One batched lookup replaces up to 60 per-asset SELECTs.
+	assets := make(map[int64]Row, len(ids))
+	if len(ids) > 0 {
+		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+		args := make([]any, len(ids))
+		for i, id := range ids {
+			args[i] = id
+		}
+		rows, err := a.queryRows("SELECT * FROM assets WHERE id IN ("+placeholders+")", args...)
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			assets[rowInt(row, "id")] = row
+		}
+	}
+
+	out := make([]any, 0)
 	for i := 0; i < limit; i++ {
 		raw, ok := rawRefs[i].(map[string]any)
 		if !ok || raw == nil {
 			continue
 		}
 		if assetID := raw["assetId"]; coreTruthy(assetID) {
-			asset, found, err := a.queryRow("SELECT * FROM assets WHERE id = ?", coreToInt(assetID, 0))
-			if err != nil {
-				return nil, err
-			}
-			if found {
+			if asset, found := assets[int64(coreToInt(assetID, 0))]; found {
 				ref := map[string]any{
 					"assetId":   rowInt(asset, "id"),
 					"name":      str(asset, "name"),
