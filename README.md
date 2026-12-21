@@ -113,11 +113,13 @@ muguang check-update --json
 Windows 上可把 Go 服务作为桌面应用运行：
 
 ```powershell
-.\muguang.exe start --tray
-# 或先设置 $env:MUGUANG_TRAY='1' 再执行 .\muguang.exe start
+.\muguang-go-windows-amd64.exe start --tray
+# 或先设置 $env:MUGUANG_TRAY='1' 再执行 .\muguang-go-windows-amd64.exe start
 # 只驻留托盘、不自动打开窗口：
-.\muguang.exe start --tray --no-browser
+.\muguang-go-windows-amd64.exe start --tray --no-browser
 ```
+
+下载的文件名是 `muguang-go-windows-amd64.exe`；如果改成 `muguang.exe`，下文命令中的文件名也相应替换即可。
 
 - **托盘与独立窗口**：后端健康就绪后显示系统托盘图标，并气泡提示「幕光 Studio 已在托盘运行」。自动打开独立应用窗口时优先使用本机 Edge/Chrome 的 `--app=<url>` 模式（`--no-first-run --no-default-browser-check --window-size=1440,900`），浏览器配置隔离在 `<root>/runtime/desktop-profile`；找不到可用浏览器或启动失败时回退默认浏览器（此时“隐藏到托盘”没有可隐藏的窗口，为 no-op，服务与托盘仍正常）。
 - **菜单与双击**：右键菜单提供「打开幕光工作室」「隐藏到托盘」「退出并停止服务」；双击托盘图标等同“打开幕光工作室”。“隐藏到托盘”用 `ShowWindow(SW_HIDE)` 隐藏本应用启动的窗口，服务继续运行；再次“打开”会 `SW_SHOW`/`SW_RESTORE` 并置前。
@@ -163,6 +165,29 @@ docker run --platform linux/amd64 -d --name muguang \
 
 模拟运行会比原生 `muguang-go-darwin-arm64` 慢，优先推荐原生二进制。
 
+> Intel Mac 把上面命令中的 `muguang-go-darwin-arm64` 替换为 `muguang-go-darwin-amd64` 即可；启动方式相同。
+
+### Linux（amd64 / arm64）
+
+Linux 服务器或桌面同样直接运行单文件二进制，不需要安装 Node.js：
+
+```sh
+mkdir -p "$HOME/muguang-studio"
+cd "$HOME/muguang-studio"
+uname -m   # x86_64 使用 amd64；aarch64 使用 arm64
+
+# 下面以 amd64 为例；ARM64 把文件名替换为 muguang-go-linux-arm64
+curl -L -o muguang-go-linux-amd64 \
+  https://github.com/zjccc1999/muguang-studio/releases/download/go-v1.0.0/muguang-go-linux-amd64
+chmod +x muguang-go-linux-amd64
+./muguang-go-linux-amd64 version
+./muguang-go-linux-amd64 start --root "$HOME/muguang-studio"
+```
+
+- 浏览器访问 `http://127.0.0.1:8787`（无桌面环境可用 `--no-browser`，再通过局域网访问或 SSH 端口转发）。
+- 数据与媒体在 `~/muguang-studio/runtime/data` 与 `~/muguang-studio/runtime/storage`；停止用 `./muguang-go-linux-amd64 stop --root "$HOME/muguang-studio"`。
+- 后台运行可执行 `./muguang-go-linux-amd64 start --root "$HOME/muguang-studio" --no-browser >/tmp/muguang.log 2>&1 &`。需要开机自启时，建议用 systemd 服务或 Docker 部署。
+
 ### Docker
 
 ```sh
@@ -176,6 +201,8 @@ docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:g
 ```
 
 也可以使用 `ghcr.io/zjccc1999/muguang-studio:latest`。仓库根目录的 [Dockerfile](Dockerfile) 与 [compose.yaml](compose.yaml) 使用同一镜像定义和持久卷 `/data`：数据与媒体保存在卷内的 `/data/data` 与 `/data/storage`，容器映射 `8787:8787`。升级时保留卷，拉取新镜像并重建容器即可。
+
+> GHCR 镜像当前构建为 `linux/amd64`；Apple Silicon Mac 请使用上文 `--platform linux/amd64` 命令，或在本地用 `docker buildx build --platform linux/arm64 -t muguang-studio .` 构建原生 arm64 镜像。
 
 ## 管理后台与更新
 
@@ -202,6 +229,8 @@ docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:g
 | `APP_DATA_HOME` | 数据根目录；设置后数据与媒体默认位于 `<APP_DATA_HOME>/data`、`<APP_DATA_HOME>/storage`。未设置时使用 `<root>/runtime/data` 与 `<root>/runtime/storage`。 |
 | `DATA_DIR` / `STORAGE_DIR` | 分别覆盖数据目录（SQLite、`master.key`、`updates`）与媒体目录，优先于由 `APP_DATA_HOME` 推导的路径。 |
 | `APP_SECRET` | 渠道密钥加密的主密钥材料（至少 16 字符）；未设置或过短时回退到 `<数据目录>/master.key`。 |
+| `SEEDANCE_API_KEY` | 真真 AI（`https://api.seedance.nz`）的 API Key；首次种子时加密写入内置默认渠道，也可在后台“API 渠道”补填或修改。 |
+| `SEEDANCE_BASE_URL` | 真真 AI 上游地址覆盖；默认 `https://api.seedance.nz`。 |
 | `APP_ADMIN_EMAIL` / `APP_ADMIN_PASSWORD` | 首次初始化管理员的邮箱与密码（默认 `admin@zjccc` / `zjccc`），仅在首次建库时生效。 |
 | `OUTBOUND_PROXY` | 模型请求的默认 HTTP/HTTPS 代理。优先级：渠道代理 > 后台出站代理设置 > 该变量。 |
 | `TRUST_PROXY` | 非空时信任 `X-Forwarded-For` 首个地址作为客户端 IP；仅在可信反向代理之后开启。 |
