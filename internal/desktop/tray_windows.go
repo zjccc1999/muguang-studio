@@ -3,6 +3,7 @@
 package desktop
 
 import (
+	_ "embed"
 	"errors"
 	"fmt"
 	"os"
@@ -14,6 +15,9 @@ import (
 
 	"golang.org/x/sys/windows"
 )
+
+//go:embed assets/muguang.ico
+var embeddedTrayIcon []byte
 
 // Supported reports whether this platform has the native Win32 tray backend.
 func Supported() bool { return true }
@@ -178,6 +182,19 @@ func loadTrayIcons(iconPath string) (big, small windows.Handle, custom []windows
 	small = windows.Handle(stock)
 
 	iconPath = strings.TrimSpace(iconPath)
+	if iconPath == "" && len(embeddedTrayIcon) > 0 {
+		if f, err := os.CreateTemp("", "muguang-tray-*.ico"); err == nil {
+			name := f.Name()
+			if _, werr := f.Write(embeddedTrayIcon); werr == nil {
+				_ = f.Close()
+				iconPath = name
+				defer os.Remove(name)
+			} else {
+				_ = f.Close()
+				_ = os.Remove(name)
+			}
+		}
+	}
 	if iconPath == "" {
 		return big, small, nil
 	}
