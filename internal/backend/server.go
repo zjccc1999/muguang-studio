@@ -60,6 +60,9 @@ type App struct {
 	closing   bool
 	wg        sync.WaitGroup
 	cancel    context.CancelFunc
+
+	assetThumbMu   sync.Mutex
+	assetThumbOnce sync.Once
 }
 
 // Row is a decoded SQLite row with JSON-friendly values.

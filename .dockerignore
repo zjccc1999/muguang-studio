@@ -31,7 +31,7 @@ node_modules
 dist
 **/dist
 webdist/dist
-Node版/dist
+frontend/dist
 
 # Local binaries, releases and archives
 muguang.exe
@@ -45,19 +45,13 @@ release
 release-*
 release-local-final
 portable-runtime-backup-*
-Node版/releases
 
 # Frontend sources and fixtures not needed by the image build
-Node版/.github
-Node版/.tmp
-Node版/deploy
-Node版/docs
-Node版/tests
-Node版/node_modules
+frontend/.tmp
 
 # Keep the embedded skills data and placeholder explicitly in the build context.
 !webdist/skills-data
 !webdist/skills-data/**
 !webdist/placeholder.txt
-!Node版/server/skills-data
-!Node版/server/skills-data/**
+!frontend/skills-data
+!frontend/skills-data/**

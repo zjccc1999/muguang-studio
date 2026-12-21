@@ -895,14 +895,14 @@ func adminNormalizeModels(input any) ([]map[string]any, *adminHTTPError) {
 		if arr, okArr := m["durations"].([]any); okArr {
 			for _, d := range arr {
 				n := adminIntJS(d, 0)
-				if n >= 1 && n <= 60 {
+				if n >= mediaMinVideoDuration && n <= 60 {
 					durationValues = append(durationValues, n)
 				}
 			}
 		} else {
 			for _, part := range strings.Split(adminOrEmpty(m["durations"]), ",") {
 				n := adminIntJS(part, 0)
-				if n >= 1 && n <= 60 {
+				if n >= mediaMinVideoDuration && n <= 60 {
 					durationValues = append(durationValues, n)
 				}
 			}
@@ -2180,8 +2180,8 @@ func (a *App) adminPutSettings(w http.ResponseWriter, r *http.Request) {
 			writes = append(writes, pendingWrite{"default_ratio", ratio})
 		case "defaultDuration":
 			d := adminIntJS(raw, 5)
-			if d < 1 || d > 60 {
-				a.fail(w, 400, "默认时长需在 1–60 秒之间")
+			if d < mediaMinVideoDuration || d > 60 {
+				a.fail(w, 400, "默认时长需在 4–60 秒之间")
 				return
 			}
 			writes = append(writes, pendingWrite{"default_duration", strconv.Itoa(d)})

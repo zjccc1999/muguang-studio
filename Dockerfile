@@ -1,16 +1,15 @@
 # syntax=docker/dockerfile:1.7
-# Multi-stage image for the Go edition. The React bundle is rebuilt from Node版/
+# Multi-stage image for the Go edition. The React bundle is rebuilt from frontend/
 # and embedded with go:embed; no Node.js runtime ships in the final image.
 
 FROM node:24-bookworm-slim AS frontend
-WORKDIR /src/Node版
-COPY ["Node版/package.json", "Node版/package-lock.json", "./"]
+WORKDIR /src/frontend
+COPY ["frontend/package.json", "frontend/package-lock.json", "./"]
 RUN npm ci --no-audit --no-fund
-COPY ["Node版/index.html", "Node版/vite.config.js", "Node版/tsconfig.json", "./"]
-COPY Node版/public ./public
-COPY Node版/src ./src
-COPY Node版/scripts ./scripts
-COPY Node版/server ./server
+COPY ["frontend/index.html", "frontend/vite.config.js", "frontend/tsconfig.json", "./"]
+COPY frontend/public ./public
+COPY frontend/src ./src
+COPY frontend/scripts ./scripts
 RUN npm run build \
     && test -s dist/index.html
 
@@ -20,9 +19,9 @@ ARG VERSION=1.0.0
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-COPY --from=frontend /src/Node版/dist/ ./webdist/dist/
+COPY --from=frontend /src/frontend/dist/ ./webdist/dist/
 RUN rm -rf ./webdist/skills-data \
-    && cp -a ./Node版/server/skills-data ./webdist/skills-data \
+    && cp -a ./frontend/skills-data ./webdist/skills-data \
     && test -s ./webdist/dist/index.html \
     && test -d ./webdist/skills-data
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \

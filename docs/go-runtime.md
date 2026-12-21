@@ -316,7 +316,7 @@ powershell -ExecutionPolicy Bypass -File scripts/verify-go-runtime.ps1
 
 `assets.go` 使用 `//go:embed all:webdist` 嵌入 `webdist/dist`（前端）与 `webdist/skills-data`（内置技能数据），`webdist/skills-data` 已入库，请保留。`webdist/dist` 是生成的构建产物，被 `.gitignore` 忽略，不随源码入库。
 
-- 完整带界面的构建：开发环境先运行 `scripts/build-go-frontend.mjs`，生成并校验 `webdist/dist/index.html`、同步技能数据，然后执行：
+- 前端源码位于 `frontend/`（React + Vite，仅用于 Go 版内嵌前端；旧 Node 后端已归档不再维护）。完整带界面的构建：开发环境先运行 `scripts/build-go-frontend.mjs`（从 `frontend/` 安装依赖并构建，同步 `frontend/skills-data`），生成并校验 `webdist/dist/index.html`，然后执行：
 
   ```sh
   CGO_ENABLED=0 go build -trimpath -o muguang ./cmd/muguang

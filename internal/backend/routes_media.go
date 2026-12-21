@@ -2,6 +2,7 @@ package backend
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -523,11 +524,12 @@ func mediaVideoPrice(model map[string]any, duration int) (float64, int64) {
 	if price > 1000000 {
 		price = 1000000
 	}
-	if duration < 1 {
-		duration = 1
+	minSec, maxSec := mediaDurationBounds(model)
+	if duration < minSec {
+		duration = minSec
 	}
-	if duration > 60 {
-		duration = 60
+	if duration > maxSec {
+		duration = maxSec
 	}
 	raw := price * float64(duration)
 	if math.IsNaN(raw) || math.IsInf(raw, 0) || raw > 1000000 {
@@ -537,13 +539,15 @@ func mediaVideoPrice(model map[string]any, duration int) (float64, int64) {
 	return cost, int64(math.Ceil(cost * 100))
 }
 
-// mediaDurationBounds returns the inclusive whole-second [1, max] range a video model accepts.
-// Durations are continuous from 1 second up to the largest configured value; a missing, empty
-// or invalid durations list falls back to 1–60 seconds.
+const mediaMinVideoDuration = 4
+
+// mediaDurationBounds returns the inclusive whole-second [4, max] range a video model accepts.
+// Durations are continuous from 4 seconds up to the largest configured value; a missing, empty,
+// invalid or below-minimum durations list falls back to 4–60 seconds.
 func mediaDurationBounds(model map[string]any) (int, int) {
 	const defaultMax = 60
 	if model == nil {
-		return 1, defaultMax
+		return mediaMinVideoDuration, defaultMax
 	}
 	raw := model["durations"]
 	list := mediaSlice(raw)
@@ -574,21 +578,21 @@ func mediaDurationBounds(model map[string]any) (int, int) {
 			maxSec = whole
 		}
 	}
-	if maxSec < 1 {
-		return 1, defaultMax
+	if maxSec < mediaMinVideoDuration {
+		return mediaMinVideoDuration, defaultMax
 	}
-	return 1, maxSec
+	return mediaMinVideoDuration, maxSec
 }
 
 func mediaDurationAllowed(model map[string]any, duration int) bool {
-	_, maxSec := mediaDurationBounds(model)
-	return duration >= 1 && duration <= maxSec
+	minSec, maxSec := mediaDurationBounds(model)
+	return duration >= minSec && duration <= maxSec
 }
 
 func mediaClampDuration(model map[string]any, duration int) int {
-	_, maxSec := mediaDurationBounds(model)
-	if duration < 1 {
-		return 1
+	minSec, maxSec := mediaDurationBounds(model)
+	if duration < minSec {
+		return minSec
 	}
 	if duration > maxSec {
 		return maxSec
@@ -1002,8 +1006,8 @@ func (a *App) handleMediaGenerationCreate(w http.ResponseWriter, r *http.Request
 	negativePrompt := truncateRunes(strings.TrimSpace(mediaJSStringOr(b["negativePrompt"], "")), 2000)
 	duration, durationOK := mediaRequestDuration(b["duration"])
 	if !durationOK || !mediaDurationAllowed(model, duration) {
-		_, maxSec := mediaDurationBounds(model)
-		a.fail(w, 400, fmt.Sprintf("模型「%s」支持 1–%d 秒时长", modelName, maxSec))
+		minSec, maxSec := mediaDurationBounds(model)
+		a.fail(w, 400, fmt.Sprintf("模型「%s」支持 %d–%d 秒时长", modelName, minSec, maxSec))
 		return
 	}
 	resolution := strings.ToUpper(mediaJSStringOr(b["resolution"], ""))
@@ -2051,6 +2055,142 @@ func mediaWriteThumb(data []byte, dst string) bool {
 	return true
 }
 
+// assetThumbName returns the storage file name for an asset's generated thumbnail.
+func assetThumbName(assetID int64) string {
+	return "asset_" + strconv.FormatInt(assetID, 10) + ".jpg"
+}
+
+// mediaEnsureAssetThumb writes (or reuses) a <=512px JPEG thumbnail for an uploaded/local asset.
+// It is idempotent: an existing non-empty thumbnail at the id-based path is reused because
+// mediaWriteThumb creates files with O_EXCL. The returned string is the public /media/ URL.
+func (a *App) mediaEnsureAssetThumb(assetID int64, srcPath string) (string, bool) {
+	if assetID <= 0 || srcPath == "" {
+		return "", false
+	}
+	thumbsDir := a.storagePath("thumbs")
+	if err := os.MkdirAll(thumbsDir, 0o755); err != nil {
+		return "", false
+	}
+	name := assetThumbName(assetID)
+	dst := mediaContainedPath(a.StorageDir, filepath.Join("thumbs", name))
+	if dst == "" {
+		return "", false
+	}
+	url := "/media/thumbs/" + name
+	a.assetThumbMu.Lock()
+	defer a.assetThumbMu.Unlock()
+	if st, err := os.Stat(dst); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
+		return url, true
+	}
+	srcInfo, err := os.Stat(srcPath)
+	if err != nil || !srcInfo.Mode().IsRegular() || srcInfo.Size() <= 0 || srcInfo.Size() > mediaMaxUploadBytes {
+		return "", false
+	}
+	data, err := os.ReadFile(srcPath)
+	if err != nil || len(data) == 0 {
+		return "", false
+	}
+	// A zero-byte or stale leftover cannot be opened with O_EXCL; clear it before rendering.
+	if _, statErr := os.Stat(dst); statErr == nil {
+		_ = os.Remove(dst)
+	}
+	if !mediaWriteThumb(data, dst) {
+		_ = os.Remove(dst)
+		return "", false
+	}
+	return url, true
+}
+
+// mediaBackfillAssetThumbs generates missing thumbnails for local image assets, one at a time.
+// It only touches rows whose thumb_path is empty or points at a missing file, regenerates to the
+// id-based /media/thumbs/asset_<id>.jpg path, and updates the row only if thumb_path is unchanged
+// since it was read. Missing/unreadable/unsupported sources are logged and skipped.
+func (a *App) mediaBackfillAssetThumbs(ctx context.Context, pause time.Duration) (generated, skipped int) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rows, err := a.queryRows("SELECT id, file_path, thumb_path FROM assets WHERE type = 'image' ORDER BY id ASC")
+	if err != nil {
+		logf("[thumbs] asset backfill query failed: %v", err)
+		return 0, 0
+	}
+	for _, row := range rows {
+		if ctx.Err() != nil {
+			return generated, skipped
+		}
+		a.mu.RLock()
+		closing := a.closing
+		a.mu.RUnlock()
+		if closing {
+			return generated, skipped
+		}
+		id := rowInt(row, "id")
+		oldThumb := strings.TrimSpace(str(row, "thumb_path"))
+		if oldThumb != "" {
+			if local := a.mediaURLToPath(oldThumb); local != "" && mediaFileExists(local) {
+				if st, statErr := os.Stat(local); statErr == nil && st.Size() > 0 {
+					continue
+				}
+			}
+		}
+		src := a.mediaURLToPath(str(row, "file_path"))
+		if src == "" {
+			skipped++
+			logf("[thumbs] asset %d skipped: source is not a local storage file", id)
+			continue
+		}
+		url, ok := a.mediaEnsureAssetThumb(id, src)
+		if !ok {
+			skipped++
+			logf("[thumbs] asset %d skipped: source missing, unreadable or unsupported image", id)
+			continue
+		}
+		if ctx.Err() != nil {
+			return generated, skipped
+		}
+		res, execErr := a.execSQL("UPDATE assets SET thumb_path = ? WHERE id = ? AND thumb_path = ?", url, id, oldThumb)
+		if execErr != nil {
+			logf("[thumbs] asset %d thumb_path update failed: %v", id, execErr)
+			skipped++
+			continue
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			generated++
+		}
+		if pause > 0 {
+			timer := time.NewTimer(pause)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return generated, skipped
+			case <-timer.C:
+			}
+		}
+	}
+	return generated, skipped
+}
+
+// startAssetThumbBackfill launches the one-shot thumbnail backfill for existing assets without
+// blocking startup or shutdown. It is skipped in tests when DISABLE_WORKERS=1.
+func (a *App) startAssetThumbBackfill(ctx context.Context) {
+	if wkDisabled() || ctx == nil {
+		return
+	}
+	a.assetThumbOnce.Do(func() {
+		go func() {
+			defer func() {
+				if rec := recover(); rec != nil {
+					logf("[thumbs] asset backfill panic: %v", rec)
+				}
+			}()
+			generated, skipped := a.mediaBackfillAssetThumbs(ctx, 60*time.Millisecond)
+			if generated > 0 || skipped > 0 {
+				logf("[thumbs] asset backfill finished: generated=%d skipped=%d", generated, skipped)
+			}
+		}()
+	})
+}
+
 func mediaParseFolderID(v any) (int64, error) {
 	if !mediaTruthy(v) {
 		return 0, nil
@@ -2666,6 +2806,13 @@ func (a *App) mediaSaveUploadedAsset(up *mediaUpload, userID int64, projectID an
 	if err != nil {
 		_ = os.Remove(up.Path)
 		return nil, err
+	}
+	if typ == "image" {
+		if thumbURL, thumbOK := a.mediaEnsureAssetThumb(id, up.Path); thumbOK {
+			if _, uerr := a.execSQL("UPDATE assets SET thumb_path = ? WHERE id = ?", thumbURL, id); uerr != nil {
+				logf("[thumbs] asset %d thumb_path update failed: %v", id, uerr)
+			}
+		}
 	}
 	row, found, err := a.queryRow("SELECT a.*, p.title AS project_title FROM assets a LEFT JOIN projects p ON p.id = a.project_id WHERE a.id = ?", id)
 	if err != nil {

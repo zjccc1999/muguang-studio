@@ -2,16 +2,16 @@
 // Builds the React frontend and stages it at <repo>/webdist/dist for go:embed.
 // Supports both layouts:
 //   - classic: <repo>/package.json + <repo>/src
-//   - moved:   <repo>/Node版/package.json + <repo>/Node版/src
-// Node版 wins when it contains a package.json; the repository root is the Go
-// application and the Node source tree lives in Node版/.
+//   - frontend: <repo>/frontend/package.json + <repo>/frontend/src
+// frontend/ wins when it contains a package.json; the repository root is the Go
+// application and the React frontend source tree lives in frontend/.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const NODE_DIR_NAME = 'Node\u7248'; // "Node版"
+const FRONTEND_DIR_NAME = 'frontend';
 const tag = '[build-go-frontend]';
 
 function log(message) {
@@ -42,11 +42,11 @@ function resolve_frontend_dir() {
     return dir;
   }
 
-  const node_dir = path.join(root, NODE_DIR_NAME);
-  if (has_package_json(node_dir)) return node_dir;
+  const frontend_candidate = path.join(root, FRONTEND_DIR_NAME);
+  if (has_package_json(frontend_candidate)) return frontend_candidate;
   if (has_package_json(root)) return root;
 
-  fail(`no package.json found in ${node_dir} or ${root}`);
+  fail(`no package.json found in ${frontend_candidate} or ${root}`);
 }
 
 function run_npm(args, cwd) {
@@ -89,13 +89,13 @@ function assert_index_html(dir, label) {
 }
 
 function stage_skills_data(frontend_dir) {
-  const source = path.join(frontend_dir, 'server', 'skills-data');
+  const source = path.join(frontend_dir, 'skills-data');
   const target = path.join(root, 'webdist', 'skills-data');
   let stat;
   try {
     stat = fs.statSync(source);
   } catch {
-    log(`no server/skills-data under ${path.relative(root, frontend_dir) || '.'}; keeping existing ${path.relative(root, target)}`);
+    log(`no skills-data under ${path.relative(root, frontend_dir) || '.'}; keeping existing ${path.relative(root, target)}`);
     return;
   }
   if (!stat.isDirectory()) {

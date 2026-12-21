@@ -41,7 +41,7 @@ const seedSampleScript = `《长夜将明》第一集 · 雨夜来客
 门外忽然传来三下敲门声，两人同时转头看向暗房门缝里透进来的冷光。`
 
 func seedModels() []map[string]any {
-	return []map[string]any{
+	base := []map[string]any{
 		{
 			"key": "seedance-2.5-standard", "id": "seedance-2.5-standard-{task}", "name": "Seedance 2.5 Standard",
 			"description":   "全模态参考 · 最长 30 秒 · 支持 4K",
@@ -79,6 +79,77 @@ func seedModels() []map[string]any {
 			"supportsAudio": true, "pricePerSecond": 0.12,
 		},
 	}
+	for _, m := range seedZhenzhenCatalogV2VideoModels() {
+		base = append(base, m)
+	}
+	return base
+}
+
+// seedZhenzhenCatalogV2VideoModels is the v2 catalog additions for zhenzhen AI:
+// Seedance discount / 2.6 multi-modal models and Muse Video.
+func seedZhenzhenCatalogV2VideoModels() []map[string]any {
+	standardRatios := func() []string {
+		return []string{"9:16", "16:9", "1:1", "4:3", "3:4", "21:9", "自适应"}
+	}
+	return []map[string]any{
+		{
+			"kind": "video", "key": "seedance-2.0-discount-multi", "id": "seedance-2.0-discount-multi",
+			"name": "Seedance 2.0 满血折扣版 · 多模态参考", "description": "多模态参考 · 4–15 秒 · 最高 4K · 折扣版",
+			"durations": []int{4, 5, 6, 8, 10, 12, 15}, "resolutions": []string{"480P", "720P", "1080P", "2K", "4K"},
+			"ratios": standardRatios(), "modes": []string{"omniref"},
+			"supportsAudio": true, "pricePerSecond": 0.28,
+		},
+		{
+			"kind": "video", "key": "seedance-2.5-discount-multi", "id": "seedance-2.5-discount-multi",
+			"name": "Seedance 2.5 满血折扣版 · 多模态参考", "description": "多模态参考 · 4–30 秒（带参考视频 4–20 秒）· 480P / 720P · 折扣版",
+			"durations": []int{4, 5, 6, 8, 10, 12, 15, 20, 25, 30}, "resolutions": []string{"480P", "720P"},
+			"ratios": standardRatios(), "modes": []string{"omniref"},
+			"supportsAudio": true, "pricePerSecond": 0.40,
+		},
+		{
+			"kind": "video", "key": "seedance-2.6-flash-multi", "id": "seedance-2.6-flash-multi",
+			"name": "Seedance 2.6 Flash · 多模态参考", "description": "多模态参考 · 4–30 秒 · 720P / 1080P · 最多 10 图 5 视频 5 音频",
+			"durations": []int{4, 5, 6, 8, 10, 12, 15, 20, 25, 30}, "resolutions": []string{"720P", "1080P"},
+			"ratios": standardRatios(), "modes": []string{"omniref"},
+			"supportsAudio": true, "pricePerSecond": 0.97,
+		},
+		{
+			"kind": "video", "key": "seedance-2.6-standard-multi", "id": "seedance-2.6-standard-multi",
+			"name": "Seedance 2.6 Standard · 多模态参考", "description": "多模态参考 · 4–30 秒 · 最高 4K · 最多 30 图 10 视频 10 音频",
+			"durations": []int{4, 5, 6, 8, 10, 12, 15, 20, 25, 30}, "resolutions": []string{"720P", "1080P", "4K"},
+			"ratios": standardRatios(), "modes": []string{"omniref"},
+			"supportsAudio": true, "pricePerSecond": 0.45,
+		},
+		{
+			"kind": "video", "key": "zhenzhen-video-muse", "id": "zhenzhen-video-muse",
+			"name": "Muse Video", "description": "文生视频 / 最多 9 张参考图 · 2–10 秒 · 720P · 带声音",
+			"durations": []int{4, 5, 6, 8, 10}, "resolutions": []string{"720P"},
+			"ratios": []string{"9:16", "16:9", "1:1", "4:3", "3:4", "3:2", "2:3", "自适应"}, "modes": []string{"omniref", "text"},
+			"supportsAudio": true, "pricePerSecond": 0.10,
+		},
+	}
+}
+
+// seedZhenzhenCatalogV2ImageModels is the v2 image catalog additions for zhenzhen AI.
+func seedZhenzhenCatalogV2ImageModels() []map[string]any {
+	return []map[string]any{
+		{
+			"kind": "image", "key": "kling-v4-image", "id": "kling-v4-image", "name": "Kling 4.0 图片",
+			"description":  "可灵 Kling 4.0 · 文生图 / 最多 10 张参考图（@Image1 引用）· 2K / 4K · PNG",
+			"resolutions":  []string{"2K", "4K"},
+			"ratios":       []string{"auto", "16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3", "21:9"},
+			"supportsEdit": true, "maxRefs": 10, "outputFormats": []string{"png"}, "supportsTransparent": false, "supportsQuality": false,
+			"price": 0.45, "priceByResolution": map[string]float64{"2K": 0.45, "4K": 0.72},
+		},
+		{
+			"kind": "image", "key": "seedream-5.5-i2i", "id": "seedream-v5.5-i2i", "name": "Seedream 5.5 图生图",
+			"description":  "seedream-v5.5-i2i · 参考图编辑 / 重绘（1–10 张），支持 1K–2K 与透明背景",
+			"resolutions":  []string{"1K", "1.5K", "2K"},
+			"ratios":       []string{"1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "21:9"},
+			"supportsEdit": true, "maxRefs": 10, "outputFormats": []string{"png", "jpeg"}, "supportsTransparent": true, "supportsQuality": false,
+			"price": 0.18, "priceByResolution": map[string]float64{"1K": 0.18, "1.5K": 0.18, "2K": 0.30},
+		},
+	}
 }
 
 func seedDemoModel() map[string]any {
@@ -106,7 +177,7 @@ func seedHappyWanModel() map[string]any {
 }
 
 func seedImageModels() []map[string]any {
-	return []map[string]any{
+	base := []map[string]any{
 		{
 			"kind": "image", "key": "nb-3-lowprice", "id": "zhenzhen-image-nb-3-lowprice", "name": "Banana 3 低价版",
 			"description":  "文生图 / 参考图编辑（最多 14 张），按张计费，高性价比",
@@ -165,6 +236,10 @@ func seedImageModels() []map[string]any {
 			"price": 0.09, "priceByResolution": map[string]float64{"1K": 0.09, "2K": 0.12, "4K": 0.15},
 		},
 	}
+	for _, m := range seedZhenzhenCatalogV2ImageModels() {
+		base = append(base, m)
+	}
+	return base
 }
 
 func seedDemoImageModel() map[string]any {
@@ -974,6 +1049,59 @@ func (a *App) ensureZhenzhenDefaults() error {
 	return a.setSetting("zhenzhen_defaults_v1", "1")
 }
 
+// ensureZhenzhenCatalogV2 appends the v2 zhenzhen models once to existing
+// zhenzhen channels. Existing entries and admin edits keep their order; once
+// the flag is set later deletions are never re-added.
+func (a *App) ensureZhenzhenCatalogV2() error {
+	if a.getSetting("zhenzhen_catalog_v2", "") == "1" {
+		return nil
+	}
+	rows, err := a.queryRows("SELECT id, models_json FROM channels WHERE provider = 'seedance' AND (lower(base_url) LIKE '%seedance.nz%' OR name LIKE '%真真%') ORDER BY id")
+	if err != nil {
+		return err
+	}
+	additions := seedZhenzhenCatalogV2VideoModels()
+	additions = append(additions, seedZhenzhenCatalogV2ImageModels()...)
+	for _, ch := range rows {
+		models := []any{}
+		if parsed, ok := jsonValue(str(ch, "models_json"), []any{}).([]any); ok {
+			models = parsed
+		}
+		changed := false
+		for _, add := range additions {
+			kind, id, key := provText(add["kind"]), provText(add["id"]), provText(add["key"])
+			found := false
+			for _, item := range models {
+				m := provMap(item)
+				if m == nil {
+					continue
+				}
+				mKind := provText(m["kind"])
+				if mKind == "" {
+					mKind = "video"
+				}
+				if mKind != kind {
+					continue
+				}
+				if (id != "" && provText(m["id"]) == id) || (key != "" && provText(m["key"]) == key) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				models = append(models, add)
+				changed = true
+			}
+		}
+		if changed {
+			if _, err := a.execSQL("UPDATE channels SET models_json = ?, updated_at = ? WHERE id = ?", jsonText(models), nowISO(), rowInt(ch, "id")); err != nil {
+				return err
+			}
+		}
+	}
+	return a.setSetting("zhenzhen_catalog_v2", "1")
+}
+
 // seedDatabase initializes users, settings, channels, templates, built-in skills and optional demo data.
 func (a *App) seedDatabase() error {
 	steps := []func() error{
@@ -981,6 +1109,7 @@ func (a *App) seedDatabase() error {
 		a.seedSettings,
 		a.seedChannels,
 		a.ensureZhenzhenDefaults,
+		a.ensureZhenzhenCatalogV2,
 		a.ensureVideoDefaults,
 		a.seedLlmChannels,
 		a.seedBuiltinSkills,

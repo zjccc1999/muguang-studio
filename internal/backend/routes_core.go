@@ -312,8 +312,11 @@ func (a *App) coreFreshUser(id any) (map[string]any, error) {
 func (a *App) coreDefaults() (int, string) {
 	settings := a.settingsPublic()
 	duration := toInt(settings["defaultDuration"], 5)
-	if duration == 0 {
-		duration = 5
+	if duration < mediaMinVideoDuration {
+		duration = mediaMinVideoDuration
+	}
+	if duration > 60 {
+		duration = 60
 	}
 	resolution := coreStringOr(settings["defaultResolution"], "720P")
 	return duration, resolution
@@ -1370,7 +1373,7 @@ func (a *App) handleCoreUpdateShot(w http.ResponseWriter, r *http.Request) {
 	}
 	if value, exists := body["duration"]; exists {
 		duration := coreToInt(value, 0)
-		if duration < 1 || duration > 60 {
+		if duration < mediaMinVideoDuration || duration > 60 {
 			a.fail(w, http.StatusBadRequest, "无效的视频时长")
 			return
 		}

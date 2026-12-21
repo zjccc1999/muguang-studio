@@ -18,71 +18,78 @@ func TestDurationInputModelRange(t *testing.T) {
 		denied  []int
 	}{
 		{
-			name:    "listed durations become continuous 1..max",
+			name:    "listed durations become continuous 4..max",
 			model:   map[string]any{"durations": []any{float64(5), float64(10)}},
 			wantMax: 10,
-			allowed: []int{1, 2, 4, 5, 7, 9, 10},
-			denied:  []int{-1, 0, 11, 45},
+			allowed: []int{4, 5, 7, 9, 10},
+			denied:  []int{-1, 0, 1, 2, 3, 11, 45},
 		},
 		{
 			name:    "happywan-like list extends to 45",
 			model:   map[string]any{"durations": []any{float64(4), float64(5), float64(6), float64(8), float64(10), float64(12), float64(15), float64(20), float64(25), float64(30), float64(45)}},
 			wantMax: 45,
-			allowed: []int{1, 3, 7, 13, 31, 44, 45},
-			denied:  []int{0, 46, 60},
+			allowed: []int{4, 7, 13, 31, 44, 45},
+			denied:  []int{0, 1, 2, 3, 46, 60},
 		},
 		{
 			name:    "typed int slice",
 			model:   map[string]any{"durations": []int{4, 8, 12}},
 			wantMax: 12,
-			allowed: []int{1, 6, 12},
-			denied:  []int{0, 13},
+			allowed: []int{4, 6, 12},
+			denied:  []int{0, 1, 2, 3, 13},
 		},
 		{
 			name:    "empty durations defaults to 60",
 			model:   map[string]any{"durations": []any{}},
 			wantMax: 60,
-			allowed: []int{1, 17, 60},
-			denied:  []int{0, 61},
+			allowed: []int{4, 17, 60},
+			denied:  []int{0, 1, 2, 3, 61},
 		},
 		{
 			name:    "missing durations defaults to 60",
 			model:   map[string]any{},
 			wantMax: 60,
-			allowed: []int{1, 60},
-			denied:  []int{0, 61},
+			allowed: []int{4, 60},
+			denied:  []int{0, 1, 2, 3, 61},
 		},
 		{
 			name:    "nil model defaults to 60",
 			model:   nil,
 			wantMax: 60,
-			allowed: []int{1, 60},
-			denied:  []int{-5, 0, 61},
+			allowed: []int{4, 60},
+			denied:  []int{-5, 0, 1, 2, 3, 61},
 		},
 		{
 			name:    "invalid durations defaults to 60",
 			model:   map[string]any{"durations": []any{"bad", nil, float64(0), float64(-3)}},
 			wantMax: 60,
-			allowed: []int{1, 60},
-			denied:  []int{0, 61},
+			allowed: []int{4, 60},
+			denied:  []int{0, 1, 2, 3, 61},
+		},
+		{
+			name:    "durations below minimum fall back to 4..60",
+			model:   map[string]any{"durations": []any{float64(1), float64(2), float64(3)}},
+			wantMax: 60,
+			allowed: []int{4, 60},
+			denied:  []int{0, 1, 2, 3, 61},
 		},
 		{
 			name:    "invalid entries are ignored when a valid one exists",
 			model:   map[string]any{"durations": []any{"bad", nil, float64(12)}},
 			wantMax: 12,
-			allowed: []int{1, 7, 12},
-			denied:  []int{0, 13},
+			allowed: []int{4, 7, 12},
+			denied:  []int{0, 1, 2, 3, 13},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			minSec, maxSec := mediaDurationBounds(tc.model)
-			if minSec != 1 || maxSec != tc.wantMax {
-				t.Fatalf("mediaDurationBounds = [%d, %d], want [1, %d]", minSec, maxSec, tc.wantMax)
+			if minSec != 4 || maxSec != tc.wantMax {
+				t.Fatalf("mediaDurationBounds = [%d, %d], want [4, %d]", minSec, maxSec, tc.wantMax)
 			}
 			for _, d := range tc.allowed {
 				if !mediaDurationAllowed(tc.model, d) {
-					t.Fatalf("duration %d should be allowed for range 1..%d", d, tc.wantMax)
+					t.Fatalf("duration %d should be allowed for range 4..%d", d, tc.wantMax)
 				}
 				if got := mediaClampDuration(tc.model, d); got != d {
 					t.Fatalf("mediaClampDuration(%d) = %d, want unchanged", d, got)
@@ -90,11 +97,13 @@ func TestDurationInputModelRange(t *testing.T) {
 			}
 			for _, d := range tc.denied {
 				if mediaDurationAllowed(tc.model, d) {
-					t.Fatalf("duration %d should be denied for range 1..%d", d, tc.wantMax)
+					t.Fatalf("duration %d should be denied for range 4..%d", d, tc.wantMax)
 				}
 			}
-			if got := mediaClampDuration(tc.model, 0); got != 1 {
-				t.Fatalf("mediaClampDuration(0) = %d, want 1", got)
+			for _, d := range []int{-5, 0, 1, 2, 3} {
+				if got := mediaClampDuration(tc.model, d); got != 4 {
+					t.Fatalf("mediaClampDuration(%d) = %d, want 4", d, got)
+				}
 			}
 			if got := mediaClampDuration(tc.model, tc.wantMax+10); got != tc.wantMax {
 				t.Fatalf("mediaClampDuration(%d) = %d, want %d", tc.wantMax+10, got, tc.wantMax)
@@ -136,6 +145,14 @@ func TestDurationInputRequestParsingAndPricing(t *testing.T) {
 	cost, credits = mediaVideoPrice(map[string]any{"pricePerSecond": 0.5}, 45)
 	if cost != 22.5 || credits != 2250 {
 		t.Fatalf("mediaVideoPrice(45s) = (%v, %d), want (22.5, 2250)", cost, credits)
+	}
+	cost, credits = mediaVideoPrice(map[string]any{"pricePerSecond": 0.5}, 2)
+	if cost != 2 || credits != 200 {
+		t.Fatalf("mediaVideoPrice(2s) = (%v, %d), want clamped to 4s (2, 200)", cost, credits)
+	}
+	cost, credits = mediaVideoPrice(map[string]any{"pricePerSecond": 0.5, "durations": []any{float64(5), float64(10)}}, 30)
+	if cost != 5 || credits != 500 {
+		t.Fatalf("mediaVideoPrice(30s, max 10) = (%v, %d), want clamped to model max (5, 500)", cost, credits)
 	}
 }
 
@@ -212,9 +229,9 @@ func TestDurationInputCreateAndRetry(t *testing.T) {
 		return int(rowInt(row, "n"))
 	}
 
-	// Continuous range: every whole second from 1 to max (10) is accepted, including values absent from [5, 10].
+	// Continuous range: every whole second from 4 to max (10) is accepted, including values absent from [5, 10].
 	var lastGenID string
-	for _, d := range []int{1, 5, 7, 10} {
+	for _, d := range []int{4, 5, 7, 10} {
 		status, decoded, raw := create(map[string]any{"duration": d})
 		if status != http.StatusCreated {
 			t.Fatalf("create with duration=%d: status=%d body=%s, want 201", d, status, raw)
@@ -236,7 +253,7 @@ func TestDurationInputCreateAndRetry(t *testing.T) {
 	if got := generationCount(); got != 4 {
 		t.Fatalf("generations created = %d, want 4", got)
 	}
-	const creditsAfterCreates = initialCoins - 50*(1+5+7+10)
+	const creditsAfterCreates = initialCoins - 50*(4+5+7+10)
 	if got := userCredits(); got != creditsAfterCreates {
 		t.Fatalf("credits after successful creates = %d, want %d", got, creditsAfterCreates)
 	}
@@ -247,6 +264,9 @@ func TestDurationInputCreateAndRetry(t *testing.T) {
 		extra map[string]any
 	}{
 		{"zero", map[string]any{"duration": 0}},
+		{"below minimum 1", map[string]any{"duration": 1}},
+		{"below minimum 2", map[string]any{"duration": 2}},
+		{"below minimum 3", map[string]any{"duration": 3}},
 		{"negative", map[string]any{"duration": -1}},
 		{"above max", map[string]any{"duration": 11}},
 		{"far above max", map[string]any{"duration": 45}},
@@ -261,7 +281,7 @@ func TestDurationInputCreateAndRetry(t *testing.T) {
 			if status != http.StatusBadRequest {
 				t.Fatalf("duration case %q: status=%d body=%s, want 400", tc.name, status, raw)
 			}
-			if !strings.Contains(raw, fmt.Sprintf("模型「%s」支持 1–10 秒时长", modelName)) {
+			if !strings.Contains(raw, fmt.Sprintf("模型「%s」支持 4–10 秒时长", modelName)) {
 				t.Fatalf("duration case %q: body=%s, missing range message", tc.name, raw)
 			}
 		})
@@ -305,5 +325,31 @@ func TestDurationInputCreateAndRetry(t *testing.T) {
 	}
 	if got := userCredits(); got != creditsAfterCreates-250 {
 		t.Fatalf("credits after retry = %d, want %d", got, creditsAfterCreates-250)
+	}
+
+	// Legacy stored durations below the new minimum are clamped up to 4 on retry.
+	if _, err := app.execSQL("UPDATE generations SET duration = 2 WHERE id = ?", lastGenID); err != nil {
+		t.Fatalf("lower legacy generation duration: %v", err)
+	}
+	status, body, _ = boundsRequest(t, http.MethodPost, ts.URL+"/api/generations/"+lastGenID+"/retry", token, map[string]any{})
+	if status != http.StatusCreated {
+		t.Fatalf("retry below-minimum status=%d body=%s, want 201", status, string(body))
+	}
+	retried = nil
+	if err := json.Unmarshal(body, &retried); err != nil {
+		t.Fatalf("decode below-minimum retry response: %v", err)
+	}
+	retryGen, _ = retried["generation"].(map[string]any)
+	if retryGen == nil {
+		t.Fatalf("below-minimum retry response missing generation: %s", string(body))
+	}
+	if got := int(retryGen["duration"].(float64)); got != 4 {
+		t.Fatalf("retried below-minimum duration=%d, want clamped 4", got)
+	}
+	if retryGen["creditsCharged"].(float64) != 200 || retryGen["costEstimate"].(float64) != 2 {
+		t.Fatalf("retried below-minimum billing cost=%v credits=%v, want 2 / 200", retryGen["costEstimate"], retryGen["creditsCharged"])
+	}
+	if got := userCredits(); got != creditsAfterCreates-250-200 {
+		t.Fatalf("credits after below-minimum retry = %d, want %d", got, creditsAfterCreates-450)
 	}
 }

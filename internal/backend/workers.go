@@ -794,7 +794,7 @@ func (a *App) pollRealGeneration(ctx context.Context, gen Row, channel Row, apiK
 	id := str(gen, "id")
 	st := wkStateFor(a)
 	taskID := str(gen, "provider_task_id")
-	result, err := provPollVideo(ctx, a, channel, apiKey, taskID)
+	result, err := provPollVideo(ctx, a, channel, apiKey, taskID, str(gen, "model_id"))
 	if err != nil {
 		var pe *ProviderError
 		if errors.As(err, &pe) && pe.Retryable {

@@ -32,7 +32,7 @@ jobs:
             go.sum
 
       - name: Build frontend and stage webdist/dist
-        # Builds from Node版/package.json, runs npm ci (in CI), npm run build,
+        # Builds from frontend/package.json, runs npm ci (in CI), npm run build,
         # then stages webdist/dist and webdist/skills-data for go:embed.
         run: node scripts/build-go-frontend.mjs
 
@@ -96,7 +96,7 @@ jobs:
             go.sum
 
       - name: Build frontend and stage webdist/dist
-        # The Go binary embeds webdist/dist and webdist/skills-data from Node版/.
+        # The Go binary embeds webdist/dist and webdist/skills-data from frontend/.
         run: node scripts/build-go-frontend.mjs
 
       - name: Verify go:embed picks up the built frontend and skills

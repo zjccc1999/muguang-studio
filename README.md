@@ -47,7 +47,7 @@
 | --- | --- |
 | 项目与剧本 | 管理项目、分集与镜头；在线编辑或上传剧本；账号使用 4–8 位短数字用户 ID。 |
 | 分镜与素材 | 维护角色、场景、道具等素材，支持单文件与批量上传，镜头可复制编排。 |
-| 视频与图片 | 使用自配渠道创建视频、图片任务，视频时长支持手动输入（1 秒到模型上限），查看进度与日志，取消、重试，图片结果可另存为素材。 |
+| 视频与图片 | 使用自配渠道创建视频、图片任务，视频时长支持手动输入（4 秒到模型上限），查看进度与日志，取消、重试，图片结果可另存为素材。 |
 | LLM 与技能 | 配置 LLM 渠道与模型，运行内置技能（短剧资产设计、角色服装设计、Flova 情绪分镜），后台可编辑技能与输入项。 |
 | 渠道与管理后台 | 管理视频/图片渠道、LLM 渠道、用户、提示词模板、技能、日志、保存期限、局域网访问与用量。 |
 | Agent API | 用带 `read` / `write` / `generate` 权限的 Key 接入 `/api/agent/v1`；生成任务与批量上传支持 `Idempotency-Key` 幂等。 |
@@ -234,13 +234,13 @@ docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:g
 ### 内置zhenzhen AI 与模型管理
 
 - **默认渠道**：zhenzhen AI（`https://api.seedance.nz`，provider `seedance`）是内置默认渠道；首次安装或旧库升级会自动启用并设为默认，渠道 ID 写入 `default_channel_id`。API Key 从环境变量 `SEEDANCE_API_KEY` 加密导入，`SEEDANCE_BASE_URL` 可覆盖地址；未提供 Key 时渠道仍为默认，管理员在后台补填即可。
-- **内置模型**：默认包含 5 个视频模型（HappyWan Standard、Seedance 2.5 Standard / Flash、Seedance 2.0 Fast / Mini）与 7 个图片模型（Banana 3 低价版 / Banana 3、Seedream 5.5 海外版 / Seedream 5.5、Qwen Image 2.1 Turbo、Image 2.6 低价版、Banana Pro 低价版）。模型 ID 与站内 Key 已写入种子配置。
+- **内置模型**：默认包含 10 个视频模型（HappyWan Standard、Seedance 2.5 Standard / Flash、Seedance 2.0 Fast / Mini、Seedance 2.0 / 2.5 满血折扣版 · 多模态参考、Seedance 2.6 Flash / Standard · 多模态参考、Muse Video）与 9 个图片模型（Banana 3 低价版 / Banana 3、Seedream 5.5 海外版 / Seedream 5.5 / Seedream 5.5 图生图、Qwen Image 2.1 Turbo、Image 2.6 低价版、Banana Pro 低价版、Kling 4.0 图片）。模型 ID 与站内 Key 已写入种子配置。
 - **管理员可增删改**：在“API 渠道 → 编辑配置”中，视频模型与图片模型分栏管理，可逐项删除、修改 Key / API 模型 ID / 名称 / 参数，或添加新模型并保存。修改结果持久化到 SQLite；启动时不会再把管理员删掉的默认模型自动加回。为安全起见，图片模型不再允许 SVG 输出，旧库中的 SVG 选项会自动清理。
 
 ### 视频时长手动输入
 
-- 视频创作台的「视频时长」不再是固定下拉：可直接键入整数秒，也可从输入框下拉的 `1..模型上限` 列表选择，或点击 5 / 10 / 15 / 20 / 30 / 45 秒快捷值（超过模型上限的快捷值自动隐藏）。
-- 范围随模型自动判断：上限 15 秒的模型只能到 15，上限 30 秒到 30，HappyWan 等上限 45 秒到 45；前端和后端都会校验，拒绝 0、负数、小数和越界时长。
+- 视频创作台的「视频时长」不再是固定下拉：可直接键入整数秒，也可从输入框下拉的 `4..模型上限` 列表选择，或点击 4 / 5 / 10 / 15 / 20 / 30 / 45 秒快捷值（超过模型上限的快捷值自动隐藏）。
+- 范围随模型自动判断：默认下限 4 秒，上限 15 秒的模型只能到 15，上限 30 秒到 30，HappyWan 等上限 45 秒到 45；前端和后端都会校验，拒绝 0–3、负数、小数和越界时长。
 - 费用按实际选择的秒数计算；旧任务重试时若超过当前模型上限，会自动收敛到上限后计费。
 
 ### 视频台分层结构
@@ -299,7 +299,7 @@ powershell -ExecutionPolicy Bypass -File scripts/verify-go-runtime.ps1
 
 验收脚本默认离线、仅使用临时目录，检查格式、测试、本机构建、状态 JSON 与六目标交叉编译；设置 `MUGUANG_VERIFY_ONLINE=1` 可额外执行联网更新检查。
 
-完整带界面的构建由仓库根 [scripts/build-go-frontend.mjs](scripts/build-go-frontend.mjs) 在开发环境生成 `webdist/dist`，再执行 `CGO_ENABLED=0 go build -trimpath -o muguang ./cmd/muguang`。`webdist/dist` 不入库；仅执行 `go build` 可编译后端，但在缺少 `webdist/dist/index.html` 时页面会返回 404，`/api/*` 仍可用。仓库内已提交的 `webdist/skills-data` 是内置技能数据，和前端一起由 `//go:embed all:webdist` 打进二进制。
+前端源码与构建脚本位于 [frontend/](frontend/)（React + Vite，仅用于生成 Go 版内嵌前端；旧 Node 后端已归档，不再维护）。完整带界面的构建由仓库根 [scripts/build-go-frontend.mjs](scripts/build-go-frontend.mjs) 在开发环境执行 `npm ci` / `npm run build` 生成 `webdist/dist`，再执行 `CGO_ENABLED=0 go build -trimpath -o muguang ./cmd/muguang`。`webdist/dist` 不入库；仅执行 `go build` 可编译后端，但在缺少 `webdist/dist/index.html` 时页面会返回 404，`/api/*` 仍可用。仓库内已提交的 `webdist/skills-data` 是内置技能数据，和前端一起由 `//go:embed all:webdist` 打进二进制。
 
 - **发布流水线**：推送 `go-v*` 标签会触发 GitHub Actions，执行 Go 测试、六平台（Windows / Linux / macOS × amd64 / arm64）交叉编译，发布 GitHub Release 与 `SHA256SUMS.txt`，并构建、推送 GHCR 镜像。当前版本 `1.0.0`，标签 `go-v1.0.0`。
 - **接口契约**：运行后访问 `GET /api/openapi.json` 获取 OpenAPI；健康检查为 `GET /api/health`。

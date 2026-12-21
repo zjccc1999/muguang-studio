@@ -8,7 +8,7 @@
 | --- | --- |
 | [`icons/muguang.ico`](icons/muguang.ico) | Windows 多尺寸图标（16 / 20 / 24 / 32 / 40 / 48 / 64 / 128 / 256，32 位 RGBA）。与 `internal/desktop/assets/muguang.ico` 字节完全一致，同时用于托盘和 exe 资源。 |
 | [`icons/muguang-256.png`](icons/muguang-256.png) | 从上述 ICO 的 256×256 帧无损导出的 PNG；Linux 图标主题、文档和启动器使用。 |
-| [`icons/muguang-512.png`](icons/muguang-512.png) | 由品牌 SVG `Node版/public/favicon.svg` 矢量渲染的 512×512 PNG；高分屏和商店素材使用。 |
+| [`icons/muguang-512.png`](icons/muguang-512.png) | 由品牌 SVG `frontend/public/favicon.svg` 矢量渲染的 512×512 PNG；高分屏和商店素材使用。 |
 | [`icons/muguang.icns`](icons/muguang.icns) | macOS Apple icon，内含 11 个 PNG 分块：16 / 32 / 64 / 128 / 256 / 512 / 1024 及 16@2x、32@2x、128@2x、256@2x（`icp4`–`icp6`、`ic07`–`ic14`）。 |
 | [`icons/muguang.desktop`](icons/muguang.desktop) | Linux 桌面入口模板：`Icon=muguang`、`Categories=AudioVideo;Video;Graphics;`、`Exec=muguang start --root /path/to/muguang-root`。 |
 | [`../cmd/muguang/rsrc_windows_amd64.syso`](../cmd/muguang/rsrc_windows_amd64.syso) | Windows amd64 的 PE 图标资源对象，Go 构建时自动链接。 |

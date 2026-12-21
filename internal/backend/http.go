@@ -363,6 +363,7 @@ func (a *App) Run(ctx context.Context) error {
 	port := a.boundPort
 	a.mu.RUnlock()
 	logf("幕光 AI · Go 版已启动：http://127.0.0.1:%d (version %s)", port, a.Version)
+	a.startAssetThumbBackfill(ctx)
 	<-ctx.Done()
 	a.mu.RLock()
 	server := a.server
