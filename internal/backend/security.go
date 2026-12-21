@@ -273,8 +273,19 @@ func consumeRateLimit(key string, limit int) (bool, int) {
 				delete(rateWindows, k)
 			}
 		}
-		if len(rateWindows) > 5000 {
-			rateWindows = map[string]*rateWindow{}
+		for len(rateWindows) > 5000 {
+			var oldestKey string
+			var oldest time.Time
+			first := true
+			for k, item := range rateWindows {
+				if first || item.resetAt.Before(oldest) {
+					oldestKey, oldest, first = k, item.resetAt, false
+				}
+			}
+			if first {
+				break
+			}
+			delete(rateWindows, oldestKey)
 		}
 	}
 	w := rateWindows[key]

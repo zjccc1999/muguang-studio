@@ -46,6 +46,11 @@ var (
 		"audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/mp4": ".m4a",
 		"audio/ogg": ".ogg", "audio/flac": ".flac",
 	}
+	mediaExtMime = map[string]string{
+		".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif",
+		".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+		".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".ogg": "audio/ogg", ".flac": "audio/flac",
+	}
 	mediaSeedance20Re = regexp.MustCompile(`seedance-2\.0`)
 	mediaHTTPURLRe    = regexp.MustCompile(`(?i)^https?://`)
 	mediaSaveMu       sync.Mutex
@@ -355,6 +360,28 @@ func mediaContainedPath(root, rel string) string {
 	full := filepath.Join(rootAbs, clean)
 	if !mediaWithinStrict(rootAbs, full) {
 		return ""
+	}
+	// Reject any existing symlink component (including intermediate directories).
+	realRoot := rootAbs
+	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
+		realRoot = resolved
+	}
+	cur := realRoot
+	for _, part := range strings.Split(filepath.Clean(clean), string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if os.IsNotExist(err) {
+				break
+			}
+			return ""
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return ""
+		}
 	}
 	return full
 }
@@ -2379,6 +2406,12 @@ func (a *App) mediaParseMultipart(r *http.Request, field string, maxFiles int, s
 	if err := os.MkdirAll(uploadsDir, 0o755); err != nil {
 		return nil, nil, err
 	}
+	const (
+		mediaMaxFormFields     = 64
+		mediaMaxFieldBytes     = 64 << 10
+		mediaMaxTotalFieldSize = 256 << 10
+	)
+	fieldCount, fieldTotal := 0, 0
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -2391,11 +2424,22 @@ func (a *App) mediaParseMultipart(r *http.Request, field string, maxFiles int, s
 		name := part.FormName()
 		filename := part.FileName()
 		if filename == "" {
-			data, rerr := io.ReadAll(io.LimitReader(part, 1<<20))
+			fieldCount++
+			if fieldCount > mediaMaxFormFields {
+				part.Close()
+				cleanup()
+				return nil, nil, mediaErr(413, "表单字段数量超过上限")
+			}
+			data, rerr := io.ReadAll(io.LimitReader(part, mediaMaxFieldBytes+1))
 			part.Close()
 			if rerr != nil {
 				cleanup()
 				return nil, nil, mediaErr(400, "上传请求读取失败")
+			}
+			fieldTotal += len(data)
+			if len(data) > mediaMaxFieldBytes || fieldTotal > mediaMaxTotalFieldSize {
+				cleanup()
+				return nil, nil, mediaErr(413, "上传表单字段超过大小上限")
 			}
 			fields[name] = append(fields[name], string(data))
 			continue
@@ -2430,19 +2474,14 @@ func (a *App) mediaParseMultipart(r *http.Request, field string, maxFiles int, s
 			cleanup()
 			return nil, nil, mediaErr(400, "请上传 JPG / PNG / WebP 等位图素材，不支持 SVG")
 		}
-		okMime := strings.HasPrefix(lowerMime, "image/") || strings.HasPrefix(lowerMime, "video/") || strings.HasPrefix(lowerMime, "audio/")
-		if !okMime && !mediaAllowedExt[ext] {
+		if !mediaAllowedExt[ext] && mediaMimeExt[lowerMime] == "" {
 			part.Close()
 			cleanup()
-			return nil, nil, mediaErr(400, "仅支持图片、视频或音频素材")
+			return nil, nil, mediaErr(400, "仅支持 JPG / PNG / WebP / GIF 图片、常见视频或音频素材")
 		}
 		storedExt := ext
 		if !mediaAllowedExt[storedExt] {
-			if mapped, ok := mediaMimeExt[lowerMime]; ok {
-				storedExt = mapped
-			} else {
-				storedExt = ".bin"
-			}
+			storedExt = mediaMimeExt[lowerMime]
 		}
 		storedName := fmt.Sprintf("%d_%s%s", time.Now().UnixMilli(), newID("f"), storedExt)
 		fullPath := filepath.Join(uploadsDir, storedName)
@@ -2466,7 +2505,7 @@ func (a *App) mediaParseMultipart(r *http.Request, field string, maxFiles int, s
 			return nil, nil, mediaErr(413, "文件不能超过 250MB")
 		}
 		uploads = append(uploads, &mediaUpload{
-			OriginalName: orig, FileName: storedName, Path: fullPath, Mime: mimeType, Ext: storedExt, Size: written,
+			OriginalName: orig, FileName: storedName, Path: fullPath, Mime: mediaExtMime[storedExt], Ext: storedExt, Size: written,
 		})
 	}
 	return uploads, fields, nil
@@ -2481,7 +2520,13 @@ func mediaRemoveUploads(uploads []*mediaUpload) {
 }
 
 func (a *App) mediaSaveUploadedAsset(up *mediaUpload, userID int64, projectID any, category, name string, tags []string, description string) (map[string]any, error) {
-	mimeLower := strings.ToLower(up.Mime)
+	ext := strings.ToLower(up.Ext)
+	canonicalMime := mediaExtMime[ext]
+	if canonicalMime == "" {
+		return nil, mediaErr(400, "不支持的素材格式")
+	}
+	up.Mime = canonicalMime
+	mimeLower := strings.ToLower(canonicalMime)
 	typ := ""
 	switch {
 	case strings.HasPrefix(mimeLower, "video/"):
@@ -2491,7 +2536,6 @@ func (a *App) mediaSaveUploadedAsset(up *mediaUpload, userID int64, projectID an
 	case strings.HasPrefix(mimeLower, "image/"):
 		typ = "image"
 	}
-	ext := strings.ToLower(up.Ext)
 	if typ == "" {
 		switch ext {
 		case ".mp4", ".mov", ".webm":
