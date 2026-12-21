@@ -9,6 +9,26 @@
 
 从剧本、分集、分镜和素材，到图片、视频生成与技能创作，再到底层任务队列、管理后台和 Agent API，都在一个本地进程里完成。模型调用使用你自己配置的外部渠道，项目、媒体与密钥留在本机。
 
+## 界面预览
+
+### 工作台首页
+
+![幕光 Studio 工作台首页](docs/screenshots/02-home.png)
+
+| 短剧项目与分集 | 视频创作台 |
+| --- | --- |
+| ![短剧项目](docs/screenshots/03-projects.png) | ![视频创作台](docs/screenshots/04-studio.png) |
+
+| 内置真真 AI 与模型管理 | 每集消耗明细 |
+| --- | --- |
+| ![API 渠道与模型](docs/screenshots/05-channels.png) | ![每集消耗](docs/screenshots/08-episode-costs.png) |
+
+### 系统设置：配置目录、内存占用与更新设置
+
+<img src="docs/screenshots/06-admin-settings.png" alt="系统设置" width="820">
+
+<sub>截图来自隔离演示实例（示例项目与示例消耗数据），不包含本机账号、密钥或真实项目数据。更多截图：[登录页](docs/screenshots/01-login.png)、[后台项目管理](docs/screenshots/07-admin-projects.png)。</sub>
+
 ## 目录
 
 - [功能亮点](#功能亮点)
