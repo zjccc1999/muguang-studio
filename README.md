@@ -1,7 +1,7 @@
 # 幕光 Studio（Go 版）
 
 [![Go 1.26](https://img.shields.io/badge/Go-1.26-00ADD8?logo=go&logoColor=white)](https://go.dev/)
-[![Release go-v1.0.0](https://img.shields.io/badge/release-go--v1.0.0-2ea44f)](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v1.0.0)
+[![Release go-v1.0.1](https://img.shields.io/badge/release-go--v1.0.1-2ea44f)](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v1.0.1)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-0078D4)](#下载与运行)
 [![Container](https://img.shields.io/badge/ghcr.io-muguang--studio-2496ED?logo=docker&logoColor=white)](#docker)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
@@ -57,7 +57,7 @@
 
 ### 下载
 
-从 GitHub Release [go-v1.0.0](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v1.0.0) 下载对应平台的单个二进制，并附有 `SHA256SUMS.txt` 供校验：
+从 GitHub Release [go-v1.0.1](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v1.0.1) 下载对应平台的单个二进制，并附有 `SHA256SUMS.txt` 供校验：
 
 | 平台 | 架构 | 资产 |
 | --- | --- | --- |
@@ -80,7 +80,7 @@ Linux / macOS 的裸 CLI 二进制没有文件管理器图标：Linux 用 [`pack
 
 Windows 用户不需要命令行，下载后直接双击即可使用：
 
-1. 从 [go-v1.0.0](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v1.0.0) 下载 `muguang-go-windows-amd64.exe`（Intel/AMD 64 位 Windows 10/11；Windows on Arm 下载 `muguang-go-windows-arm64.exe`）。
+1. 从 [go-v1.0.1](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v1.0.1) 下载 `muguang-go-windows-amd64.exe`（Intel/AMD 64 位 Windows 10/11；Windows on Arm 下载 `muguang-go-windows-arm64.exe`）。
 2. 把 exe 放到一个固定目录（例如 `D:\muguang-studio\`），**直接双击**。程序会启动内嵌 Go 后端并默认进入桌面托盘模式：后端健康后显示品牌托盘图标，并自动打开独立应用窗口访问 `http://127.0.0.1:8787`；右键托盘图标可选择「打开幕光工作室」「隐藏到托盘」「退出并停止服务」。无需再加 `--tray`，也不需要安装额外运行时或解压依赖。
 3. 首次登录默认管理员为 `admin@zjccc` / `zjccc`，登录后请修改密码。数据与媒体保存在 exe 所在目录的 `runtime\data`、`runtime\storage`；移动程序时请把整个目录一起移动或备份。
 4. 双击启动仍会保留一个控制台窗口显示日志；运行期间请保持它打开。关闭控制台窗口或按 `Ctrl+C` 会停止服务；日常退出也可用托盘右键菜单「退出并停止服务」。需要再次使用就重新双击。
@@ -155,11 +155,11 @@ Apple 芯片 Mac 推荐直接使用原生 `arm64` Go 单文件版，不需要安
 mkdir -p "$HOME/muguang-studio"
 cd "$HOME/muguang-studio"
 curl -L -o muguang-go-darwin-arm64 \
-  https://github.com/zjccc1999/muguang-studio/releases/download/go-v1.0.0/muguang-go-darwin-arm64
+  https://github.com/zjccc1999/muguang-studio/releases/download/go-v1.0.1/muguang-go-darwin-arm64
 
 # 2. 校验 SHA-256（与 SHA256SUMS.txt 中的值一致）
 curl -L -o SHA256SUMS.txt \
-  https://github.com/zjccc1999/muguang-studio/releases/download/go-v1.0.0/SHA256SUMS.txt
+  https://github.com/zjccc1999/muguang-studio/releases/download/go-v1.0.1/SHA256SUMS.txt
 grep muguang-go-darwin-arm64 SHA256SUMS.txt
 shasum -a 256 muguang-go-darwin-arm64
 
@@ -197,7 +197,7 @@ uname -m   # x86_64 使用 amd64；aarch64 使用 arm64
 
 # 下面以 amd64 为例；ARM64 把文件名替换为 muguang-go-linux-arm64
 curl -L -o muguang-go-linux-amd64 \
-  https://github.com/zjccc1999/muguang-studio/releases/download/go-v1.0.0/muguang-go-linux-amd64
+  https://github.com/zjccc1999/muguang-studio/releases/download/go-v1.0.1/muguang-go-linux-amd64
 chmod +x muguang-go-linux-amd64
 ./muguang-go-linux-amd64 version
 ./muguang-go-linux-amd64 start --root "$HOME/muguang-studio"
@@ -216,7 +216,7 @@ docker compose up -d --build
 或直接拉取镜像运行：
 
 ```sh
-docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:go-v1.0.0
+docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:go-v1.0.1
 ```
 
 也可以使用 `ghcr.io/zjccc1999/muguang-studio:latest`。仓库根目录的 [Dockerfile](Dockerfile) 与 [compose.yaml](compose.yaml) 使用同一镜像定义和持久卷 `/data`：数据与媒体保存在卷内的 `/data/data` 与 `/data/storage`，容器映射 `8787:8787`。升级时保留卷，拉取新镜像并重建容器即可。
@@ -301,11 +301,11 @@ powershell -ExecutionPolicy Bypass -File scripts/verify-go-runtime.ps1
 
 前端源码与构建脚本位于 [frontend/](frontend/)（React + Vite，仅用于生成 Go 版内嵌前端；旧 Node 后端已归档，不再维护）。完整带界面的构建由仓库根 [scripts/build-go-frontend.mjs](scripts/build-go-frontend.mjs) 在开发环境执行 `npm ci` / `npm run build` 生成 `webdist/dist`，再执行 `CGO_ENABLED=0 go build -trimpath -o muguang ./cmd/muguang`。`webdist/dist` 不入库；仅执行 `go build` 可编译后端，但在缺少 `webdist/dist/index.html` 时页面会返回 404，`/api/*` 仍可用。仓库内已提交的 `webdist/skills-data` 是内置技能数据，和前端一起由 `//go:embed all:webdist` 打进二进制。
 
-- **发布流水线**：推送 `go-v*` 标签会触发 GitHub Actions，执行 Go 测试、六平台（Windows / Linux / macOS × amd64 / arm64）交叉编译，发布 GitHub Release 与 `SHA256SUMS.txt`，并构建、推送 GHCR 镜像。当前版本 `1.0.0`，标签 `go-v1.0.0`。
+- **发布流水线**：推送 `go-v*` 标签会触发 GitHub Actions，执行 Go 测试、六平台（Windows / Linux / macOS × amd64 / arm64）交叉编译，发布 GitHub Release 与 `SHA256SUMS.txt`，并构建、推送 GHCR 镜像。当前版本 `1.0.1`，标签 `go-v1.0.1`。
 - **接口契约**：运行后访问 `GET /api/openapi.json` 获取 OpenAPI；健康检查为 `GET /api/health`。
 
 ## 文档
 
 - [Go 运行时与使用指南](docs/go-runtime.md)：完整 CLI、目录结构、环境变量、后台设置、更新校验、Agent API、安全与故障排查。
 - [Dockerfile](Dockerfile) 与 [compose.yaml](compose.yaml)：容器构建、卷与运行配置。
-- [GitHub Release go-v1.0.0](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v1.0.0)：六平台资产与校验文件。
+- [GitHub Release go-v1.0.1](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v1.0.1)：六平台资产与校验文件。

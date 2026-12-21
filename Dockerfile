@@ -15,7 +15,7 @@ RUN npm run build \
 
 FROM golang:1.26-bookworm AS build
 WORKDIR /src
-ARG VERSION=1.0.0
+ARG VERSION=1.0.1
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
@@ -30,7 +30,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
     && test -x /out/muguang
 
 FROM debian:bookworm-slim AS runtime
-ARG VERSION=1.0.0
+ARG VERSION=1.0.1
 LABEL org.opencontainers.image.title="Muguang Studio Go" \
       org.opencontainers.image.description="Self-hosted Muguang Studio Go edition with embedded React frontend" \
       org.opencontainers.image.version="${VERSION}"

@@ -119,7 +119,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/go-v* ]]; then
             version="${GITHUB_REF_NAME#go-v}"
           else
-            version="1.0.0"
+            version="1.0.1"
           fi
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Expected a stable tag named go-vMAJOR.MINOR.PATCH; got ${GITHUB_REF_NAME}"
@@ -235,7 +235,7 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/go-v* ]]; then
             version="${GITHUB_REF_NAME#go-v}"
           else
-            version="1.0.0"
+            version="1.0.1"
           fi
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Expected a stable tag named go-vMAJOR.MINOR.PATCH; got ${GITHUB_REF_NAME}"

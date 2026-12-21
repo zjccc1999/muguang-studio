@@ -39,7 +39,7 @@ func TestVersion(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
 			}
-			const want = "Muguang Studio Go 1.0.0\n"
+			const want = "Muguang Studio Go 1.0.1\n"
 			if stdout != want {
 				t.Errorf("stdout = %q, want %q", stdout, want)
 			}
@@ -369,8 +369,8 @@ func assertEmptyStatusJSON(t *testing.T, args ...string) {
 	if status.Running || status.Healthy || status.PID != 0 || status.Port != 0 || status.URL != "" {
 		t.Errorf("status = %+v, want a stopped, empty status", status)
 	}
-	if status.Version != "1.0.0" {
-		t.Errorf("launcherVersion = %q, want 1.0.0", status.Version)
+	if status.Version != "1.0.1" {
+		t.Errorf("launcherVersion = %q, want 1.0.1", status.Version)
 	}
 
 	var raw map[string]any
@@ -383,15 +383,15 @@ func assertEmptyStatusJSON(t *testing.T, args ...string) {
 	if healthy, ok := raw["healthy"].(bool); !ok || healthy {
 		t.Errorf("healthy = %#v, want false", raw["healthy"])
 	}
-	if got := raw["launcherVersion"]; got != "1.0.0" {
-		t.Errorf("launcherVersion = %#v, want 1.0.0", got)
+	if got := raw["launcherVersion"]; got != "1.0.1" {
+		t.Errorf("launcherVersion = %#v, want 1.0.1", got)
 	}
 	for _, key := range []string{"pid", "port", "url"} {
 		if _, exists := raw[key]; exists {
 			t.Errorf("empty field %q should be omitted, got %#v", key, raw[key])
 		}
 	}
-	for _, want := range []string{"  \"running\": false", "  \"healthy\": false", "  \"launcherVersion\": \"1.0.0\""} {
+	for _, want := range []string{"  \"running\": false", "  \"healthy\": false", "  \"launcherVersion\": \"1.0.1\""} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout does not contain indented %q: %q", want, stdout)
 		}
@@ -405,7 +405,7 @@ func TestStatusText(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1; stderr=%q", code, stderr)
 	}
-	const want = "running=false\nhealthy=false\npid=\nport=\nurl=\nversion=1.0.0\n"
+	const want = "running=false\nhealthy=false\npid=\nport=\nurl=\nversion=1.0.1\n"
 	if stdout != want {
 		t.Errorf("stdout = %q, want %q", stdout, want)
 	}
@@ -552,7 +552,7 @@ func TestStatusHealthyAndUnhealthy(t *testing.T) {
 	}
 	st = getStatus(root)
 	wantURL := fmt.Sprintf("http://127.0.0.1:%d", healthPort)
-	if !st.Running || !st.Healthy || st.PID != helper.Process.Pid || st.Port != healthPort || st.URL != wantURL || st.Version != "1.0.0" {
+	if !st.Running || !st.Healthy || st.PID != helper.Process.Pid || st.Port != healthPort || st.URL != wantURL || st.Version != "1.0.1" {
 		t.Fatalf("healthy status = %+v", st)
 	}
 
@@ -572,7 +572,7 @@ func TestStatusHealthyAndUnhealthy(t *testing.T) {
 	if code != 0 || stderr != "" {
 		t.Fatalf("status text exit = %d stderr=%q", code, stderr)
 	}
-	wantText := fmt.Sprintf("running=true\nhealthy=true\npid=%d\nport=%d\nurl=%s\nversion=1.0.0\n", helper.Process.Pid, healthPort, wantURL)
+	wantText := fmt.Sprintf("running=true\nhealthy=true\npid=%d\nport=%d\nurl=%s\nversion=1.0.1\n", helper.Process.Pid, healthPort, wantURL)
 	if stdout != wantText {
 		t.Errorf("status text = %q, want %q", stdout, wantText)
 	}
@@ -989,7 +989,7 @@ func TestCheckUpdateJSON(t *testing.T) {
 
 	assetName := runtimeFixtureAssetName()
 	want := updater.Result{
-		CurrentVersion:  "1.0.0",
+		CurrentVersion:  "1.0.1",
 		LatestVersion:   "1.1.0",
 		Tag:             "go-v1.1.0",
 		ReleaseName:     "Muguang Studio Go 1.1.0",
@@ -1032,7 +1032,7 @@ func TestCheckUpdateTextUpdateAvailable(t *testing.T) {
 
 	assetName := runtimeFixtureAssetName()
 	for _, want := range []string{
-		"Current version: 1.0.0",
+		"Current version: 1.0.1",
 		"Latest Go version: 1.1.0",
 		"Update available: yes",
 		"Tag: go-v1.1.0",
@@ -1061,7 +1061,7 @@ func TestCheckUpdateTextUpdateAvailable(t *testing.T) {
 
 func TestCheckUpdateTextUpToDate(t *testing.T) {
 	fixture := newUpdateTestServer(t, []releaseFixture{
-		{Tag: "go-v1.0.0", Name: "Muguang Studio Go 1.0.0", Notes: "Current release notes", PublishedAt: "2026-11-01T10:00:00Z"},
+		{Tag: "go-v1.0.1", Name: "Muguang Studio Go 1.0.1", Notes: "Current release notes", PublishedAt: "2026-11-01T10:00:00Z"},
 	})
 	setUpdateEnv(t, fixture.server.URL, "owner/repo", "test-token")
 
@@ -1073,12 +1073,12 @@ func TestCheckUpdateTextUpToDate(t *testing.T) {
 		t.Errorf("stderr = %q, want empty", stderr)
 	}
 	for _, want := range []string{
-		"Current version: 1.0.0",
-		"Latest Go version: 1.0.0",
+		"Current version: 1.0.1",
+		"Latest Go version: 1.0.1",
 		"Update available: no",
-		"Tag: go-v1.0.0",
-		"Release URL: " + fixture.server.URL + "/releases/tag/go-v1.0.0",
-		"Up to date: Muguang Studio Go 1.0.0 (latest: 1.0.0, go-v1.0.0)",
+		"Tag: go-v1.0.1",
+		"Release URL: " + fixture.server.URL + "/releases/tag/go-v1.0.1",
+		"Up to date: Muguang Studio Go 1.0.1 (latest: 1.0.1, go-v1.0.1)",
 		"Current release notes",
 	} {
 		if !strings.Contains(stdout, want) {
@@ -1106,7 +1106,7 @@ func TestCheckUpdateTextNoGoRelease(t *testing.T) {
 		t.Errorf("stderr = %q, want empty", stderr)
 	}
 	for _, want := range []string{
-		"Current version: 1.0.0",
+		"Current version: 1.0.1",
 		"Latest Go version: 无可用 Go 发行版",
 		"Update available: no",
 		"Tag: (none)",

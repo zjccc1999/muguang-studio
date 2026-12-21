@@ -61,8 +61,8 @@ func verifyReleasesRequest(t *testing.T, r *http.Request, repository string) {
 }
 
 func TestVersionDefaults(t *testing.T) {
-	if version.Version != "1.0.0" {
-		t.Errorf("Version = %q, want %q", version.Version, "1.0.0")
+	if version.Version != "1.0.1" {
+		t.Errorf("Version = %q, want %q", version.Version, "1.0.1")
 	}
 	if version.Edition != "go" {
 		t.Errorf("Edition = %q, want %q", version.Edition, "go")
