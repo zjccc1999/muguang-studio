@@ -20,7 +20,7 @@
 | --- | --- |
 | ![短剧项目](docs/screenshots/03-projects.png) | ![视频创作台](docs/screenshots/04-studio.png) |
 
-| 内置真真 AI 与模型管理 | 每集消耗明细 |
+| 内置zhenzhen AI 与模型管理 | 每集消耗明细 |
 | --- | --- |
 | ![API 渠道与模型](docs/screenshots/05-channels.png) | ![每集消耗](docs/screenshots/08-episode-costs.png) |
 
@@ -212,9 +212,9 @@ docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:g
 - **版本与更新**：显示当前版本、最新 Go Release、发行说明、匹配资产，并提供“立即检查更新”“下载更新”。更新渠道支持稳定版与尝鲜版；更新内容显示、更新按钮开关、检查间隔（30 分钟 / 1 小时 / 6 小时 / 24 小时）、自动检查、自动下载与自动重启均可保存。当前自动检查、自动下载与自动重启只保存偏好，不运行后台定时任务；实际检查与下载由后台按钮或 CLI 触发。下载只写入 `<数据目录>/updates/`，按 Release 提供的摘要校验 SHA-256，**不会替换正在运行的程序**；升级前请先 `stop` 再手动替换二进制，Docker 部署则拉取新镜像重建容器。
 - **每集消耗**：在短剧项目列表点击“每集消耗”，数据来自 `GET /api/projects/{id}/costs`。按分集列出视频生成任务数、成功/失败/进行中/取消数、扣除算力、已退回算力、净消耗（算力与人民币），并汇总项目合计及可选的供应商实际成本。净消耗只统计视频生成任务的实际扣费，已退回部分不计入；`100 算力 = ¥1`，图片任务与尚未结算的估算费用不混入净消耗。
 
-### 内置真真 AI 与模型管理
+### 内置zhenzhen AI 与模型管理
 
-- **默认渠道**：真真 AI（`https://api.seedance.nz`，provider `seedance`）是内置默认渠道；首次安装或旧库升级会自动启用并设为默认，渠道 ID 写入 `default_channel_id`。API Key 从环境变量 `SEEDANCE_API_KEY` 加密导入，`SEEDANCE_BASE_URL` 可覆盖地址；未提供 Key 时渠道仍为默认，管理员在后台补填即可。
+- **默认渠道**：zhenzhen AI（`https://api.seedance.nz`，provider `seedance`）是内置默认渠道；首次安装或旧库升级会自动启用并设为默认，渠道 ID 写入 `default_channel_id`。API Key 从环境变量 `SEEDANCE_API_KEY` 加密导入，`SEEDANCE_BASE_URL` 可覆盖地址；未提供 Key 时渠道仍为默认，管理员在后台补填即可。
 - **内置模型**：默认包含 5 个视频模型（HappyWan Standard、Seedance 2.5 Standard / Flash、Seedance 2.0 Fast / Mini）与 7 个图片模型（Banana 3 低价版 / Banana 3、Seedream 5.5 海外版 / Seedream 5.5、Qwen Image 2.1 Turbo、Image 2.6 低价版、Banana Pro 低价版）。模型 ID 与站内 Key 已写入种子配置。
 - **管理员可增删改**：在“API 渠道 → 编辑配置”中，视频模型与图片模型分栏管理，可逐项删除、修改 Key / API 模型 ID / 名称 / 参数，或添加新模型并保存。修改结果持久化到 SQLite；启动时不会再把管理员删掉的默认模型自动加回。为安全起见，图片模型不再允许 SVG 输出，旧库中的 SVG 选项会自动清理。
 
@@ -229,8 +229,8 @@ docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:g
 | `APP_DATA_HOME` | 数据根目录；设置后数据与媒体默认位于 `<APP_DATA_HOME>/data`、`<APP_DATA_HOME>/storage`。未设置时使用 `<root>/runtime/data` 与 `<root>/runtime/storage`。 |
 | `DATA_DIR` / `STORAGE_DIR` | 分别覆盖数据目录（SQLite、`master.key`、`updates`）与媒体目录，优先于由 `APP_DATA_HOME` 推导的路径。 |
 | `APP_SECRET` | 渠道密钥加密的主密钥材料（至少 16 字符）；未设置或过短时回退到 `<数据目录>/master.key`。 |
-| `SEEDANCE_API_KEY` | 真真 AI（`https://api.seedance.nz`）的 API Key；首次种子时加密写入内置默认渠道，也可在后台“API 渠道”补填或修改。 |
-| `SEEDANCE_BASE_URL` | 真真 AI 上游地址覆盖；默认 `https://api.seedance.nz`。 |
+| `SEEDANCE_API_KEY` | zhenzhen AI（`https://api.seedance.nz`）的 API Key；首次种子时加密写入内置默认渠道，也可在后台“API 渠道”补填或修改。 |
+| `SEEDANCE_BASE_URL` | zhenzhen AI 上游地址覆盖；默认 `https://api.seedance.nz`。 |
 | `APP_ADMIN_EMAIL` / `APP_ADMIN_PASSWORD` | 首次初始化管理员的邮箱与密码（默认 `admin@zjccc` / `zjccc`），仅在首次建库时生效。 |
 | `OUTBOUND_PROXY` | 模型请求的默认 HTTP/HTTPS 代理。优先级：渠道代理 > 后台出站代理设置 > 该变量。 |
 | `TRUST_PROXY` | 非空时信任 `X-Forwarded-For` 首个地址作为客户端 IP；仅在可信反向代理之后开启。 |
