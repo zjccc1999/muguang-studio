@@ -70,6 +70,24 @@
 
 Linux / macOS 首次运行前执行 `chmod +x`。下文以 `muguang` 指代下载后的二进制。
 
+### Windows 双击启动
+
+Windows 用户不需要命令行，下载后直接双击即可使用：
+
+1. 从 [go-v1.0.0](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v1.0.0) 下载 `muguang-go-windows-amd64.exe`（Intel/AMD 64 位 Windows 10/11；Windows on Arm 下载 `muguang-go-windows-arm64.exe`）。
+2. 把 exe 放到一个固定目录（例如 `D:\muguang-studio\`），**直接双击**。程序会启动内嵌 Go 后端并自动打开默认浏览器，访问 `http://127.0.0.1:8787`；不需要安装 Node.js，也不需要解压依赖。
+3. 首次登录默认管理员为 `admin@zjccc` / `zjccc`，登录后请修改密码。数据与媒体保存在 exe 所在目录的 `runtime\data`、`runtime\storage`；移动程序时请把整个目录一起移动或备份。
+4. 双击启动会保留一个控制台窗口显示日志；运行期间请保持它打开。关闭控制台窗口或按 `Ctrl+C` 会停止服务；需要再次使用就重新双击。
+5. 如果 Windows SmartScreen 提示“已保护你的电脑”，点击“更多信息 → 仍要运行”。当前 exe 未做商业代码签名，这是正常提示。
+
+想要托盘桌面体验，可以创建快捷方式，在“目标”里写：
+
+```text
+"D:\muguang-studio\muguang-go-windows-amd64.exe" start --tray
+```
+
+之后双击快捷方式就会以托盘模式启动，详见下方 [Windows 桌面托盘模式](#windows-桌面托盘模式)。
+
 ### 启动与停止
 
 ```sh
