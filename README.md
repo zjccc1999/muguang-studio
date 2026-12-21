@@ -107,6 +107,44 @@ Windows 上可把 Go 服务作为桌面应用运行：
 - **只驻留托盘**：`--tray --no-browser`（或 `MUGUANG_NO_BROWSER=1`）不自动打开窗口，仍可从托盘菜单或双击随时打开；`MUGUANG_TRAY=1` 等同 `--tray`。
 - **平台与其他行为**：托盘仅 Windows 支持；Linux/macOS 传入 `--tray` 或 `MUGUANG_TRAY=1` 时在 stderr 给出提示并回退普通前台模式。默认不带 `--tray` 的行为不变。同一根目录已有健康实例时沿用原有“已运行”行为（输出地址并返回 0；允许时打开普通浏览器），不会接管或重启已有实例。整条链路为纯 Go + Win32 API，无 cgo、无额外外部文件；应用窗口只跟踪本进程启动的浏览器 PID 树，不会操作其他浏览器窗口或日常 Edge/Chrome 进程。`muguang stop` 仍按原有受管进程规则强制终止托盘进程，不会触发托盘菜单的优雅收尾。
 
+### macOS Apple Silicon（M1 / M2 / M3 / M4）
+
+Apple 芯片 Mac 推荐直接使用原生 `arm64` Go 单文件版，不需要安装 Node.js；前端、后端、内置技能和 SQLite 驱动都已包含在二进制中。
+
+```sh
+# 1. 创建数据目录并下载 arm64 原生二进制
+mkdir -p "$HOME/muguang-studio"
+cd "$HOME/muguang-studio"
+curl -L -o muguang-go-darwin-arm64 \
+  https://github.com/zjccc1999/muguang-studio/releases/download/go-v1.0.0/muguang-go-darwin-arm64
+
+# 2. 校验 SHA-256（与 SHA256SUMS.txt 中的值一致）
+curl -L -o SHA256SUMS.txt \
+  https://github.com/zjccc1999/muguang-studio/releases/download/go-v1.0.0/SHA256SUMS.txt
+grep muguang-go-darwin-arm64 SHA256SUMS.txt
+shasum -a 256 muguang-go-darwin-arm64
+
+# 3. 加执行权限并启动（前台运行，Ctrl+C 优雅退出）
+chmod +x muguang-go-darwin-arm64
+./muguang-go-darwin-arm64 version
+./muguang-go-darwin-arm64 start --root "$HOME/muguang-studio"
+```
+
+- 启动后浏览器访问 `http://127.0.0.1:8787`；首次默认管理员为 `admin@zjccc` / `zjccc`（可由 `APP_ADMIN_EMAIL`、`APP_ADMIN_PASSWORD` 覆盖），登录后请修改密码。
+- 数据与媒体分别位于 `~/muguang-studio/runtime/data`（SQLite、密钥、更新暂存）和 `~/muguang-studio/runtime/storage`（上传素材、图片与视频）。
+- **后台运行**：`./muguang-go-darwin-arm64 start --root "$HOME/muguang-studio" --no-browser >/tmp/muguang.log 2>&1 &`，然后手动打开 `http://127.0.0.1:8787`；停止用 `./muguang-go-darwin-arm64 stop --root "$HOME/muguang-studio"`，状态用 `./muguang-go-darwin-arm64 status --root "$HOME/muguang-studio" --json`。
+- **Gatekeeper**：当前 macOS 二进制未做 Apple Developer ID 签名/公证。如果提示“无法验证开发者”，执行 `xattr -dr com.apple.quarantine ./muguang-go-darwin-arm64` 后重新启动，或在“系统设置 → 隐私与安全性”点击“仍要打开”。
+- **托盘**：系统托盘模式目前仅 Windows 支持；macOS 传入 `--tray` 会提示并回退普通前台模式，直接用浏览器访问即可。
+- **Docker（可选）**：GHCR 镜像目前仅提供 `linux/amd64`。Apple Silicon 上可用 Docker Desktop 的 amd64 模拟：
+
+```sh
+docker run --platform linux/amd64 -d --name muguang \
+  -p 8787:8787 -v muguang-data:/data \
+  ghcr.io/zjccc1999/muguang-studio:latest
+```
+
+模拟运行会比原生 `muguang-go-darwin-arm64` 慢，优先推荐原生二进制。
+
 ### Docker
 
 ```sh
