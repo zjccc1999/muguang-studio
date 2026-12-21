@@ -62,7 +62,7 @@ export default function HomePage() {
         <div className="home-greeting-actions">
           <Link to="/projects?new=1" className="btn btn-secondary"><FolderPlus size={16}/>新建短剧项目</Link>
           {latest ? (
-            <Link to={`/projects/${latest.id}/studio`} className="btn btn-primary"><Clapperboard size={16}/>继续创作<ArrowUpRight size={15}/></Link>
+            <Link to={`/studio/${latest.id}`} className="btn btn-primary"><Clapperboard size={16}/>继续创作<ArrowUpRight size={15}/></Link>
           ) : (
             <Link to="/projects?new=1" className="btn btn-primary"><Plus size={16}/>开始第一部短剧</Link>
           )}
@@ -77,7 +77,7 @@ export default function HomePage() {
           <p>选择 API 渠道与模型，上传角色、场景与音色参考，<br/>在同一个工作流里完成分集、生成、预览和转存。</p>
           <div className="home-hero-actions">
             {latest ? (
-              <Link to={`/projects/${latest.id}/studio`} className="btn btn-light btn-lg"><PlayCircle size={18}/>进入《{latest.title}》视频台</Link>
+              <Link to={`/studio/${latest.id}`} className="btn btn-light btn-lg"><PlayCircle size={18}/>进入《{latest.title}》视频台</Link>
             ) : (
               <Link to="/projects?new=1" className="btn btn-light btn-lg"><FolderPlus size={18}/>新建短剧项目</Link>
             )}
@@ -183,7 +183,7 @@ export default function HomePage() {
         {data.recentGenerations.length ? (
           <TaskTable generations={data.recentGenerations} compact onPreview={(g) => navigate('/tasks', { state: { previewId: g.id } })} onCancel={() => navigate('/tasks')} onRetry={() => navigate('/tasks')}/>
         ) : (
-          <EmptyState compact title="还没有生成记录" description="进入项目创作台，选择 API 渠道生成第一支成片。" action={latest ? <Link to={`/projects/${latest.id}/studio`} className="btn btn-primary btn-sm">去创作台</Link> : undefined}/>
+          <EmptyState compact title="还没有生成记录" description="进入项目创作台，选择 API 渠道生成第一支成片。" action={latest ? <Link to={`/studio/${latest.id}`} className="btn btn-primary btn-sm">去创作台</Link> : undefined}/>
         )}
       </section>
       <p className="home-footnote"><ImagePlus size={14}/>成片与参考素材均保存在本机，可在管理后台「系统设置」查看存储位置。</p>

@@ -143,8 +143,9 @@ function shotPatchFromForm(f: FormState) {
 const MODE_ICONS: Record<string, any> = { omniref: Layers3, first_last: Images, text: FileText };
 
 export default function StudioPage() {
-  const { id } = useParams();
+  const { id, episodeId: episodeParam } = useParams();
   const projectId = Number(id);
+  const routeEpisodeId = Number(episodeParam) || 0;
   const navigate = useNavigate();
   const { user, config, notify, refreshUser } = useApp();
   const isAdmin = user?.role === 'admin';
@@ -267,13 +268,13 @@ export default function StudioPage() {
       const videoChannels = ch.channels.map((c) => ({ ...c, models: c.models.filter((m) => (m.kind || 'video') === 'video') })).filter((c) => c.models.length > 0);
       setChannels(videoChannels);
       setDefaultChannelId(ch.defaultChannelId);
-      applyLoadedDetail(d, videoChannels);
+      applyLoadedDetail(d, videoChannels, undefined, routeEpisodeId || undefined);
     }).catch((e) => {
       if (!alive) return;
       if (e.status === 404) setNotFound(true); else notify(e.message, 'error');
     }).finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [projectId]);
+  }, [projectId, routeEpisodeId]);
 
   async function refreshDetail() {
     try {
@@ -385,11 +386,6 @@ export default function StudioPage() {
     dirtyRef.current = false;
     setSaveState('saved');
     setPromptError(false);
-  }
-
-  function chooseEpisode(ep: Episode) {
-    if (!ep.shots.length) return;
-    chooseShot(ep.shots[0], ep.id);
   }
 
   function handleChannelChange(channelId: number) {
@@ -668,6 +664,7 @@ export default function StudioPage() {
         const d = await post<ProjectDetail>(`/projects/${projectId}/episodes`, { title: episodeTitle });
         const newEp = d.episodes[d.episodes.length - 1];
         applyLoadedDetail(d, channels, newEp?.shots[0]?.id, newEp?.id);
+        if (newEp) navigate(`/studio/${projectId}/episodes/${newEp.id}`);
         notify('已新增分集，并创建首个片段');
       } else if (episodeModal.type === 'rename' && episodeModal.episode) {
         await patch(`/episodes/${episodeModal.episode.id}`, { title: episodeTitle });
@@ -685,6 +682,8 @@ export default function StudioPage() {
     try {
       const res = await del<{ ok: boolean; project: ProjectDetail }>(`/episodes/${ep.id}`);
       applyLoadedDetail(res.project, channels);
+      const nextEp = res.project.episodes[0];
+      navigate(nextEp ? `/studio/${projectId}/episodes/${nextEp.id}` : `/studio/${projectId}`);
       notify('分集已删除');
       setEpisodeModal(null);
     } catch (e: any) { notify(e.message, 'error'); }
@@ -845,8 +844,8 @@ export default function StudioPage() {
       <input ref={fileInputRef} type="file" hidden onChange={(e) => { handleRefFiles(e.target.files); e.target.value = ''; }}/>
       <div className="studio-topbar">
         <div className="studio-breadcrumb">
-          <button type="button" className="icon-btn soft" onClick={() => { persistNow(); navigate('/projects'); }} title="返回项目列表" aria-label="返回项目列表"><ArrowLeft size={16}/></button>
-          <Link to="/projects">短剧项目</Link><ChevronRight size={14}/><Link to={`/projects/${projectId}/script`}>{detail.project.title}</Link><ChevronRight size={14}/><span className="current">{activeEpisode.title}</span>
+          <button type="button" className="icon-btn soft" onClick={() => { persistNow(); navigate(`/studio/${projectId}`); }} title="返回分集文件夹" aria-label="返回分集文件夹"><ArrowLeft size={16}/></button>
+          <Link to="/studio">视频台</Link><ChevronRight size={14}/><Link to={`/studio/${projectId}`}>{detail.project.title}</Link><ChevronRight size={14}/><span className="current">{activeEpisode.title}</span>
         </div>
         <div className="studio-top-actions">
           <span className={`save-state ${saveState}`}>
@@ -864,16 +863,15 @@ export default function StudioPage() {
         <aside className="studio-sidebar panel">
           <div className="studio-side-head">
             <div><h3>片段列表</h3><span>{detail.project.title}</span></div>
-            <span className="count-badge">{detail.episodes.reduce((n, e) => n + e.shots.length, 0)} 镜</span>
+            <span className="count-badge">{activeEpisode.shots.length} 镜</span>
           </div>
-          <div className="episode-picker">
-            <SelectMenu
-              value={activeEpisode.id}
-              onChange={(eid) => { const ep = detail.episodes.find((e) => e.id === eid); if (ep) chooseEpisode(ep); }}
-              options={detail.episodes.map((ep) => ({ value: ep.id, label: ep.title, sublabel: `${ep.shots.length} 个片段` }))}
-              className="episode-select"
-            />
+          <div className="episode-picker episode-locked-bar">
+            <div className="episode-locked-title">
+              <span className="episode-locked-icon"><FolderOpen size={15}/></span>
+              <div><strong>{activeEpisode.title}</strong><small>第 {activeEpisode.number} 集 · {activeEpisode.shots.length} 个片段</small></div>
+            </div>
             <div className="episode-actions">
+              <button type="button" className="icon-btn soft" title="返回分集文件夹" onClick={() => { persistNow(); navigate(`/studio/${projectId}`); }}><FolderOpen size={14}/></button>
               <button type="button" className="icon-btn soft" title="重命名分集" onClick={() => openEpisodeModal(activeEpisode)}><SquarePen size={14}/></button>
               <button type="button" className="icon-btn soft" title="新增分集" onClick={() => openEpisodeModal()}><CirclePlus size={15}/></button>
               {isAdmin && <button type="button" className="icon-btn soft danger-hover" title="删除当前分集（仅管理员）" onClick={() => setEpisodeModal({ type: 'delete', episode: activeEpisode })} disabled={detail.episodes.length <= 1}><Trash2 size={14}/></button>}

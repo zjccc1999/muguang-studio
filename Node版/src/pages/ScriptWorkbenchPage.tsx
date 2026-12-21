@@ -243,7 +243,7 @@ export default function ScriptWorkbenchPage() {
   function useInImage(run: SkillRun) {
     const meta = skills.find((s) => s.key === run.skillKey);
     if (meta && ['storyboard', 'text'].includes(meta.outputType)) {
-      navigate(`/projects/${projectId}/studio`);
+      navigate(`/studio/${projectId}`);
       return;
     }
     const prompt = extractImagePrompt(run.output, run.skillKey);
@@ -273,7 +273,7 @@ export default function ScriptWorkbenchPage() {
           <Link to="/projects">短剧项目</Link><ChevronRight size={14}/><span className="current">{project.title}</span>
         </div>
         <div className="script-top-actions">
-          <Link to={`/projects/${projectId}/studio`} className="btn btn-primary"><Clapperboard size={16}/>进入视频创作台<ArrowRight size={15}/></Link>
+          <Link to={`/studio/${projectId}`} className="btn btn-primary"><Clapperboard size={16}/>进入视频创作台<ArrowRight size={15}/></Link>
           <Link to="/images" className="btn btn-secondary"><ImagePlus size={16}/>图片生成</Link>
         </div>
       </div>
@@ -474,7 +474,7 @@ export default function ScriptWorkbenchPage() {
                     {selectedCanImage ? (
                       <button type="button" className="btn btn-primary btn-sm" onClick={() => useInImage(validRunForSelect)}><ImagePlus size={14}/>用于图片生成</button>
                     ) : (
-                      <Link to={`/projects/${projectId}/studio`} className="btn btn-primary btn-sm"><Clapperboard size={14}/>{selectedSkillMeta?.outputType === 'storyboard' ? '去视频创作台' : '去创作台'}</Link>
+                      <Link to={`/studio/${projectId}`} className="btn btn-primary btn-sm"><Clapperboard size={14}/>{selectedSkillMeta?.outputType === 'storyboard' ? '去视频创作台' : '去创作台'}</Link>
                     )}
                     <button type="button" className="icon-btn soft" title="重试" onClick={() => retryRun(validRunForSelect)}><RotateCcw size={14}/></button>
                     {isAdmin && <button type="button" className="icon-btn soft danger-hover" title="删除（仅管理员）" onClick={() => setDeleteRun(validRunForSelect)}><Trash2 size={14}/></button>}

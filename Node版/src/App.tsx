@@ -11,6 +11,8 @@ const HomePage = lazy(() => import('./pages/HomePage'));
 const ProjectsPage = lazy(() => import('./pages/ProjectsPage'));
 const ScriptWorkbenchPage = lazy(() => import('./pages/ScriptWorkbenchPage'));
 const StudioPage = lazy(() => import('./pages/StudioPage'));
+const VideoStudioHome = lazy(() => import('./pages/VideoStudioPage').then((m) => ({ default: m.VideoStudioHome })));
+const VideoStudioEpisodesPage = lazy(() => import('./pages/VideoStudioPage').then((m) => ({ default: m.VideoStudioEpisodesPage })));
 const ImageStudioPage = lazy(() => import('./pages/ImageStudioPage'));
 const AssetsPage = lazy(() => import('./pages/AssetsPage'));
 const TasksPage = lazy(() => import('./pages/TasksPage'));
@@ -61,6 +63,11 @@ function ProjectRedirect() {
   return <Navigate to={`/projects/${id}/script`} replace/>;
 }
 
+function LegacyStudioRedirect() {
+  const { id } = useParams();
+  return <Navigate to={`/studio/${id}`} replace/>;
+}
+
 function AppRoutes() {
   const location = useLocation();
   return (
@@ -73,7 +80,10 @@ function AppRoutes() {
             <Route path="/projects" element={<ProjectsPage/>}/>
             <Route path="/projects/:id" element={<ProjectRedirect/>}/>
             <Route path="/projects/:id/script" element={<ScriptWorkbenchPage/>}/>
-            <Route path="/projects/:id/studio" element={<StudioPage/>}/>
+            <Route path="/projects/:id/studio" element={<LegacyStudioRedirect/>}/>
+            <Route path="/studio" element={<VideoStudioHome/>}/>
+            <Route path="/studio/:id" element={<VideoStudioEpisodesPage/>}/>
+            <Route path="/studio/:id/episodes/:episodeId" element={<StudioPage/>}/>
             <Route path="/images" element={<ImageStudioPage/>}/>
             <Route path="/assets" element={<AssetsPage/>}/>
             <Route path={TASK_ROUTES.legacy} element={<Navigate to={TASK_ROUTES.videos} replace/>}/>

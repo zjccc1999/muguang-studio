@@ -229,7 +229,7 @@ export default function ProjectsPage() {
                 </div>
                 <div className="project-card-foot">
                   <span>更新于 {timeAgo(p.updatedAt)}</span>
-                  <div className="project-card-links"><button type="button" className="btn btn-soft btn-sm" aria-label={`改名项目《${p.title}》`} onClick={() => setRenaming(p)}><Pencil size={14}/>改名</button><button type="button" className="btn btn-soft btn-sm" aria-label={`查看项目《${p.title}》每集消耗`} onClick={() => setCostProject(p)}><Coins size={14}/>每集消耗</button><Link to={`/projects/${p.id}/studio`} className="btn btn-secondary btn-sm"><Clapperboard size={14}/>视频台</Link><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-sm">剧本工坊<ArrowRight size={14}/></Link></div>
+                  <div className="project-card-links"><button type="button" className="btn btn-soft btn-sm" aria-label={`改名项目《${p.title}》`} onClick={() => setRenaming(p)}><Pencil size={14}/>改名</button><button type="button" className="btn btn-soft btn-sm" aria-label={`查看项目《${p.title}》每集消耗`} onClick={() => setCostProject(p)}><Coins size={14}/>每集消耗</button><Link to={`/studio/${p.id}`} className="btn btn-secondary btn-sm"><Clapperboard size={14}/>视频台</Link><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-sm">剧本工坊<ArrowRight size={14}/></Link></div>
                 </div>
               </div>
             </article>
@@ -249,7 +249,7 @@ export default function ProjectsPage() {
               <div><span className="muted">题材</span><strong>{p.genre}</strong><small>{p.aspectRatio} · {p.episodeCount} 集 · {p.shotCount} 片段</small></div>
               <div><StatusPill status={p.status}/><small>{p.readyCount || 0}/{p.shotCount || 0} 片段已出片</small></div>
               <div><strong>{timeAgo(p.updatedAt)}</strong><small>{formatDateTime(p.updatedAt, true)}</small></div>
-              <div className="project-list-actions"><button type="button" className="btn btn-soft btn-sm" aria-label={`改名项目《${p.title}》`} onClick={() => setRenaming(p)}><Pencil size={14}/>改名</button><button type="button" className="btn btn-soft btn-sm" aria-label={`查看项目《${p.title}》每集消耗`} onClick={() => setCostProject(p)}><Coins size={14}/>每集消耗</button><Link to={`/projects/${p.id}/studio`} className="btn btn-secondary btn-sm">视频台</Link><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-sm">剧本工坊<ArrowRight size={14}/></Link><button type="button" className="icon-btn soft" title="编辑项目" onClick={() => { setEditing(p); setModalOpen(true); }}><Pencil size={15}/></button></div>
+              <div className="project-list-actions"><button type="button" className="btn btn-soft btn-sm" aria-label={`改名项目《${p.title}》`} onClick={() => setRenaming(p)}><Pencil size={14}/>改名</button><button type="button" className="btn btn-soft btn-sm" aria-label={`查看项目《${p.title}》每集消耗`} onClick={() => setCostProject(p)}><Coins size={14}/>每集消耗</button><Link to={`/studio/${p.id}`} className="btn btn-secondary btn-sm">视频台</Link><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-sm">剧本工坊<ArrowRight size={14}/></Link><button type="button" className="icon-btn soft" title="编辑项目" onClick={() => { setEditing(p); setModalOpen(true); }}><Pencil size={15}/></button></div>
             </div>
           ))}
         </div>
