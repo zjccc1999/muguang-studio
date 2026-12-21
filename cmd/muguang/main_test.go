@@ -75,8 +75,11 @@ func TestHelp(t *testing.T) {
 				"MUGUANG_UPDATE_REPO",
 				"MUGUANG_GITHUB_API",
 				"MUGUANG_TRAY",
+				"MUGUANG_NO_TRAY",
 				"--tray",
+				"--no-tray",
 				"系统托盘",
+				"独立应用窗口",
 				"does not download or replace",
 			} {
 				if !strings.Contains(stdout, want) {
@@ -126,28 +129,28 @@ func TestUsageErrors(t *testing.T) {
 }
 
 func TestStartHelpDoesNotLaunch(t *testing.T) {
-	code, stdout, stderr := invoke("start", "--help")
-	if code != 0 {
-		t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
-	}
-	if stdout != "" {
-		t.Errorf("stdout = %q, want empty", stdout)
-	}
-	if !strings.Contains(stderr, "Usage: muguang start") || !strings.Contains(stderr, "muguang help") {
-		t.Errorf("stderr = %q, want concise start usage", stderr)
-	}
-}
-
-func TestStartHelpWithTrayDoesNotLaunch(t *testing.T) {
-	code, stdout, stderr := invoke("start", "--tray", "--help")
-	if code != 0 {
-		t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
-	}
-	if stdout != "" {
-		t.Errorf("stdout = %q, want empty", stdout)
-	}
-	if !strings.Contains(stderr, "Usage: muguang start") || !strings.Contains(stderr, "--tray") {
-		t.Errorf("stderr = %q, want tray-aware start usage", stderr)
+	for _, args := range [][]string{
+		{"start", "--help"},
+		{"start", "--tray", "--help"},
+		{"start", "--no-tray", "--help"},
+	} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			code, stdout, stderr := invoke(args...)
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0; stderr=%q", code, stderr)
+			}
+			if stdout != "" {
+				t.Errorf("stdout = %q, want empty", stdout)
+			}
+			if !strings.Contains(stderr, "Usage: muguang start") || !strings.Contains(stderr, "muguang help") {
+				t.Errorf("stderr = %q, want concise start usage", stderr)
+			}
+			for _, want := range []string{"--tray", "--no-tray", "--no-browser"} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("stderr = %q, want it to mention %q", stderr, want)
+				}
+			}
+		})
 	}
 }
 
@@ -163,6 +166,8 @@ func TestResolveTrayMode(t *testing.T) {
 		{name: "on windows", requested: true, goos: "windows", wantEnabled: true},
 		{name: "on linux falls back", requested: true, goos: "linux", wantWarning: true},
 		{name: "on darwin falls back", requested: true, goos: "darwin", wantWarning: true},
+		{name: "off linux", requested: false, goos: "linux"},
+		{name: "off darwin", requested: false, goos: "darwin"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -187,6 +192,138 @@ func TestTrayEnvEnabled(t *testing.T) {
 		if got := trayEnvEnabled(); got != want {
 			t.Errorf("MUGUANG_TRAY=%q: trayEnvEnabled() = %v, want %v", value, got, want)
 		}
+	}
+}
+
+func TestResolveStartTrayMode(t *testing.T) {
+	tests := []struct {
+		name        string
+		goos        string
+		flags       trayFlagSelection
+		trayEnv     string
+		noTrayEnv   string
+		wantEnabled bool
+		wantWarning bool
+	}{
+		{name: "windows default", goos: "windows", wantEnabled: true},
+		{name: "windows explicit tray", goos: "windows", flags: trayFlagSelection{traySet: true, tray: true}, wantEnabled: true},
+		{name: "windows no-tray", goos: "windows", flags: trayFlagSelection{noTraySet: true, noTray: true}},
+		{name: "windows tray false", goos: "windows", flags: trayFlagSelection{traySet: true, tray: false}},
+		{name: "windows no-tray wins over tray", goos: "windows", flags: trayFlagSelection{traySet: true, tray: true, noTraySet: true, noTray: true}},
+		{name: "windows env tray 0", goos: "windows", trayEnv: "0"},
+		{name: "windows env tray false", goos: "windows", trayEnv: "false"},
+		{name: "windows env no-tray 1", goos: "windows", noTrayEnv: "1"},
+		{name: "windows env tray 1", goos: "windows", trayEnv: "1", wantEnabled: true},
+		{name: "windows env conflict disables", goos: "windows", trayEnv: "1", noTrayEnv: "1"},
+		{name: "windows cli no-tray beats env tray 1", goos: "windows", flags: trayFlagSelection{noTraySet: true, noTray: true}, trayEnv: "1"},
+		{name: "windows cli tray beats env tray 0", goos: "windows", flags: trayFlagSelection{traySet: true, tray: true}, trayEnv: "0", wantEnabled: true},
+		{name: "windows cli tray beats env no-tray 1", goos: "windows", flags: trayFlagSelection{traySet: true, tray: true}, noTrayEnv: "1", wantEnabled: true},
+		{name: "windows env whitespace", goos: "windows", trayEnv: " 0 "},
+		{name: "linux default", goos: "linux"},
+		{name: "darwin default", goos: "darwin"},
+		{name: "linux explicit tray warns", goos: "linux", flags: trayFlagSelection{traySet: true, tray: true}, wantWarning: true},
+		{name: "darwin env tray 1 warns", goos: "darwin", trayEnv: "1", wantWarning: true},
+		{name: "linux no-tray no warning", goos: "linux", flags: trayFlagSelection{noTraySet: true, noTray: true}},
+		{name: "linux env tray 0 no warning", goos: "linux", trayEnv: "0"},
+		{name: "linux env no-tray 1 no warning", goos: "linux", noTrayEnv: "1"},
+		{name: "linux cli no-tray beats env tray 1", goos: "linux", flags: trayFlagSelection{noTraySet: true, noTray: true}, trayEnv: "1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			enabled, warning := resolveStartTrayMode(tc.goos, tc.flags, tc.trayEnv, tc.noTrayEnv)
+			if enabled != tc.wantEnabled {
+				t.Errorf("enabled = %v, want %v", enabled, tc.wantEnabled)
+			}
+			if tc.wantWarning {
+				if warning == "" || !strings.Contains(warning, "Windows") || !strings.Contains(warning, "foreground") {
+					t.Errorf("warning = %q, want clear Windows/foreground fallback notice", warning)
+				}
+			} else if warning != "" {
+				t.Errorf("warning = %q, want empty", warning)
+			}
+		})
+	}
+}
+
+func TestResolveStartPlanNoBrowserStillTray(t *testing.T) {
+	tests := []struct {
+		name         string
+		in           startInputs
+		wantTray     bool
+		wantAutoOpen bool
+	}{
+		{name: "windows default opens app window", in: startInputs{goos: "windows"}, wantTray: true, wantAutoOpen: true},
+		{name: "windows no-browser keeps tray without auto window", in: startInputs{goos: "windows", noBrowser: true}, wantTray: true},
+		{name: "windows env no-browser keeps tray without auto window", in: startInputs{goos: "windows", noBrowserEnv: "1"}, wantTray: true},
+		{name: "windows no-tray falls back to browser", in: startInputs{goos: "windows", noTraySet: true, noTray: true}, wantAutoOpen: true},
+		{name: "windows no-tray no-browser opens nothing", in: startInputs{goos: "windows", noTraySet: true, noTray: true, noBrowser: true}},
+		{name: "linux default foreground opens browser", in: startInputs{goos: "linux"}, wantAutoOpen: true},
+		{name: "linux no-browser foreground opens nothing", in: startInputs{goos: "linux", noBrowser: true}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := resolveStartPlan(tc.in)
+			if plan.trayMode != tc.wantTray {
+				t.Errorf("trayMode = %v, want %v", plan.trayMode, tc.wantTray)
+			}
+			if plan.autoOpen != tc.wantAutoOpen {
+				t.Errorf("autoOpen = %v, want %v", plan.autoOpen, tc.wantAutoOpen)
+			}
+			if plan.trayWarning != "" {
+				t.Errorf("trayWarning = %q, want empty", plan.trayWarning)
+			}
+		})
+	}
+}
+
+func TestParseStartFlagsTraySelection(t *testing.T) {
+	t.Setenv("MUGUANG_TRAY", "")
+	t.Setenv("MUGUANG_NO_TRAY", "")
+	t.Setenv("MUGUANG_NO_BROWSER", "")
+	tests := []struct {
+		name          string
+		args          []string
+		wantTraySet   bool
+		wantTray      bool
+		wantNoTraySet bool
+		wantNoTray    bool
+		wantNoBrowser bool
+		wantTrayMode  bool
+		wantAutoOpen  bool
+	}{
+		{name: "windows defaults", wantTrayMode: true, wantAutoOpen: true},
+		{name: "no-tray disables tray", args: []string{"--no-tray"}, wantNoTraySet: true, wantNoTray: true, wantAutoOpen: true},
+		{name: "tray explicit", args: []string{"--tray"}, wantTraySet: true, wantTray: true, wantTrayMode: true, wantAutoOpen: true},
+		{name: "tray false disables tray", args: []string{"--tray=false"}, wantTraySet: true, wantAutoOpen: true},
+		{name: "no-browser keeps tray without auto window", args: []string{"--no-browser"}, wantNoBrowser: true, wantTrayMode: true},
+		{name: "no-tray no-browser opens nothing", args: []string{"--no-tray", "--no-browser"}, wantNoTraySet: true, wantNoTray: true, wantNoBrowser: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			parsed, code, ok := parseStartFlags(tc.args, &stderr)
+			if !ok || code != 0 {
+				t.Fatalf("parseStartFlags(%q) = (code=%d, ok=%v), stderr=%q", tc.args, code, ok, stderr.String())
+			}
+			in := parsed.inputs
+			if in.traySet != tc.wantTraySet || in.tray != tc.wantTray {
+				t.Errorf("tray flag = (set=%v, value=%v), want (set=%v, value=%v)", in.traySet, in.tray, tc.wantTraySet, tc.wantTray)
+			}
+			if in.noTraySet != tc.wantNoTraySet || in.noTray != tc.wantNoTray {
+				t.Errorf("no-tray flag = (set=%v, value=%v), want (set=%v, value=%v)", in.noTraySet, in.noTray, tc.wantNoTraySet, tc.wantNoTray)
+			}
+			if in.noBrowser != tc.wantNoBrowser {
+				t.Errorf("no-browser = %v, want %v", in.noBrowser, tc.wantNoBrowser)
+			}
+			in.goos = "windows"
+			plan := resolveStartPlan(in)
+			if plan.trayMode != tc.wantTrayMode {
+				t.Errorf("windows trayMode = %v, want %v", plan.trayMode, tc.wantTrayMode)
+			}
+			if plan.autoOpen != tc.wantAutoOpen {
+				t.Errorf("autoOpen = %v, want %v", plan.autoOpen, tc.wantAutoOpen)
+			}
+		})
 	}
 }
 

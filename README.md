@@ -70,23 +70,29 @@
 
 Linux / macOS 首次运行前执行 `chmod +x`。下文以 `muguang` 指代下载后的二进制。
 
+### 应用图标
+
+Windows 版 `muguang-go-windows-amd64.exe` 与 `muguang-go-windows-arm64.exe` 默认内嵌幕光品牌图标，在资源管理器中直接显示；图标资源由 `cmd/muguang/rsrc_windows_*.syso` 在构建时自动链接，无需额外参数或外部文件。
+
+Linux / macOS 的裸 CLI 二进制没有文件管理器图标：Linux 用 [`packaging/icons/muguang.desktop`](packaging/icons/muguang.desktop) 配合 hicolor PNG 安装桌面入口（模板中的 root 路径需替换）；macOS 的 [`packaging/icons/muguang.icns`](packaging/icons/muguang.icns) 供 `.app` 打包使用。各平台图标尺寸、安装命令与 `.syso` 重生成方式见 [packaging/README.md](packaging/README.md)。
+
 ### Windows 双击启动
 
 Windows 用户不需要命令行，下载后直接双击即可使用：
 
 1. 从 [go-v1.0.0](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v1.0.0) 下载 `muguang-go-windows-amd64.exe`（Intel/AMD 64 位 Windows 10/11；Windows on Arm 下载 `muguang-go-windows-arm64.exe`）。
-2. 把 exe 放到一个固定目录（例如 `D:\muguang-studio\`），**直接双击**。程序会启动内嵌 Go 后端并自动打开默认浏览器，访问 `http://127.0.0.1:8787`；不需要安装 Node.js，也不需要解压依赖。
+2. 把 exe 放到一个固定目录（例如 `D:\muguang-studio\`），**直接双击**。程序会启动内嵌 Go 后端并默认进入桌面托盘模式：后端健康后显示品牌托盘图标，并自动打开独立应用窗口访问 `http://127.0.0.1:8787`；右键托盘图标可选择「打开幕光工作室」「隐藏到托盘」「退出并停止服务」。无需再加 `--tray`，也不需要安装额外运行时或解压依赖。
 3. 首次登录默认管理员为 `admin@zjccc` / `zjccc`，登录后请修改密码。数据与媒体保存在 exe 所在目录的 `runtime\data`、`runtime\storage`；移动程序时请把整个目录一起移动或备份。
-4. 双击启动会保留一个控制台窗口显示日志；运行期间请保持它打开。关闭控制台窗口或按 `Ctrl+C` 会停止服务；需要再次使用就重新双击。
+4. 双击启动仍会保留一个控制台窗口显示日志；运行期间请保持它打开。关闭控制台窗口或按 `Ctrl+C` 会停止服务；日常退出也可用托盘右键菜单「退出并停止服务」。需要再次使用就重新双击。
 5. 如果 Windows SmartScreen 提示“已保护你的电脑”，点击“更多信息 → 仍要运行”。当前 exe 未做商业代码签名，这是正常提示。
 
-想要托盘桌面体验，可以创建快捷方式，在“目标”里写：
+如果更习惯普通前台 + 默认浏览器模式，可在快捷方式“目标”里加 `--no-tray`：
 
 ```text
-"D:\muguang-studio\muguang-go-windows-amd64.exe" start --tray
+"D:\muguang-studio\muguang-go-windows-amd64.exe" start --no-tray
 ```
 
-之后双击快捷方式就会以托盘模式启动，详见下方 [Windows 桌面托盘模式](#windows-桌面托盘模式)。
+只驻留托盘、不自动打开独立窗口可加 `--no-browser`；详见下方 [Windows 桌面托盘模式](#windows-桌面托盘模式)。
 
 ### 启动与停止
 
@@ -94,7 +100,7 @@ Windows 用户不需要命令行，下载后直接双击即可使用：
 muguang start --root <dir> --port 8787
 ```
 
-- 启动后访问默认地址 `http://127.0.0.1:8787`；`start` 在前台运行，`Ctrl+C` 或 `SIGTERM` 优雅退出。加 `--no-browser`（或设置 `MUGUANG_NO_BROWSER=1`）可禁止自动打开浏览器。Windows 可用 `start --tray` 进入系统托盘并打开独立应用窗口，见下文[Windows 桌面托盘模式](#windows-桌面托盘模式)。
+- 启动后访问默认地址 `http://127.0.0.1:8787`；`start` 在前台运行，`Ctrl+C` 或 `SIGTERM` 优雅退出。Windows 上 `muguang` / `muguang start` 默认进入系统托盘并打开独立应用窗口，无需 `--tray`；`--no-tray` 可回退普通前台 + 默认浏览器模式，`--no-browser`（或 `MUGUANG_NO_BROWSER=1`）只驻留托盘、不自动开窗。非 Windows 平台保持普通前台 + 默认浏览器模式。详见下文[Windows 桌面托盘模式](#windows-桌面托盘模式)。
 - 根目录优先级：`--root <dir>` > `MUGUANG_ROOT` > 可执行文件所在目录。端口被占用时，会从首选值向后寻找最多 50 个可绑定端口，实际端口见 `status` 或 `runtime/run/server.port`。
 - 首次初始化管理员为 `admin@zjccc` / `zjccc`，可由 `APP_ADMIN_EMAIL` 与 `APP_ADMIN_PASSWORD` 覆盖。未用环境变量覆盖密码时，首启凭据写入 `<数据目录>/initial-admin.txt`（默认 `<root>/runtime/data/initial-admin.txt`）；登录后请修改密码并清理该文件。
 - 数据位于 `<root>/runtime/data`（SQLite、`master.key`、更新暂存等），媒体位于 `<root>/runtime/storage`，日志位于 `<root>/runtime/logs/server.log`。
@@ -110,22 +116,35 @@ muguang check-update --json
 
 ### Windows 桌面托盘模式
 
-Windows 上可把 Go 服务作为桌面应用运行：
+Windows 上 `muguang` / `muguang start` 默认就是桌面托盘模式：系统托盘 + 独立应用窗口 + 右键菜单，无需手动加 `--tray`。直接双击 exe 也等同 `start`。
 
 ```powershell
+# Windows 默认：系统托盘 + 独立应用窗口（无需 --tray）
+.\muguang-go-windows-amd64.exe start
+
+# 只驻留托盘，不自动打开独立窗口
+.\muguang-go-windows-amd64.exe start --no-browser
+
+# 关闭桌面托盘，回退普通前台 + 默认浏览器模式
+.\muguang-go-windows-amd64.exe start --no-tray
+# 也可用环境变量关闭默认托盘
+$env:MUGUANG_TRAY = '0'; .\muguang-go-windows-amd64.exe start
+$env:MUGUANG_NO_TRAY = '1'; .\muguang-go-windows-amd64.exe start
+
+# 兼容旧用法：显式启用（Windows 默认已启用）
 .\muguang-go-windows-amd64.exe start --tray
-# 或先设置 $env:MUGUANG_TRAY='1' 再执行 .\muguang-go-windows-amd64.exe start
-# 只驻留托盘、不自动打开窗口：
-.\muguang-go-windows-amd64.exe start --tray --no-browser
+$env:MUGUANG_TRAY = '1'; .\muguang-go-windows-amd64.exe start
 ```
 
 下载的文件名是 `muguang-go-windows-amd64.exe`；如果改成 `muguang.exe`，下文命令中的文件名也相应替换即可。
 
-- **托盘与独立窗口**：后端健康就绪后显示系统托盘图标，并气泡提示「幕光 Studio 已在托盘运行」。自动打开独立应用窗口时优先使用本机 Edge/Chrome 的 `--app=<url>` 模式（`--no-first-run --no-default-browser-check --window-size=1440,900`），浏览器配置隔离在 `<root>/runtime/desktop-profile`；找不到可用浏览器或启动失败时回退默认浏览器（此时“隐藏到托盘”没有可隐藏的窗口，为 no-op，服务与托盘仍正常）。
+- **默认行为与开关**：Windows 默认启用桌面托盘。`--no-tray`、`--tray=false`、`MUGUANG_TRAY=0` 或 `MUGUANG_NO_TRAY=1` 可关闭默认托盘，回退普通前台 + 默认浏览器模式；`--tray` 与 `MUGUANG_TRAY=1` 保留为显式启用（兼容旧脚本）。命令行开关优先于环境变量；显式关闭优先于显式开启。
+- **托盘与独立窗口**：后端健康就绪后显示品牌托盘图标，并气泡提示「幕光 Studio 已在托盘运行」。默认自动打开独立应用窗口：优先使用本机 Edge/Chrome 的 `--app=<url>` 模式（`--no-first-run --no-default-browser-check --window-size=1440,900`），浏览器配置隔离在 `<root>/runtime/desktop-profile`；找不到可用浏览器或启动失败时回退默认浏览器（此时“隐藏到托盘”没有可隐藏的窗口，为 no-op，服务与托盘仍正常）。
 - **菜单与双击**：右键菜单提供「打开幕光工作室」「隐藏到托盘」「退出并停止服务」；双击托盘图标等同“打开幕光工作室”。“隐藏到托盘”用 `ShowWindow(SW_HIDE)` 隐藏本应用启动的窗口，服务继续运行；再次“打开”会 `SW_SHOW`/`SW_RESTORE` 并置前。
 - **关闭窗口不等于退出服务**：点击应用窗口的关闭按钮只关闭该浏览器窗口，Go 服务与托盘图标继续运行；从托盘再次“打开幕光工作室”会重新启动独立窗口（同一隔离 profile）。要真正退出请选托盘菜单「退出并停止服务」：先向本应用启动的窗口发送 `WM_CLOSE`，宽限后仅终止经进程创建时间与映像名校验的本应用进程树残留，再取消后端 context、关闭 HTTP 与数据库、清理运行文件并以退出码 0 结束。`Ctrl+C`/`SIGTERM` 也会收起托盘图标、关闭自启窗口并停止服务。
-- **只驻留托盘**：`--tray --no-browser`（或 `MUGUANG_NO_BROWSER=1`）不自动打开窗口，仍可从托盘菜单或双击随时打开；`MUGUANG_TRAY=1` 等同 `--tray`。
-- **平台与其他行为**：托盘仅 Windows 支持；Linux/macOS 传入 `--tray` 或 `MUGUANG_TRAY=1` 时在 stderr 给出提示并回退普通前台模式。默认不带 `--tray` 的行为不变。同一根目录已有健康实例时沿用原有“已运行”行为（输出地址并返回 0；允许时打开普通浏览器），不会接管或重启已有实例。整条链路为纯 Go + Win32 API，无 cgo、无额外外部文件；应用窗口只跟踪本进程启动的浏览器 PID 树，不会操作其他浏览器窗口或日常 Edge/Chrome 进程。`muguang stop` 仍按原有受管进程规则强制终止托盘进程，不会触发托盘菜单的优雅收尾。
+- **只驻留托盘**：`--no-browser`（或 `MUGUANG_NO_BROWSER=1`）不自动打开独立窗口或浏览器，托盘仍常驻，仍可从托盘菜单或双击随时打开；`--tray --no-browser` 仍兼容。
+- **回退普通前台**：`--no-tray` 不创建托盘图标、不注册右键菜单，后端健康后按原行为自动打开默认浏览器（除非同时指定 `--no-browser` / `MUGUANG_NO_BROWSER=1`），`Ctrl+C` 或关闭控制台窗口即可停止。
+- **平台与其他行为**：托盘仅 Windows 支持；Linux/macOS 默认保持普通前台模式，传入 `--tray` 或 `MUGUANG_TRAY=1` 时在 stderr 给出提示并回退普通前台模式。同一根目录已有健康实例时，默认托盘启动或 `start --tray` 沿用原有“已运行”逻辑：输出地址并返回 0，允许自动打开时打开普通默认浏览器，不会接管已有托盘、另开独立窗口或重启已有实例。整条链路为纯 Go + Win32 API，无 cgo、无额外外部文件；应用窗口只跟踪本进程启动的浏览器 PID 树，不会操作其他浏览器窗口或日常 Edge/Chrome 进程。`muguang stop` 仍按原有受管进程规则强制终止托盘进程，不会触发托盘菜单的优雅收尾。
 
 ### macOS Apple Silicon（M1 / M2 / M3 / M4）
 
@@ -154,7 +173,7 @@ chmod +x muguang-go-darwin-arm64
 - 数据与媒体分别位于 `~/muguang-studio/runtime/data`（SQLite、密钥、更新暂存）和 `~/muguang-studio/runtime/storage`（上传素材、图片与视频）。
 - **后台运行**：`./muguang-go-darwin-arm64 start --root "$HOME/muguang-studio" --no-browser >/tmp/muguang.log 2>&1 &`，然后手动打开 `http://127.0.0.1:8787`；停止用 `./muguang-go-darwin-arm64 stop --root "$HOME/muguang-studio"`，状态用 `./muguang-go-darwin-arm64 status --root "$HOME/muguang-studio" --json`。
 - **Gatekeeper**：当前 macOS 二进制未做 Apple Developer ID 签名/公证。如果提示“无法验证开发者”，执行 `xattr -dr com.apple.quarantine ./muguang-go-darwin-arm64` 后重新启动，或在“系统设置 → 隐私与安全性”点击“仍要打开”。
-- **托盘**：系统托盘模式目前仅 Windows 支持；macOS 传入 `--tray` 会提示并回退普通前台模式，直接用浏览器访问即可。
+- **托盘**：系统托盘模式仅 Windows 支持且为默认启动方式；macOS 默认普通前台，传入 `--tray` 或 `MUGUANG_TRAY=1` 会提示并回退普通前台模式，直接用浏览器访问即可。
 - **Docker（可选）**：GHCR 镜像目前仅提供 `linux/amd64`。Apple Silicon 上可用 Docker Desktop 的 amd64 模拟：
 
 ```sh
@@ -236,8 +255,9 @@ docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:g
 | `TRUST_PROXY` | 非空时信任 `X-Forwarded-For` 首个地址作为客户端 IP；仅在可信反向代理之后开启。 |
 | `PUBLIC_BASE_URL` | 对外访问基址，参与 Cookie 会话的同源写请求校验；反向代理或自定义域名时设置。 |
 | `MUGUANG_GITHUB_TOKEN` | 检查和下载 GitHub Release 的可选读取令牌；依次回退 `GITHUB_TOKEN`、`GH_TOKEN`、`gh auth`、`git credential`，不会打印到日志。 |
-| `MUGUANG_ROOT` / `MUGUANG_NO_BROWSER` | `--root` 的默认值 / 设为 `1` 时禁止自动打开浏览器。 |
-| `MUGUANG_TRAY` | 设为 `1` 等同 `muguang start --tray`（仅 Windows 生效；其他平台提示并回退前台）。 |
+| `MUGUANG_ROOT` / `MUGUANG_NO_BROWSER` | `--root` 的默认值 / 设为 `1` 时禁止自动打开浏览器或独立应用窗口（Windows 托盘仍常驻）。 |
+| `MUGUANG_TRAY` | Windows 默认已启用托盘；设为 `1` 等同 `--tray`（兼容），设为 `0` 关闭默认托盘并回退普通前台。非 Windows 设为 `1` 会提示并回退前台。 |
+| `MUGUANG_NO_TRAY` | 设为 `1` 关闭 Windows 默认桌面托盘，等同 `--no-tray`；命令行开关优先。 |
 
 `MUGUANG_UPDATE_REPO`、`MUGUANG_GITHUB_API` 可覆盖更新仓库与 GitHub API 基址；完整变量、端口与路径优先级见 [Go 运行时与使用指南](docs/go-runtime.md)。
 

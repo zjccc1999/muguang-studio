@@ -41,12 +41,16 @@ The Go edition embeds the backend; no Node.js runtime or launcher is required.
   muguang                      等同 muguang start（默认命令 / default）
 
 命令 / Commands:
-  start [--root DIR] [--port N] [--no-browser] [--tray]
+  start [--root DIR] [--port N] [--no-browser] [--no-tray] [--tray]
         启动内嵌 Go 后端并阻塞运行，直到收到 Ctrl+C / SIGTERM。Run the embedded Go backend.
+        Windows 默认进入桌面托盘模式：系统托盘 + 独立应用窗口 + 右键菜单（打开/隐藏/退出），
+        无需再加 --tray。Windows defaults to the desktop tray with a dedicated app window.
+        --no-tray 关闭桌面托盘，回退普通前台 + 默认浏览器模式；--tray 仍可显式启用。
+        --no-browser 或 MUGUANG_NO_BROWSER=1 不自动打开独立窗口/浏览器；托盘仍常驻。
         --port 未指定时依次读取 MUGUANG_PORT / APP_PORT / .env / 8787。
-        --no-browser 或 MUGUANG_NO_BROWSER=1 禁止自动打开浏览器。
-        --tray 或 MUGUANG_TRAY=1（仅 Windows）启用系统托盘与独立应用窗口；
-        其他平台会提示并回退普通前台模式。--tray --no-browser 可只驻留托盘。
+        环境变量：MUGUANG_TRAY=1 等同 --tray（兼容）；MUGUANG_TRAY=0 或
+        MUGUANG_NO_TRAY=1 关闭 Windows 默认托盘。非 Windows 平台默认普通前台，
+        显式 --tray / MUGUANG_TRAY=1 会提示并回退普通前台模式。
   stop [--root DIR]
         停止该根目录下由 muguang 启动的 Go 后端进程。Stop the managed Go backend.
   status [--root DIR] [--json]
@@ -74,7 +78,7 @@ The Go edition embeds the backend; no Node.js runtime or launcher is required.
 
 Portable install / 便携安装:
   1. 将 muguang-go-windows-amd64.exe（或对应平台二进制）放到任意目录。
-  2. 在该目录运行 .\muguang-go-windows-amd64.exe start
+  2. 在该目录运行 .\muguang-go-windows-amd64.exe start（Windows 也可直接双击进入托盘桌面模式）
      Linux/macOS: ./muguang-go-linux-amd64 start
   不再需要 node/、app/ 或 launch.exe。No Node.js runtime, app/ tree or launch.exe is needed.
 
@@ -124,35 +128,74 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func runStart(args []string, stdout, stderr io.Writer) int {
-	fs := newCommandFlagSet("start", stderr, "muguang start [--root DIR] [--port N] [--no-browser] [--tray]")
-	root := fs.String("root", "", "application root directory")
-	port := fs.Int("port", 0, "preferred port")
-	noBrowser := fs.Bool("no-browser", os.Getenv("MUGUANG_NO_BROWSER") == "1", "do not open the browser")
-	trayFlag := fs.Bool("tray", trayEnvEnabled(), "Windows desktop tray mode with a dedicated app window")
-	if code, ok := parseCommandFlags(fs, args, stderr); !ok {
+	parsed, code, ok := parseStartFlags(args, stderr)
+	if !ok {
 		return code
 	}
 
-	trayMode, trayWarning := resolveTrayMode(*trayFlag, runtime.GOOS)
-	if trayWarning != "" {
-		fmt.Fprintf(stderr, "muguang: %s\n", trayWarning)
+	plan := resolveStartPlan(parsed.inputs)
+	if plan.trayWarning != "" {
+		fmt.Fprintf(stderr, "muguang: %s\n", plan.trayWarning)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := startBackendWithTray(ctx, *root, *port, *noBrowser, trayMode, stdout, stderr); err != nil {
+	if err := startBackendWithTray(ctx, parsed.root, parsed.port, !plan.autoOpen, plan.trayMode, stdout, stderr); err != nil {
 		fmt.Fprintf(stderr, "muguang: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
-func trayEnvEnabled() bool {
-	return strings.TrimSpace(os.Getenv("MUGUANG_TRAY")) == "1"
+type parsedStart struct {
+	root   string
+	port   int
+	inputs startInputs
 }
 
-// resolveTrayMode enables the tray only on Windows. On other platforms an
-// explicit --tray/MUGUANG_TRAY=1 falls back to normal foreground mode with a
-// clear warning on stderr instead of changing default behaviour.
+func parseStartFlags(args []string, stderr io.Writer) (parsedStart, int, bool) {
+	fs := newCommandFlagSet("start", stderr, "muguang start [--root DIR] [--port N] [--no-browser] [--no-tray] [--tray]")
+	root := fs.String("root", "", "application root directory")
+	port := fs.Int("port", 0, "preferred port")
+	noBrowser := fs.Bool("no-browser", false, "do not open the browser or app window automatically")
+	trayFlag := fs.Bool("tray", false, "explicitly enable Windows desktop tray mode (default on Windows)")
+	noTrayFlag := fs.Bool("no-tray", false, "disable Windows desktop tray mode and use foreground browser mode")
+	if code, ok := parseCommandFlags(fs, args, stderr); !ok {
+		return parsedStart{}, code, false
+	}
+
+	return parsedStart{
+		root: *root,
+		port: *port,
+		inputs: startInputs{
+			goos:         runtime.GOOS,
+			traySet:      flagWasSet(fs, "tray"),
+			tray:         *trayFlag,
+			noTraySet:    flagWasSet(fs, "no-tray"),
+			noTray:       *noTrayFlag,
+			noBrowser:    *noBrowser,
+			trayEnv:      os.Getenv("MUGUANG_TRAY"),
+			noTrayEnv:    os.Getenv("MUGUANG_NO_TRAY"),
+			noBrowserEnv: os.Getenv("MUGUANG_NO_BROWSER"),
+		},
+	}, 0, true
+}
+
+func trayEnvEnabled() bool {
+	return envFlagEnabled(os.Getenv("MUGUANG_TRAY"))
+}
+
+func envFlagEnabled(value string) bool {
+	return strings.TrimSpace(value) == "1"
+}
+
+func trayEnvDisabledValue(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	return trimmed == "0" || strings.EqualFold(trimmed, "false")
+}
+
+// resolveTrayMode resolves an explicit tray request. Tray is only supported on
+// Windows; on other platforms an explicit --tray/MUGUANG_TRAY=1 falls back to
+// normal foreground mode with a clear warning on stderr.
 func resolveTrayMode(requested bool, goos string) (bool, string) {
 	if !requested {
 		return false, ""
@@ -161,6 +204,68 @@ func resolveTrayMode(requested bool, goos string) (bool, string) {
 		return false, "--tray is only supported on Windows; falling back to foreground mode"
 	}
 	return true, ""
+}
+
+type trayFlagSelection struct {
+	traySet   bool
+	tray      bool
+	noTraySet bool
+	noTray    bool
+}
+
+// resolveStartTrayMode decides whether start enters the Windows desktop tray.
+// Windows defaults to tray; --no-tray, --tray=false, MUGUANG_TRAY=0 and
+// MUGUANG_NO_TRAY=1 opt out. CLI flags outrank environment variables, and an
+// explicit opt-out outranks an explicit opt-in. Non-Windows keeps foreground
+// mode by default; explicit --tray/MUGUANG_TRAY=1 warns and falls back.
+func resolveStartTrayMode(goos string, flags trayFlagSelection, trayEnv, noTrayEnv string) (bool, string) {
+	if (flags.noTraySet && flags.noTray) || (flags.traySet && !flags.tray) {
+		return false, ""
+	}
+	if flags.traySet && flags.tray {
+		return resolveTrayMode(true, goos)
+	}
+	if trayEnvDisabledValue(trayEnv) || envFlagEnabled(noTrayEnv) {
+		return false, ""
+	}
+	if envFlagEnabled(trayEnv) {
+		return resolveTrayMode(true, goos)
+	}
+	return resolveTrayMode(goos == "windows", goos)
+}
+
+type startInputs struct {
+	goos         string
+	traySet      bool
+	tray         bool
+	noTraySet    bool
+	noTray       bool
+	noBrowser    bool
+	trayEnv      string
+	noTrayEnv    string
+	noBrowserEnv string
+}
+
+type startPlan struct {
+	trayMode    bool
+	trayWarning string
+	autoOpen    bool
+}
+
+// resolveStartPlan keeps the start-mode decisions pure so tests can cover
+// Windows default tray, opt-outs and --no-browser without touching the desktop.
+func resolveStartPlan(in startInputs) startPlan {
+	trayMode, warning := resolveStartTrayMode(in.goos, trayFlagSelection{
+		traySet:   in.traySet,
+		tray:      in.tray,
+		noTraySet: in.noTraySet,
+		noTray:    in.noTray,
+	}, in.trayEnv, in.noTrayEnv)
+	return startPlan{
+		trayMode:    trayMode,
+		trayWarning: warning,
+		autoOpen:    !in.noBrowser && !envFlagEnabled(in.noBrowserEnv),
+	}
 }
 
 // startBackend runs the embedded Go backend in-process until ctx is cancelled
@@ -214,6 +319,10 @@ func startBackendWithTray(ctx context.Context, flagRoot string, flagPort int, no
 	}
 
 	// Reuse a live instance recorded under the same root instead of racing it.
+	// This also applies to Windows default tray mode: report the running
+	// address, return 0, and (when auto-open is allowed) open the default
+	// browser rather than taking over the existing tray or opening a second
+	// dedicated app window.
 	if pid, ok := readPID(l.pidFile); ok {
 		recordedPort := readPortFile(l.portFile)
 		mine, err := muguangProcess(pid, recordedPort)
@@ -607,6 +716,16 @@ func parseCommandFlags(fs *flag.FlagSet, args []string, stderr io.Writer) (int, 
 		return argumentError(stderr, fmt.Sprintf("unexpected argument %q", fs.Arg(0))), false
 	}
 	return 0, true
+}
+
+func flagWasSet(fs *flag.FlagSet, name string) bool {
+	set := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == name {
+			set = true
+		}
+	})
+	return set
 }
 
 func argumentError(stderr io.Writer, message string) int {

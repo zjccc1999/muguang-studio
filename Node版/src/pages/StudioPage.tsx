@@ -36,6 +36,7 @@ const RES_META: Record<string, { name: string; note: string }> = {
   '4K': { name: '电影级', note: '大屏与高规格成片' }
 };
 const PROMPT_CHIPS = ['镜头缓慢推近', '浅景深', '35mm 胶片颗粒', '自然呼吸感', '逆光轮廓', '环境声清晰'];
+const DURATION_PRESETS = [5, 10, 15, 20, 30, 45];
 const FALLBACK_CFG = { defaultChannelId: null as number | null, defaultVideoModel: 'happywan-standard-r2v', defaultResolution: '1080P', defaultRatio: '9:16', defaultDuration: 5 };
 
 interface FormState {
@@ -80,7 +81,7 @@ function buildForm(shot: Shot, channels: Channel[], cfg: typeof FALLBACK_CFG): F
   let mode = MODES.includes(shot.mode) ? shot.mode : (model?.modes[0] || 'text');
   if (model && !model.modes.includes(mode)) mode = model.modes[0] || 'text';
   let duration = shot.duration;
-  if (model && !model.durations.includes(duration)) duration = model.durations.includes(cfg.defaultDuration) ? cfg.defaultDuration : model.durations[0];
+  if (model) duration = clampDuration(duration, model, cfg.defaultDuration);
   let resolution = shot.resolution;
   if (model && !model.resolutions.includes(resolution)) resolution = model.resolutions.includes(cfg.defaultResolution) ? cfg.defaultResolution : model.resolutions[0];
   let ratio = shot.ratio;
@@ -106,11 +107,26 @@ function constrainToModel(prev: FormState, channel: Channel | null, model: Video
   const fallbackDuration = defaults?.duration ?? defaults?.defaultDuration ?? 5;
   const fallbackResolution = defaults?.resolution || defaults?.defaultResolution || '1080P';
   const fallbackRatio = defaults?.ratio || defaults?.defaultRatio || '9:16';
-  const duration = model.durations.includes(prev.duration) ? prev.duration : (model.durations.includes(fallbackDuration) ? fallbackDuration : model.durations[0]);
+  const duration = clampDuration(prev.duration, model, fallbackDuration);
   const resolution = model.resolutions.includes(prev.resolution) ? prev.resolution : (model.resolutions.includes(fallbackResolution) ? fallbackResolution : model.resolutions[0]);
   let ratio = model.ratios.includes(prev.ratio) ? prev.ratio : (model.ratios.includes(fallbackRatio) ? fallbackRatio : model.ratios[0]);
   if (mode === 'first_last' && model.ratios.includes('自适应')) ratio = '自适应';
   return { ...prev, channelId: channel.id, modelKey: model.key, mode, duration, resolution, ratio };
+}
+
+// 时长从 1 秒连续到模型 durations 的最大值；模型未配置有效时长时回退到 1–60 秒。
+function durationRange(model: VideoModel | null): { min: number; max: number } {
+  const values = (model?.durations || []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+  if (!values.length) return { min: 1, max: 60 };
+  const max = Math.floor(Math.max(...values));
+  return { min: 1, max: max >= 1 ? max : 60 };
+}
+
+function clampDuration(value: number, model: VideoModel | null, fallback = 5): number {
+  const { min, max } = durationRange(model);
+  const n = Math.round(Number(value));
+  if (!Number.isFinite(n)) return Math.min(max, Math.max(min, Math.round(fallback)));
+  return Math.min(max, Math.max(min, n));
 }
 
 function shotPatchFromForm(f: FormState) {
@@ -149,6 +165,7 @@ export default function StudioPage() {
     title: '', channelId: null, modelKey: '', mode: 'omniref', ratio: '9:16', duration: 5, resolution: '720P',
     prompt: '', negativePrompt: '', voice: '', references: [], firstRef: null, lastRef: null
   });
+  const [durationText, setDurationText] = useState('5');
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [generations, setGenerations] = useState<Generation[]>([]);
@@ -204,6 +221,17 @@ export default function StudioPage() {
   const preview = generations.find((g) => g.id === previewId) || generations[0] || null;
   const anyActive = generations.some((g) => isActiveStatus(g.status));
   const failedGeneration = activeShot?.status === 'failed' && !gensLoading ? generations.find((g) => g.status === 'failed') : null;
+
+  // 镜头切换、模型切换或外部（预设/载入参数）改动时长时，同步输入框文本；用户正在输入的同值文本保持原样。
+  const durationSyncKey = `${activeShotId ?? 0}|${model?.key ?? ''}`;
+  useEffect(() => {
+    setDurationText((text) => {
+      const trimmed = text.trim();
+      const parsed = Number(trimmed);
+      if (trimmed !== '' && Number.isInteger(parsed) && parsed === form.duration) return text;
+      return String(form.duration);
+    });
+  }, [durationSyncKey, form.duration]);
 
   function applyLoadedDetail(d: ProjectDetail, chs: Channel[], preferredShotId?: number, preferredEpisodeId?: number) {
     setDetail(d);
@@ -385,6 +413,32 @@ export default function StudioPage() {
     if (mode === 'omniref' && ratio === '自适应' && !model.ratios.includes('自适应')) ratio = model.ratios[0];
     updateForm({ mode, ratio });
   }
+  function handleDurationInput(raw: string) {
+    setDurationText(raw);
+    if (!model) return;
+    const trimmed = raw.trim();
+    const parsed = Number(trimmed);
+    const { min, max } = durationRange(model);
+    if (trimmed !== '' && Number.isInteger(parsed) && parsed >= min && parsed <= max && parsed !== form.duration) {
+      updateForm({ duration: parsed });
+    }
+  }
+  function commitDuration(raw: string) {
+    if (!model) { setDurationText(String(form.duration)); return; }
+    const trimmed = raw.trim();
+    const parsed = Number(trimmed);
+    const next = trimmed === '' || !Number.isFinite(parsed)
+      ? clampDuration(form.duration, model, form.duration)
+      : clampDuration(parsed, model, form.duration);
+    setDurationText(String(next));
+    if (next !== form.duration) updateForm({ duration: next });
+  }
+  function pickDuration(value: number) {
+    if (!model) return;
+    const next = clampDuration(value, model, form.duration);
+    setDurationText(String(next));
+    if (next !== form.duration) updateForm({ duration: next });
+  }
 
   const submitRefs = (): AssetRef[] => {
     if (form.mode === 'text') return [];
@@ -411,6 +465,11 @@ export default function StudioPage() {
     }
     if (form.mode === 'omniref' && form.references.length === 0) { notify('全能参考模式至少需要选择一个参考素材', 'error'); return; }
     if (form.mode === 'first_last' && !form.firstRef) { notify('首尾帧模式需要先设置一张首帧图片', 'error'); return; }
+    // 以输入框当前文本为准，避免失焦提交与点击生成的时序差导致提交未 clamp 的值。
+    const submitDuration = clampDuration(
+      durationText.trim() === '' ? Number.NaN : Number(durationText.trim()),
+      model, form.duration
+    );
     setPromptError(false);
     generationBusyRef.current = true;
     setSubmitting(true);
@@ -418,7 +477,7 @@ export default function StudioPage() {
       const body = {
         shotId: activeShotId, channelId: channel.id, modelKey: model.key, mode: form.mode,
         prompt: form.prompt.trim(), negativePrompt: form.negativePrompt.trim(),
-        duration: form.duration, resolution: form.resolution, ratio: form.ratio,
+        duration: submitDuration, resolution: form.resolution, ratio: form.ratio,
         references: submitRefs(), voice: '', options: { generateAudio: true }
       };
       const res = await post<{ generation: Generation }>('/generations', body);
@@ -695,9 +754,12 @@ export default function StudioPage() {
     sublabel: `${c.models.length} 个模型${c.id === defaultChannelId ? ' · 默认渠道' : ''}`
   }));
   const modelOptions = (channel?.models || []).map((m) => ({
-    value: m.key, label: m.name, sublabel: `${m.resolutions.join(' / ')} · ${m.durations[0]}–${m.durations[m.durations.length - 1]}s`
+    value: m.key, label: m.name, sublabel: `${m.resolutions.join(' / ')} · 1–${durationRange(m).max}s`
   }));
-  const durationOptions = (model?.durations || [5]).map((d) => ({ value: d, label: `${d} 秒`, sublabel: d <= 5 ? '短镜头 / 预告' : d <= 15 ? '完整叙事片段' : '长镜头连贯生成' }));
+  const durationBounds = durationRange(model);
+  const durationPresets = model
+    ? Array.from(new Set([...DURATION_PRESETS.filter((d) => d <= durationBounds.max), durationBounds.max])).sort((a, b) => a - b)
+    : [];
   const resolutionOptions = RESOLUTIONS.map((r) => {
     const supported = Boolean(model?.resolutions.includes(r));
     return { value: r, label: `${r} · ${RES_META[r].name}`, tag: supported ? undefined : '不支持', disabled: !supported, sublabel: RES_META[r].note, hint: '当前模型不支持该分辨率' };
@@ -838,7 +900,7 @@ export default function StudioPage() {
           <div className="studio-card settings-card">
             <div className="studio-card-head">
               <div className="card-title"><span className="card-icon"><SlidersHorizontal size={16}/></span><div><h3>生成设置</h3><p>选择 API 渠道与模型，参数会随模型能力自动适配</p></div></div>
-              {channel && <span className="model-cap-chip">{model?.durations[0]}–{model?.durations[model?.durations.length - 1]}s · {model?.resolutions.join(' / ')}</span>}
+              {channel && model && <span className="model-cap-chip">1–{durationBounds.max}s · {model.resolutions.join(' / ')}</span>}
             </div>
             <div className="settings-grid">
               <div className="setting-field span-channel">
@@ -850,8 +912,36 @@ export default function StudioPage() {
                 <SelectMenu value={form.modelKey} onChange={handleModelChange} options={modelOptions} placeholder="选择模型" ariaLabel="模型" disabled={!channel}/>
               </div>
               <div className="setting-field">
-                <label>视频时长</label>
-                <SelectMenu value={form.duration} onChange={(v) => updateForm({ duration: Number(v) })} options={durationOptions} ariaLabel="视频时长" disabled={!model}/>
+                <label htmlFor="video-duration">视频时长{model && <small className="duration-range">1–{durationBounds.max} 秒</small>}</label>
+                <div className="duration-control">
+                  <input
+                    id="video-duration"
+                    type="number"
+                    className="input duration-input"
+                    aria-label="视频时长"
+                    min={durationBounds.min}
+                    max={durationBounds.max}
+                    step={1}
+                    inputMode="numeric"
+                    list="video-duration-list"
+                    value={durationText}
+                    disabled={!model}
+                    onChange={(e) => handleDurationInput(e.target.value)}
+                    onBlur={() => commitDuration(durationText)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); } }}
+                  />
+                  <span className="duration-suffix" aria-hidden="true">秒</span>
+                  <datalist id="video-duration-list">
+                    {Array.from({ length: durationBounds.max }, (_, i) => <option key={i + 1} value={i + 1} label={`${i + 1} 秒`}/>)}
+                  </datalist>
+                </div>
+                {durationPresets.length > 0 && (
+                  <div className="duration-presets" role="group" aria-label="常用时长">
+                    {durationPresets.map((d) => (
+                      <button key={d} type="button" className={`duration-preset ${form.duration === d ? 'is-active' : ''}`} onClick={() => pickDuration(d)} title={`使用 ${d} 秒`} aria-label={`使用 ${d} 秒`}>{d}</button>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="setting-field">
                 <label>分辨率</label>

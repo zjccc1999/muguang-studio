@@ -273,15 +273,6 @@ func mediaStringList(v any) []string {
 	return out
 }
 
-func mediaListHasNumber(list []any, target int) bool {
-	for _, item := range list {
-		if f, ok := mediaNumber(item); ok && f == float64(target) {
-			return true
-		}
-	}
-	return false
-}
-
 func mediaNumber(v any) (float64, bool) {
 	switch x := v.(type) {
 	case float64:
@@ -544,6 +535,102 @@ func mediaVideoPrice(model map[string]any, duration int) (float64, int64) {
 	}
 	cost := math.Round(raw*100) / 100
 	return cost, int64(math.Ceil(cost * 100))
+}
+
+// mediaDurationBounds returns the inclusive whole-second [1, max] range a video model accepts.
+// Durations are continuous from 1 second up to the largest configured value; a missing, empty
+// or invalid durations list falls back to 1–60 seconds.
+func mediaDurationBounds(model map[string]any) (int, int) {
+	const defaultMax = 60
+	if model == nil {
+		return 1, defaultMax
+	}
+	raw := model["durations"]
+	list := mediaSlice(raw)
+	switch xs := raw.(type) {
+	case []int:
+		list = make([]any, len(xs))
+		for i, v := range xs {
+			list[i] = v
+		}
+	case []int64:
+		list = make([]any, len(xs))
+		for i, v := range xs {
+			list[i] = v
+		}
+	case []float64:
+		list = make([]any, len(xs))
+		for i, v := range xs {
+			list[i] = v
+		}
+	}
+	maxSec := 0
+	for _, item := range list {
+		f, ok := mediaNumber(item)
+		if !ok || f < 1 || math.IsNaN(f) || math.IsInf(f, 0) {
+			continue
+		}
+		if whole := int(math.Floor(f)); whole > maxSec {
+			maxSec = whole
+		}
+	}
+	if maxSec < 1 {
+		return 1, defaultMax
+	}
+	return 1, maxSec
+}
+
+func mediaDurationAllowed(model map[string]any, duration int) bool {
+	_, maxSec := mediaDurationBounds(model)
+	return duration >= 1 && duration <= maxSec
+}
+
+func mediaClampDuration(model map[string]any, duration int) int {
+	_, maxSec := mediaDurationBounds(model)
+	if duration < 1 {
+		return 1
+	}
+	if duration > maxSec {
+		return maxSec
+	}
+	return duration
+}
+
+// mediaRequestDuration parses the request duration strictly: whole seconds only.
+func mediaRequestDuration(v any) (int, bool) {
+	const maxSecondsInput = 1 << 30
+	switch x := v.(type) {
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) || x != math.Trunc(x) || x < -maxSecondsInput || x > maxSecondsInput {
+			return 0, false
+		}
+		return int(x), true
+	case int:
+		return x, true
+	case int64:
+		if x < -maxSecondsInput || x > maxSecondsInput {
+			return 0, false
+		}
+		return int(x), true
+	case json.Number:
+		n, err := x.Int64()
+		if err != nil || n < -maxSecondsInput || n > maxSecondsInput {
+			return 0, false
+		}
+		return int(n), true
+	case string:
+		s := strings.TrimSpace(x)
+		if s == "" {
+			return 0, false
+		}
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	default:
+		return 0, false
+	}
 }
 
 func mediaImagePrice(model map[string]any, resolution string) (float64, int64) {
@@ -913,9 +1000,10 @@ func (a *App) handleMediaGenerationCreate(w http.ResponseWriter, r *http.Request
 		return
 	}
 	negativePrompt := truncateRunes(strings.TrimSpace(mediaJSStringOr(b["negativePrompt"], "")), 2000)
-	duration := toInt(b["duration"], 0)
-	if !mediaListHasNumber(mediaSlice(model["durations"]), duration) {
-		a.fail(w, 400, fmt.Sprintf("模型「%s」不支持 %d 秒时长", modelName, duration))
+	duration, durationOK := mediaRequestDuration(b["duration"])
+	if !durationOK || !mediaDurationAllowed(model, duration) {
+		_, maxSec := mediaDurationBounds(model)
+		a.fail(w, 400, fmt.Sprintf("模型「%s」支持 1–%d 秒时长", modelName, maxSec))
 		return
 	}
 	resolution := strings.ToUpper(mediaJSStringOr(b["resolution"], ""))
@@ -1236,7 +1324,7 @@ func (a *App) handleMediaGenerationRetry(w http.ResponseWriter, r *http.Request)
 		a.fail(w, 400, "原模型已从渠道中移除，请重新选择模型")
 		return
 	}
-	duration := int(rowInt(original, "duration"))
+	duration := mediaClampDuration(model, int(rowInt(original, "duration")))
 	costEstimate, creditsCharged := mediaVideoPrice(model, duration)
 	genID := newID("gen")
 	now := nowISO()

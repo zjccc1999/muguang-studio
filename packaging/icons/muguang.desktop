@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Muguang Studio
+Name[zh_CN]=幕光 Studio
+Name[zh_TW]=幕光 Studio
+Comment=Local AI short-drama and media creation studio
+Comment[zh_CN]=本地 AI 短剧与影视创作工作台
+Comment[zh_TW]=本地 AI 短劇與影視創作工作台
+# 安装前把 /path/to/muguang-root 替换成可写的绝对数据目录；
+# Exec 不会展开 ~ 或 $HOME。muguang 需在 PATH 中，或改成二进制绝对路径。
+Exec=muguang start --root /path/to/muguang-root
+TryExec=muguang
+Icon=muguang
+Terminal=false
+Categories=AudioVideo;Video;Graphics;
+Keywords=AI;video;image;short-drama;studio;muguang;
+StartupNotify=false

@@ -23,7 +23,7 @@ Windows PowerShell 示例：
 .\muguang-go-windows-amd64.exe start --root .\muguang-data --port 8787
 ```
 
-服务默认监听 `http://127.0.0.1:8787`，健康后自动打开浏览器，并持续在前台运行直到 `Ctrl+C` 或 `SIGTERM`。日志同时写入标准输出与 `<root>/runtime/logs/server.log`。可用 `--no-browser` 或 `MUGUANG_NO_BROWSER=1` 禁止自动打开浏览器；Windows 可用 `--tray`（或 `MUGUANG_TRAY=1`）进入系统托盘并打开独立应用窗口，见下文 [Windows 桌面托盘模式](#windows-桌面托盘模式)。
+服务默认监听 `http://127.0.0.1:8787`，健康后自动打开浏览器，并持续在前台运行直到 `Ctrl+C` 或 `SIGTERM`。日志同时写入标准输出与 `<root>/runtime/logs/server.log`。Windows 上 `muguang` / `muguang start` 默认进入桌面托盘模式（系统托盘 + 独立应用窗口 + 右键菜单），无需 `--tray`；`--no-tray` 可回退普通前台 + 默认浏览器模式，`--no-browser` 或 `MUGUANG_NO_BROWSER=1` 只驻留托盘、不自动开窗。非 Windows 平台保持普通前台 + 默认浏览器模式。详见下文 [Windows 桌面托盘模式](#windows-桌面托盘模式)。
 
 首次建库时创建管理员：默认邮箱 `admin@zjccc`、密码 `zjccc`，可由 `APP_ADMIN_EMAIL`、`APP_ADMIN_PASSWORD` 覆盖，姓名可由 `APP_ADMIN_NAME` 覆盖（默认“管理员”）。密码少于 5 个字符会初始化失败。未通过 `APP_ADMIN_PASSWORD` 覆盖密码时，首次凭据写入 `<数据目录>/initial-admin.txt`；登录后请修改密码并清理该文件。新账号会分配 4–8 位数字用户 ID，管理员可在成员管理中修改。
 
@@ -31,7 +31,7 @@ Windows PowerShell 示例：
 
 | 命令 | 作用 |
 | --- | --- |
-| `muguang` 或 `muguang start [--root DIR] [--port N] [--no-browser] [--tray]` | 在当前进程内启动完整后端；默认打开浏览器并阻塞运行。Windows 加 `--tray` 使用系统托盘与独立应用窗口。 |
+| `muguang` 或 `muguang start [--root DIR] [--port N] [--no-browser] [--no-tray] [--tray]` | 在当前进程内启动完整后端并阻塞运行。Windows 默认进入系统托盘并打开独立应用窗口；`--no-tray` 回退普通前台 + 默认浏览器，`--no-browser` 只驻留托盘。非 Windows 默认普通前台 + 默认浏览器。 |
 | `muguang status [--root DIR] [--json]` | 读取运行状态与 `/api/health`；仅 `healthy` 时退出码为 0。 |
 | `muguang stop [--root DIR]` | 停止该根目录记录并校验归属的受管实例，清理运行记录。 |
 | `muguang version` | 输出 Go 版版本号。 |
@@ -46,7 +46,7 @@ Windows PowerShell 示例：
 
 - **根目录**：`--root DIR` > `MUGUANG_ROOT` > 可执行文件所在目录。将二进制放到任意目录即可把该目录作为根；在仓库根目录直接运行则使用 `<仓库>/runtime`。
 - **端口**：非 0 的 `--port` > 有效的 `MUGUANG_PORT` > `APP_PORT` > `<root>/app/.env` 中的 `APP_PORT` > `<root>/.env` 中的 `APP_PORT` > `8787`。环境与文件中的值须为 1–65535 的纯十进制数字；无效首选端口回退 `8787`。首选端口被占用时，从首选值向后搜索最多 50 个端口（不超过 65535），实际端口写入 `<root>/runtime/run/server.port`。
-- **重复启动**：同一根目录已有受管且健康的实例时，`start` 输出已有地址并返回 0，不重复启动；记录进程存活但健康检查失败时报错并返回 1，不会终止旧进程。
+- **重复启动**：同一根目录已有受管且健康的实例时，`start` 输出已有地址并返回 0，不重复启动；Windows 默认托盘启动或 `start --tray` 也沿用该逻辑，允许自动打开时打开普通默认浏览器，不会接管已有托盘或另开独立窗口。记录进程存活但健康检查失败时报错并返回 1，不会终止旧进程。
 - **停止**：`stop` 只处理当前根目录运行记录中、通过名称或健康端点确认归属的 Go 后端进程；不会扫描或批量终止其他进程。无存活实例时清理陈旧记录并返回 0。Windows 使用进程终止与 `taskkill /T /F` 回退；Unix 先发送 `SIGTERM`，超时后 `SIGKILL`。
 - **后台常驻**：`start` 本身不 fork 到后台。长期运行请交给 systemd、Windows 任务计划、外部进程管理器或容器（`restart: unless-stopped`）。
 
@@ -54,14 +54,27 @@ Windows PowerShell 示例：
 
 ### Windows 桌面托盘模式
 
+Windows 上 `muguang` / `muguang start` 默认就是桌面托盘模式：系统托盘 + 独立应用窗口 + 右键菜单，无需手动加 `--tray`；直接双击 exe 也等同 `start`。
+
 ```powershell
+# Windows 默认：系统托盘 + 独立应用窗口（无需 --tray）
+.\muguang.exe start
+
+# 只驻留托盘，不自动打开独立窗口
+.\muguang.exe start --no-browser
+
+# 关闭桌面托盘，回退普通前台 + 默认浏览器模式
+.\muguang.exe start --no-tray
+$env:MUGUANG_TRAY = '0'; .\muguang.exe start
+$env:MUGUANG_NO_TRAY = '1'; .\muguang.exe start
+
+# 兼容旧用法：显式启用（Windows 默认已启用）
 .\muguang.exe start --tray
-.\muguang.exe start --tray --no-browser
 $env:MUGUANG_TRAY = '1'; .\muguang.exe start
 ```
 
-- **启用条件**：`--tray` 或环境变量 `MUGUANG_TRAY=1`（仅 Windows）。Linux / macOS 使用这两个开关时会在 stderr 输出 `--tray is only supported on Windows; falling back to foreground mode`，按原有普通前台模式继续启动；不带开关时所有平台行为不变。`start --help` 只打印帮助，不启动服务、托盘或浏览器。
-- **启动顺序**：Go 后端先写入原有 `runtime/run` 记录并开始监听；待 `/api/health` 返回健康后，注册托盘图标、气泡提示「幕光 Studio 已在托盘运行」，再按是否需要自动打开应用窗口。`--no-browser` 或 `MUGUANG_NO_BROWSER=1` 仅抑制自动开窗，托盘仍常驻，可随时从菜单打开。
+- **启用条件与优先级**：Windows 默认启用桌面托盘。`--no-tray`、`--tray=false`、`MUGUANG_TRAY=0` 或 `MUGUANG_NO_TRAY=1` 关闭默认托盘，回退普通前台 + 默认浏览器模式；`--tray` 与 `MUGUANG_TRAY=1` 保留为显式启用（兼容旧脚本）。命令行开关优先于环境变量；显式关闭优先于显式开启（例如 `--no-tray` 覆盖 `MUGUANG_TRAY=1`，`--tray` 覆盖 `MUGUANG_TRAY=0` / `MUGUANG_NO_TRAY=1`）。Linux / macOS 默认保持普通前台模式；显式使用 `--tray` 或 `MUGUANG_TRAY=1` 时会在 stderr 输出 `--tray is only supported on Windows; falling back to foreground mode`，按普通前台模式继续启动；`--no-tray`、`MUGUANG_TRAY=0`、`MUGUANG_NO_TRAY=1` 在非 Windows 上静默保持普通前台。`start --help` 只打印帮助，不启动服务、托盘或浏览器；`version` / `status` / `stop` / `check-update` 不受影响。
+- **启动顺序**：Go 后端先写入原有 `runtime/run` 记录并开始监听；待 `/api/health` 返回健康后，注册托盘图标、气泡提示「幕光 Studio 已在托盘运行」，再按是否需要自动打开独立应用窗口。默认自动打开独立窗口；`--no-browser` 或 `MUGUANG_NO_BROWSER=1` 仅抑制自动开窗，托盘仍常驻，可随时从菜单打开。
 - **独立应用窗口**：优先查找并启动 Edge（`msedge.exe`）或 Chrome（`chrome.exe`）——常见安装位置为 `Program Files (x86)`、`Program Files`、`ProgramW6432`、`LOCALAPPDATA` 下的 `Microsoft\Edge\Application`、`Google\Chrome\Application`，最后查 `PATH`。启动参数为 `--app=<url> --user-data-dir=<root>\runtime\desktop-profile --no-first-run --no-default-browser-check --window-size=1440,900 --disable-background-mode`。配置目录在 `<root>/runtime/desktop-profile`，与用户日常浏览器隔离，可随时删除（服务停止时）。浏览器窗口属于独立进程树；找不到浏览器或启动失败时回退 `openBrowser` 打开默认浏览器，此时托盘仍可用，但“隐藏到托盘”为 no-op，无法隐藏默认浏览器窗口。
 - **托盘交互**：左键双击图标等同菜单「打开幕光工作室」；右键菜单包含「打开幕光工作室」「隐藏到托盘」「退出并停止服务」。
   - **打开幕光工作室**：若本应用窗口已存在（包括被隐藏），用 `ShowWindow(SW_SHOW)`（最小化时 `SW_RESTORE`）并 `SetForegroundWindow`；若用户已点窗口关闭按钮，旧句柄失效，则用同一隔离 profile 重新启动窗口。若已关闭但浏览器进程短暂残留，会等待并清理仅属于本应用的残留进程后重开。
@@ -69,7 +82,7 @@ $env:MUGUANG_TRAY = '1'; .\muguang.exe start
   - **退出并停止服务**：先关闭本应用启动的窗口——对属于本应用进程树的 `Chrome_WidgetWin_*` 顶层窗口 `PostMessage(WM_CLOSE)`，宽限等待（约 3 秒）；仍存活的进程仅在重新读取并核对 **PID + 创建时间 + 映像名** 后才 `TerminateProcess`（只处理启动浏览器后记录的根进程及同映像子进程，绝不会结束日常 Edge/Chrome 或其他窗口）；随后 `cancel()` 后端 context、等待 `app.Run` 的 HTTP 优雅关闭与 `app.Close`，清理 `runtime/run` 文件，`muguang start` 以 0 退出。
 - **外部取消**：`Ctrl+C` / `SIGTERM`（context 取消）或后端意外退出通过 `Options.Done` 投递私有窗口消息唤醒托盘循环，不调用 `OnQuit`，由 `runBackendWithTray` 统一关闭应用窗口、取消并等待后端、删除托盘图标与窗口类后退出。托盘消息窗口为隐藏顶层窗口，收到 `TaskbarCreated` 会重新 `NIM_ADD`；退出时先 `NIM_DELETE`，再 `DestroyWindow`、`UnregisterClassW`、`DestroyIcon`（仅自加载图标）。
 - **实现位置**：`internal/desktop`（纯 Go、无 cgo，不依赖外部图标/资源文件）：`tray_windows.go` 负责 `Shell_NotifyIconW`、隐藏消息窗口、`TrackPopupMenu` 菜单与 `GetMessageW/DispatchMessageW` 消息循环，`appwindow_windows.go` 负责 Edge/Chrome 查找、独立 profile 启动、`EnumWindows` 窗口发现、进程创建时间校验与安全关闭；`tray_other.go` / `appwindow_other.go` 在非 Windows 返回 `ErrUnsupported`。托盘会话的 `Options` 提供 `Title/URL/Root/IconPath`、`Done` 与 `OnReady/OnOpen/OnHide/OnQuit` 回调。
-- **已知限制**：同一根目录已有健康实例时，`start --tray` 沿用“already running”逻辑（输出地址并返回 0；允许时打开普通浏览器），不会为已有实例接管托盘。`muguang stop` 仍按既有受管进程规则直接终止托盘进程（强杀不会执行菜单退出回调，可能留下本应用启动的独立浏览器进程，需要手动关闭）；日常退出请优先使用托盘菜单或 `Ctrl+C`。无交互桌面会话中 Shell 可能不显示图标，但进程仍正常提供 HTTP 服务；气泡通知受 Windows 通知设置/专注助手影响。`runtime/desktop-profile` 是可再生的隔离浏览器配置，不属于业务数据备份范围。
+- **已知限制**：同一根目录已有健康实例时，默认托盘启动或 `start --tray` 沿用“already running”逻辑（输出地址并返回 0；允许自动打开时打开普通默认浏览器，而不是接管已有托盘或另开独立窗口），不会为已有实例接管托盘或重启。`muguang stop` 仍按既有受管进程规则直接终止托盘进程（强杀不会执行菜单退出回调，可能留下本应用启动的独立浏览器进程，需要手动关闭）；日常退出请优先使用托盘菜单或 `Ctrl+C`。Windows 双击/命令行启动仍会保留控制台窗口显示日志，关闭控制台窗口或 `Ctrl+C` 会停止服务。无交互桌面会话中 Shell 可能不显示图标，但进程仍正常提供 HTTP 服务；气泡通知受 Windows 通知设置/专注助手影响。`runtime/desktop-profile` 是可再生的隔离浏览器配置，不属于业务数据备份范围。
 
 ## 2. 运行目录与备份
 
@@ -84,7 +97,7 @@ $env:MUGUANG_TRAY = '1'; .\muguang.exe start
     │   └── server.started      # 启动时间戳（纳秒）
     ├── logs/
     │   └── server.log          # 标准输出与错误，追加写入
-    ├── desktop-profile/        # 仅 Windows --tray：独立浏览器配置（可再生，可删除）
+    ├── desktop-profile/        # Windows 桌面托盘模式：独立浏览器配置（可再生，可删除）
     ├── data/                   # 配置与数据目录（可由 DATA_DIR 覆盖）
     │   ├── muguang.db          # SQLite 数据库（WAL 模式）
     │   ├── master.key          # 本地加密主密钥（未用 APP_SECRET 时生成）
@@ -112,8 +125,9 @@ $env:MUGUANG_TRAY = '1'; .\muguang.exe start
 | `MUGUANG_PORT` | 首选端口；非 0 的 `--port` 优先于它。 |
 | `APP_PORT` | 端口回退，优先级低于 `MUGUANG_PORT`、高于 `.env` 与 `8787`。 |
 | `APP_HOST` / `HOST` | 监听地址；`muguang start` 依次取 `APP_HOST`、`HOST`、`127.0.0.1`。后台已保存的“允许局域网访问”开关会影响实际监听：开启后监听 `0.0.0.0`，关闭后回环。 |
-| `MUGUANG_NO_BROWSER` | 设为 `1` 等同 `--no-browser`，只关闭自动打开浏览器。 |
-| `MUGUANG_TRAY` | 设为 `1` 等同 `muguang start --tray`；仅 Windows 生效，其他平台提示并回退前台。 |
+| `MUGUANG_NO_BROWSER` | 设为 `1` 等同 `--no-browser`，只关闭自动打开浏览器或独立应用窗口；Windows 托盘仍常驻。 |
+| `MUGUANG_TRAY` | Windows 默认已启用托盘；设为 `1` 等同 `muguang start --tray`（兼容），设为 `0` 关闭默认托盘并回退普通前台。非 Windows 设为 `1` 会提示并回退前台。 |
+| `MUGUANG_NO_TRAY` | 设为 `1` 关闭 Windows 默认桌面托盘，等同 `--no-tray`；命令行开关优先于环境变量。 |
 | `APP_ENV_FILE` | 指定后端加载的 `.env` 文件；默认 `<root>/.env`。已存在的进程环境变量不会被覆盖。 |
 | `APP_DATA_HOME` | 数据根目录；推导出 `<home>/data` 与 `<home>/storage`，可被下两项分别覆盖。 |
 | `DATA_DIR` | 数据目录的显式覆盖（SQLite、`master.key`、`updates` 等）。 |
@@ -288,7 +302,7 @@ $env:MUGUANG_DESKTOP_INTEGRATION = '1'
 go test -count=1 -v -run 'TestIntegration' ./internal/desktop
 ```
 
-该测试会短暂创建托盘图标、打开并隐藏/显示/关闭一个 `about:blank` 的 Edge/Chrome 独立窗口，并验证退出菜单路径、`Done` 外部取消与窗口生命周期；常规 `go test ./...` 只运行纯逻辑单测（菜单命令映射、NOTIFYICONDATA/WNDCLASSEXW/MSG 布局、启动参数、profile 路径、窗口选择等）。
+该测试会短暂创建托盘图标、打开并隐藏/显示/关闭一个 `about:blank` 的 Edge/Chrome 独立窗口，并验证退出菜单路径、`Done` 外部取消与窗口生命周期；常规 `go test ./...` 只运行纯逻辑单测（CLI 启动模式解析：Windows 默认托盘、`--no-tray`、`--no-browser` 等，菜单命令映射、NOTIFYICONDATA/WNDCLASSEXW/MSG 布局、启动参数、profile 路径、窗口选择等）。
 
 Windows PowerShell：
 
@@ -321,6 +335,13 @@ powershell -ExecutionPolicy Bypass -File scripts/verify-go-runtime.ps1
 4. **容器镜像**：在测试与六平台构建通过后，用 Buildx 构建 `linux/amd64`、`linux/arm64` 镜像。仅在 `go-v*` 标签推送时登录 GHCR 并推送 `ghcr.io/<owner>/muguang-studio:go-v<version>` 与 `:latest`；手动触发只本地构建、不推送。
 
 需要本地准备发行资产时，可在已生成前端资源后使用 `scripts/package-go-release.mjs`；此处不展开其参数。当前版本 `1.0.0` 对应标签 `go-v1.0.0`。
+
+### 应用图标与桌面入口
+
+- **Windows**：`cmd/muguang/rsrc_windows_amd64.syso` 与 `rsrc_windows_arm64.syso` 仅含 `RT_ICON` / `RT_GROUP_ICON`（来自 `packaging/icons/muguang.ico`，16–256 共 9 个尺寸），由 Go 工具链按目标架构自动链接。`GOOS=windows GOARCH=amd64|arm64 go build ./cmd/muguang` 与发布流水线产出的 exe 因此默认带 Explorer 图标，无需额外构建参数、步骤或运行时文件；其他平台构建忽略这两个 `.syso`。托盘图标仍由 `internal/desktop/assets/muguang.ico` 内嵌提供。
+- **Linux**：ELF 二进制不带文件图标；把 `packaging/icons/muguang-256.png`、`muguang-512.png` 安装到 hicolor 主题的 `apps/muguang.png`，再复制 `packaging/icons/muguang.desktop` 到 `~/.local/share/applications/`，并将 `Exec` 中的 `/path/to/muguang-root` 替换为可写的绝对数据目录（`Icon=muguang`、`Categories=AudioVideo;Video;Graphics;`）。
+- **macOS**：裸 Mach-O CLI 二进制无法自带 Finder 图标；`packaging/icons/muguang.icns`（16–1024 的 1x/@2x 共 11 个分块）用于 App Bundle 的 `Contents/Resources/muguang.icns` 与 `Info.plist` 的 `CFBundleIconFile`；当前发布流水线只产出裸二进制，不生成 `.app`。
+- 完整文件清单、安装示例与 `.syso` 重生成命令见 [packaging/README.md](../packaging/README.md)。
 
 ## 10. 常见问题
 
