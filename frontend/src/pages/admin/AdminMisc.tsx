@@ -436,9 +436,9 @@ export function AdminSettings() {
           <div className="inline-tip"><HardDrive size={14}/><span>配置目录保存 SQLite 数据库、主密钥与更新暂存包；内存占用为 Go 运行时统计，刷新即可重新采样。点击「打开目录」会调用本机文件管理器。</span></div>
         </section>
         <section className="admin-panel">
-          <div className="admin-panel-head"><div><h3>版本与更新</h3><p>当前 Go 版 {form.currentVersion || updateCheck?.currentVersion || '1.0.1'} · 更新包只下载到配置目录 updates 暂存</p></div><Download size={18}/></div>
+          <div className="admin-panel-head"><div><h3>版本与更新</h3><p>当前 Go 版 {form.currentVersion || updateCheck?.currentVersion || '1.0.2'} · 更新包只下载到配置目录 updates 暂存</p></div><Download size={18}/></div>
           <div className="storage-info-list" style={{ marginBottom: 12 }}>
-            <div><span>当前版本</span><strong>{updateCheck?.currentVersion || form.currentVersion || '1.0.1'}</strong></div>
+            <div><span>当前版本</span><strong>{updateCheck?.currentVersion || form.currentVersion || '1.0.2'}</strong></div>
             <div><span>最新可用版本</span><strong>{updateCheck ? (updateCheck.latestVersion || '暂无可用发行版') : '尚未检查'}</strong>{updateCheck && <button type="button" className="text-btn" onClick={() => setShowUpdateNotes((v) => !v)}><Eye size={13}/>更新内容</button>}</div>
             {updateCheck?.tag && <div><span>发行标签</span><code>{updateCheck.tag}</code><button type="button" className="text-btn" onClick={() => { void checkUpdates(); }} disabled={checkingUpdate}><RefreshCw size={13} className={checkingUpdate ? 'spin' : ''}/>重新检查</button></div>}
           </div>
@@ -456,7 +456,7 @@ export function AdminSettings() {
           <div className="form-field"><span className="form-label">检查更新间隔</span><div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{[{ value: 30, label: '30 分钟' }, { value: 60, label: '1 小时' }, { value: 360, label: '6 小时' }, { value: 1440, label: '24 小时' }].map((it) => <button key={it.value} type="button" className={`btn btn-sm ${Number(form.updateCheckIntervalMinutes) === it.value ? 'btn-primary' : 'btn-soft'}`} onClick={() => set({ updateCheckIntervalMinutes: it.value })}>{it.label}</button>)}</div></div>
           <div className="inline-switch-card"><div><strong>自动下载更新</strong><span>仅下载并校验到 updates 暂存目录，不自动替换二进制</span></div><Switch checked={Boolean(form.autoDownloadUpdates)} onChange={(v) => set({ autoDownloadUpdates: v })}/></div>
           <div className="inline-switch-card"><div><strong>自动重启更新</strong><span>当前版本只保存偏好；替换运行中的程序前需要手动确认</span></div><Switch checked={Boolean(form.autoRestartAfterUpdate)} onChange={(v) => set({ autoRestartAfterUpdate: v })}/></div>
-          <div className="form-field" style={{ marginTop: 8 }}><button type="button" className="btn btn-secondary" onClick={() => { void checkUpdates(); }} disabled={checkingUpdate || form.updateButtonEnabled === false}>{checkingUpdate ? <Spinner size={14}/> : <RefreshCw size={14}/>}立即检查更新</button><span className="form-hint" style={{ marginLeft: 10 }}>当前版本号 {form.currentVersion || '1.0.1'}</span></div>
+          <div className="form-field" style={{ marginTop: 8 }}><button type="button" className="btn btn-secondary" onClick={() => { void checkUpdates(); }} disabled={checkingUpdate || form.updateButtonEnabled === false}>{checkingUpdate ? <Spinner size={14}/> : <RefreshCw size={14}/>}立即检查更新</button><span className="form-hint" style={{ marginLeft: 10 }}>当前版本号 {form.currentVersion || '1.0.2'}</span></div>
         </section>
       </div>
       <div className="settings-save-bar"><span><CheckCircle2 size={15}/>保存后生效，清理按每日计划和宽限时间执行</span><button type="button" className="btn btn-primary btn-lg" onClick={() => { void save(); }} disabled={saving}>{saving ? <Spinner size={16}/> : <Save size={16}/>}保存系统设置</button></div>

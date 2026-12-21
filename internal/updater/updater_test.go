@@ -61,8 +61,8 @@ func verifyReleasesRequest(t *testing.T, r *http.Request, repository string) {
 }
 
 func TestVersionDefaults(t *testing.T) {
-	if version.Version != "1.0.1" {
-		t.Errorf("Version = %q, want %q", version.Version, "1.0.1")
+	if version.Version != "1.0.2" {
+		t.Errorf("Version = %q, want %q", version.Version, "1.0.2")
 	}
 	if version.Edition != "go" {
 		t.Errorf("Edition = %q, want %q", version.Edition, "go")
@@ -749,12 +749,12 @@ func TestCheckRoutesThroughExplicitProxy(t *testing.T) {
 			t.Errorf("proxy request path = %q", r.URL.Path)
 		}
 		writeJSON(t, w, http.StatusOK, []releaseFixture{
-			{TagName: "go-v1.0.2", Name: "Muguang Studio Go 1.0.2", PublishedAt: "2026-12-22T00:00:00Z"},
+			{TagName: "go-v1.0.3", Name: "Muguang Studio Go 1.0.3", PublishedAt: "2026-12-22T00:00:00Z"},
 		})
 	})
 
 	result, err := updater.Check(context.Background(), updater.Options{
-		CurrentVersion: "1.0.1",
+		CurrentVersion: "1.0.2",
 		APIBase:        "http://api.example.invalid",
 		ProxyURL:       proxy.URL,
 		GOOS:           "windows",
@@ -766,7 +766,7 @@ func TestCheckRoutesThroughExplicitProxy(t *testing.T) {
 	if proxied.Load() == 0 {
 		t.Fatal("explicit update proxy was not used")
 	}
-	if result.LatestVersion != "1.0.2" || result.Tag != "go-v1.0.2" || !result.UpdateAvailable {
+	if result.LatestVersion != "1.0.3" || result.Tag != "go-v1.0.3" || !result.UpdateAvailable {
 		t.Errorf("unexpected result via proxy: %+v", result)
 	}
 }
@@ -778,7 +778,7 @@ func TestCheckRejectsInvalidExplicitProxy(t *testing.T) {
 		writeJSON(t, w, http.StatusOK, []releaseFixture{})
 	})
 	_, err := updater.Check(context.Background(), updater.Options{
-		CurrentVersion: "1.0.1",
+		CurrentVersion: "1.0.2",
 		APIBase:        server.URL,
 		ProxyURL:       "ftp://127.0.0.1:21",
 	})

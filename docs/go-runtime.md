@@ -2,7 +2,7 @@
 
 > 完整的本地 AI 短剧工作台：单个 Go 二进制内嵌 React 前端、内置技能数据、HTTP 后端、SQLite 数据访问、渠道与生成任务 Worker、更新检查及 Agent API。模型调用使用你自行配置的渠道。
 
-- **版本**：`1.0.1`，发布标签 `go-v1.0.1`；后续版本使用 `go-vMAJOR.MINOR.PATCH`。
+- **版本**：`1.0.2`，发布标签 `go-v1.0.2`；后续版本使用 `go-vMAJOR.MINOR.PATCH`。
 - **平台**：Windows / Linux / macOS × amd64 / arm64；容器镜像支持 `linux/amd64` 与 `linux/arm64`。
 - **约定**：命令以仓库根目录或二进制所在目录为基准；Linux / macOS 使用 `./muguang`，Windows 可执行文件名为 `muguang.exe`。下文统一写作 `muguang`。
 
@@ -10,7 +10,7 @@
 
 ### 下载并启动
 
-从 GitHub Release `go-v1.0.1` 下载匹配平台的 `muguang-go-<os>-<arch>`（Windows 带 `.exe`），按同页 `SHA256SUMS.txt` 校验后运行：
+从 GitHub Release `go-v1.0.2` 下载匹配平台的 `muguang-go-<os>-<arch>`（Windows 带 `.exe`），按同页 `SHA256SUMS.txt` 校验后运行：
 
 ```sh
 chmod +x muguang-go-linux-amd64
@@ -243,7 +243,7 @@ docker compose down
 
 ```sh
 docker run -d --name muguang-studio -p 8787:8787 -v muguang-data:/data \
-ghcr.io/zjccc1999/muguang-studio:go-v1.0.1
+ghcr.io/zjccc1999/muguang-studio:go-v1.0.2
 ```
 
 `ghcr.io/zjccc1999/muguang-studio:latest` 同样可用；若 GHCR 包为私有，先执行 `docker login ghcr.io`。镜像构建目标为 `linux/amd64` 与 `linux/arm64`。升级时保留卷，拉取新标签后重建容器；升级前停止旧容器并备份卷。若用宿主机目录绑定挂载 `/data`，需确保 UID/GID 1000 可写。
@@ -335,7 +335,7 @@ powershell -ExecutionPolicy Bypass -File scripts/verify-go-runtime.ps1
 3. **发布**：标签构建通过 `gh release create` 创建 GitHub Release，上传六个二进制与 `SHA256SUMS.txt`，并标记为 latest。手动触发不创建 Release，只验证测试与构建。
 4. **容器镜像**：在测试与六平台构建通过后，用 Buildx 构建 `linux/amd64`、`linux/arm64` 镜像。仅在 `go-v*` 标签推送时登录 GHCR 并推送 `ghcr.io/<owner>/muguang-studio:go-v<version>` 与 `:latest`；手动触发只本地构建、不推送。
 
-需要本地准备发行资产时，可在已生成前端资源后使用 `scripts/package-go-release.mjs`；此处不展开其参数。当前版本 `1.0.1` 对应标签 `go-v1.0.1`。
+需要本地准备发行资产时，可在已生成前端资源后使用 `scripts/package-go-release.mjs`；此处不展开其参数。当前版本 `1.0.2` 对应标签 `go-v1.0.2`。
 
 ### 应用图标与桌面入口
 

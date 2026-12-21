@@ -1,4 +1,4 @@
-# 幕光 Studio（Go 版 1.0.1）架构复盘与工程打磨路线图
+# 幕光 Studio（Go 版 1.0.1 基线，已发布为 1.0.2）架构复盘与工程打磨路线图
 
 > 作者：architect（T12）· 只读分析，未改动生产源码  
 > 基线：`8c2c939 release: v1.0.1 with updated Flova built-in skill` + 2026-12-22 02:42 前的团队并发工作树改动  
