@@ -3711,7 +3711,7 @@ func (a *App) createAgentKey(userID int64, name any, scopes any, expiresAt any) 
 		if !ok || !parsed.After(time.Now()) {
 			return nil, adminErr(400, "过期时间必须晚于当前时间")
 		}
-		expiresValue = raw
+		expiresValue = parsed.UTC().Format(time.RFC3339)
 	}
 	nameValue := "Agent integration"
 	if name != nil {

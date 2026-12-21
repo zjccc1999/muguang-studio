@@ -363,11 +363,20 @@ func (a *App) withTx(fn func(tx *sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
 	if err := fn(tx); err != nil {
-		_ = tx.Rollback()
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	return nil
 }
 
 func (a *App) getSetting(key, fallback string) string {
@@ -596,7 +605,8 @@ func pathID(r *http.Request, name string) int {
 }
 
 func (a *App) clientIP(r *http.Request) string {
-	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" {
+	trustProxy := strings.TrimSpace(os.Getenv("TRUST_PROXY")) != ""
+	if forwarded := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); forwarded != "" && trustProxy {
 		if idx := strings.IndexByte(forwarded, ','); idx >= 0 {
 			forwarded = forwarded[:idx]
 		}

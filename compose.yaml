@@ -1,0 +1,28 @@
+services:
+  muguang:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: ghcr.io/zjccc1999/muguang-studio:latest
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      TZ: Asia/Shanghai
+      APP_HOST: 0.0.0.0
+      APP_PORT: "8787"
+      APP_DATA_HOME: /data
+      DATA_DIR: /data/data
+      STORAGE_DIR: /data/storage
+      MUGUANG_NO_BROWSER: "1"
+    volumes:
+      - muguang-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  muguang-data:

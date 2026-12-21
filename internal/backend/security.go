@@ -267,6 +267,16 @@ func consumeRateLimit(key string, limit int) (bool, int) {
 	now := time.Now()
 	rateMu.Lock()
 	defer rateMu.Unlock()
+	if len(rateWindows) > 5000 {
+		for k, item := range rateWindows {
+			if !now.Before(item.resetAt) {
+				delete(rateWindows, k)
+			}
+		}
+		if len(rateWindows) > 5000 {
+			rateWindows = map[string]*rateWindow{}
+		}
+	}
 	w := rateWindows[key]
 	if w == nil || !now.Before(w.resetAt) {
 		w = &rateWindow{resetAt: now.Add(time.Minute)}
@@ -292,7 +302,7 @@ func isUserUUID(v string) bool {
 			return false
 		}
 	}
-	return v[0] != '0'
+	return true
 }
 
 func normalizeUserUUID(v string) (string, error) {

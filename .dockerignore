@@ -1,0 +1,63 @@
+# Version control and CI metadata
+.git
+.github
+.gitattributes
+.gitignore
+
+# Local environment, secrets, logs and runtime state
+.env
+.env.*
+*.log
+data
+storage
+logs
+runtime
+.runtime
+.tmp
+*.db
+*.db-shm
+*.db-wal
+*.key
+*.pem
+*.pfx
+*.local.json
+agent-config*.json
+mcp-config*.json
+initial-admin.txt
+
+# Dependencies and generated frontend output (rebuilt in the frontend stage)
+node_modules
+**/node_modules
+dist
+**/dist
+webdist/dist
+Node版/dist
+
+# Local binaries, releases and archives
+muguang.exe
+muguang-go-*
+*.exe
+*.zip
+*.tar.gz
+*.sha256
+*.test
+release
+release-*
+release-local-final
+portable-runtime-backup-*
+Node版/releases
+
+# Frontend sources and fixtures not needed by the image build
+Node版/.github
+Node版/.tmp
+Node版/deploy
+Node版/docs
+Node版/tests
+Node版/node_modules
+
+# Keep the embedded skills data and placeholder explicitly in the build context.
+!webdist/skills-data
+!webdist/skills-data/**
+!webdist/placeholder.txt
+!Node版/server/skills-data
+!Node版/server/skills-data/**

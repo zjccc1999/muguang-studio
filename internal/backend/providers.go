@@ -1303,9 +1303,12 @@ func provDownloadRemote(ctx context.Context, a *App, channel Row, apiKey, target
 		text, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return nil, "", provErr(fmt.Sprintf("下载成片失败（HTTP %d）：%s", resp.StatusCode, provCollapse(string(text))), resp.StatusCode, resp.StatusCode >= 500)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<30))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<30)+1))
 	if err != nil {
 		return nil, "", provNetError(err, "下载成片超时", "下载成片失败")
+	}
+	if len(data) > 1<<30 {
+		return nil, "", provErr("下载成片超过 1 GiB 上限", 413, false)
 	}
 	return data, resp.Header.Get("Content-Type"), nil
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -212,6 +213,20 @@ func (a *App) adminDownloadUpdate(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 404, "当前平台没有匹配的更新资产")
 		return
 	}
+	if len(result.AssetSHA256) != 64 {
+		a.fail(w, 502, "更新资产缺少有效的 SHA-256 摘要，已拒绝下载")
+		return
+	}
+	if _, err := hex.DecodeString(result.AssetSHA256); err != nil {
+		a.fail(w, 502, "更新资产 SHA-256 摘要无效，已拒绝下载")
+		return
+	}
+	downloadURL, parseErr := url.Parse(result.DownloadURL)
+	allowedHosts := map[string]bool{"api.github.com": true, "github.com": true, "objects.githubusercontent.com": true, "release-assets.githubusercontent.com": true}
+	if parseErr != nil || downloadURL.Scheme != "https" || !allowedHosts[strings.ToLower(downloadURL.Hostname())] {
+		a.fail(w, 502, "更新资产下载地址不受信任，已拒绝下载")
+		return
+	}
 	assetName := filepath.Base(result.AssetName)
 	if assetName != result.AssetName || assetName == "." || assetName == ".." || strings.ContainsAny(assetName, `\/`) {
 		a.fail(w, 400, "更新资产名称不合法")
@@ -244,7 +259,21 @@ func (a *App) adminDownloadUpdate(w http.ResponseWriter, r *http.Request) {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	client := &http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}
+	client := &http.Client{
+		Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 8 {
+				return errors.New("too many redirects")
+			}
+			if !strings.EqualFold(req.URL.Hostname(), via[0].URL.Hostname()) {
+				req.Header.Del("Authorization")
+			}
+			if req.URL.Scheme != "https" {
+				return errors.New("insecure redirect")
+			}
+			return nil
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		a.fail(w, 502, "下载更新失败："+redactError(err, token))
@@ -274,7 +303,7 @@ func (a *App) adminDownloadUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sumHex := hex.EncodeToString(hasher.Sum(nil))
-	if result.AssetSHA256 != "" && !strings.EqualFold(sumHex, result.AssetSHA256) {
+	if !strings.EqualFold(sumHex, result.AssetSHA256) {
 		a.fail(w, 502, "更新文件 SHA-256 校验失败")
 		return
 	}

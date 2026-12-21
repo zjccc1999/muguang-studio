@@ -136,6 +136,43 @@ func runStart(args []string, stdout, stderr io.Writer) int {
 
 // startBackend runs the embedded Go backend in-process until ctx is cancelled
 // or the backend fails. Runtime state lives under root/runtime.
+func backendHost() string {
+	if host := strings.TrimSpace(os.Getenv("APP_HOST")); host != "" {
+		return host
+	}
+	if host := strings.TrimSpace(os.Getenv("HOST")); host != "" {
+		return host
+	}
+	return "127.0.0.1"
+}
+
+func backendDataDir(root string, l runtimeLayout) string {
+	if dir := strings.TrimSpace(os.Getenv("DATA_DIR")); dir != "" {
+		return absCleanPath(dir)
+	}
+	if home := strings.TrimSpace(os.Getenv("APP_DATA_HOME")); home != "" {
+		return absCleanPath(filepath.Join(home, "data"))
+	}
+	return l.dataDir
+}
+
+func backendStorageDir(root string, l runtimeLayout) string {
+	if dir := strings.TrimSpace(os.Getenv("STORAGE_DIR")); dir != "" {
+		return absCleanPath(dir)
+	}
+	if home := strings.TrimSpace(os.Getenv("APP_DATA_HOME")); home != "" {
+		return absCleanPath(filepath.Join(home, "storage"))
+	}
+	return l.storageDir
+}
+
+func absCleanPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(path)
+}
+
 func startBackend(ctx context.Context, flagRoot string, flagPort int, noBrowser bool, stdout, stderr io.Writer) error {
 	root := resolveRoot(flagRoot)
 	l := newRuntimeLayout(root)
@@ -187,10 +224,10 @@ func startBackend(ctx context.Context, flagRoot string, flagPort int, noBrowser 
 
 	app, err := backend.New(backend.Options{
 		Root:       root,
-		DataDir:    l.dataDir,
-		StorageDir: l.storageDir,
-		DBFile:     filepath.Join(l.dataDir, "muguang.db"),
-		Host:       "127.0.0.1",
+		DataDir:    backendDataDir(root, l),
+		StorageDir: backendStorageDir(root, l),
+		DBFile:     filepath.Join(backendDataDir(root, l), "muguang.db"),
+		Host:       backendHost(),
 		Port:       port,
 		Version:    version.Version,
 		NoBrowser:  noBrowser,

@@ -187,7 +187,8 @@ func (a *App) serveAgent(w http.ResponseWriter, r *http.Request, mux *http.Serve
 		return
 	}
 	if expires := str(keyRow, "expires_at"); expires != "" {
-		if t, err := time.Parse(time.RFC3339, expires); err == nil && !t.After(time.Now()) {
+		t, err := time.Parse(time.RFC3339Nano, expires)
+		if err != nil || !t.After(time.Now()) {
 			agentUnauthorized("Agent API Key 无效或已过期")
 			return
 		}
@@ -290,12 +291,7 @@ func (a *App) serveAgent(w http.ResponseWriter, r *http.Request, mux *http.Serve
 				return
 			}
 			if str(prev, "state") != "completed" {
-				age := time.Since(parseTime(str(prev, "created_at")))
-				if age > 10*time.Minute {
-					_, _ = a.execSQL("DELETE FROM agent_requests WHERE key_id = ? AND request_key = ? AND state = 'pending'", keyID, idemKey)
-					a.serveAgent(w, r, mux)
-					return
-				}
+				// Fail closed: never delete an ambiguous pending request and charge twice.
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(409)
 				_ = json.NewEncoder(w).Encode(map[string]any{"error": "此请求正在执行或结果待核实，请查询任务列表，不要重复创建计费任务", "code": "request_in_progress"})

@@ -39,17 +39,40 @@ func (a *App) Handler() http.Handler {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 404, "接口不存在")
 	})
-	media := http.StripPrefix("/media/", http.FileServer(http.Dir(a.StorageDir)))
 	mux.Handle("GET /media/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, ".mp4") {
+		rel := strings.TrimPrefix(r.URL.Path, "/media/")
+		if rel == "" || strings.HasSuffix(rel, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		clean := filepath.ToSlash(filepath.Clean("/" + rel))
+		clean = strings.TrimPrefix(clean, "/")
+		top := strings.Split(clean, "/")[0]
+		allowed := map[string]bool{"uploads": true, "outputs": true, "thumbs": true, "audio": true, "covers": true, "tmp": true}
+		if clean == "." || clean == "" || !allowed[top] {
+			http.NotFound(w, r)
+			return
+		}
+		full := filepath.Join(a.StorageDir, filepath.FromSlash(clean))
+		rootPrefix := absClean(a.StorageDir) + string(os.PathSeparator)
+		if !strings.HasPrefix(absClean(full), rootPrefix) {
+			http.NotFound(w, r)
+			return
+		}
+		info, err := os.Lstat(full)
+		if err != nil || !info.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.HasSuffix(clean, ".mp4") {
 			w.Header().Set("Accept-Ranges", "bytes")
 		}
-		if strings.Contains(r.URL.Path, "/outputs/") {
+		if strings.HasPrefix(clean, "outputs/") {
 			w.Header().Set("Cache-Control", "public, max-age=3600")
 		} else {
 			w.Header().Set("Cache-Control", "public, max-age=86400")
 		}
-		media.ServeHTTP(w, r)
+		http.ServeFile(w, r, full)
 	}))
 	webFS := webassets.WebFS()
 	distDir := filepath.Join(a.Root, "dist")
@@ -252,6 +275,7 @@ func (a *App) rebindNetwork(lan bool) error {
 func (a *App) switchListener(host string) error {
 	a.mu.Lock()
 	oldServer := a.server
+	oldHost := a.boundHost
 	port := a.boundPort
 	if port == 0 {
 		port = a.Port
@@ -260,15 +284,26 @@ func (a *App) switchListener(host string) error {
 	if oldServer != nil {
 		_ = oldServer.Close()
 	}
-	addr := net.JoinHostPort(host, strconvItoa(port))
 	var listener net.Listener
 	var err error
-	for attempt := 0; attempt < 40; attempt++ {
-		listener, err = net.Listen("tcp", addr)
+	actualHost := host
+	hosts := []string{host}
+	if oldHost != "" && oldHost != host {
+		hosts = append(hosts, oldHost)
+	}
+	for _, candidateHost := range hosts {
+		addr := net.JoinHostPort(candidateHost, strconvItoa(port))
+		for attempt := 0; attempt < 40; attempt++ {
+			listener, err = net.Listen("tcp", addr)
+			if err == nil {
+				actualHost = candidateHost
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
 		if err == nil {
 			break
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
 	if err != nil {
 		return err
@@ -277,7 +312,7 @@ func (a *App) switchListener(host string) error {
 	a.mu.Lock()
 	a.server = server
 	a.listener = listener
-	a.boundHost = host
+	a.boundHost = actualHost
 	a.boundPort = listener.Addr().(*net.TCPAddr).Port
 	a.mu.Unlock()
 	a.wg.Add(1)
