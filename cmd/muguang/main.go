@@ -86,6 +86,7 @@ check-update 凭据与环境 / credentials and environment:
   不接受命令行 token 参数，也不会打印 token。A token is never a flag and is never printed.
   凭据顺序：MUGUANG_GITHUB_TOKEN（优先）、GITHUB_TOKEN、GH_TOKEN、gh auth、git credential。
   --repo 覆盖 MUGUANG_UPDATE_REPO；--api-base 覆盖 MUGUANG_GITHUB_API。
+  更新代理：MUGUANG_UPDATE_PROXY（支持 http://、https://、socks5://、socks5h://）；未设置时沿用 HTTPS_PROXY / HTTP_PROXY。
   不要把真实 token 写进命令行、源码、共享文档或便携包。
 
 退出码 / Exit codes:
@@ -659,6 +660,7 @@ func runCheckUpdate(args []string, stdout, stderr io.Writer) int {
 		Repository:     repository,
 		APIBase:        baseURL,
 		Token:          token,
+		ProxyURL:       strings.TrimSpace(os.Getenv("MUGUANG_UPDATE_PROXY")),
 	})
 	if errors.Is(err, updater.ErrNoStableRelease) {
 		result = updater.Result{

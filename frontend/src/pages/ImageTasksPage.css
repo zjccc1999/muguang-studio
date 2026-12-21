@@ -3,7 +3,7 @@
 .image-tasks-toolbar .filter-tabs { flex-wrap: wrap; }
 .image-task-grid-panel { min-height: 220px; padding: 17px; }
 .image-task-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-.image-task-card { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: #fff; box-shadow: var(--shadow-sm); }
+.image-task-card { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: #fff; box-shadow: var(--shadow-sm); content-visibility: auto; contain-intrinsic-size: auto 310px; }
 .image-task-media { position: relative; display: flex; width: 100%; aspect-ratio: 4 / 3; align-items: center; justify-content: center; overflow: hidden; border: 0; padding: 0; background: linear-gradient(140deg, #10192d, #1b2947); cursor: pointer; }
 .image-task-media img { width: 100%; height: 100%; object-fit: cover; transition: transform .24s ease; }
 .image-task-media:hover img { transform: scale(1.025); }
@@ -32,8 +32,6 @@
 .image-task-detail-side { min-width: 0; }
 .image-task-detail-side .detail-kv { gap: 8px; font-size: 11.5px; }
 .image-task-detail-side .detail-kv > strong { max-width: 72%; }
-.task-expired-hint { color: #9b671b; font-size: 10px; white-space: nowrap; }
-
 @media (max-width: 1260px) {
   .image-task-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

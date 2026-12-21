@@ -1,28 +1,30 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertCircle, CheckCircle2, Clapperboard, Clock3, Copy, Download, ListChecks, RefreshCw,
-  RotateCcw, Search, Trash2, X, XCircle
+  RotateCcw, Search, X, XCircle
 } from 'lucide-react';
-import { api, del, post } from '../api';
+import { api, post } from '../api';
 import { useApp } from '../context';
 import { TaskTable } from '../components/TaskTable';
+import { useAdminDelete } from '../components/useAdminDelete';
 import {
   ConfirmDialog, EmptyState, Modal, Spinner, StatusPill
 } from '../components/ui';
-import { MODE_LABELS, PROVIDER_SHORT } from '../constants';
+import { MODE_LABELS } from '../constants';
 import type { Generation } from '../types';
 import {
-  copyText, elapsedLabel, formatDateTime, formatFullDate, isActiveStatus, shortPrompt, statusLabel, timeAgo
+  elapsedLabel, formatDateTime, formatFullDate, isActiveStatus, mergeById, shallowEqualRecord, statusLabel
 } from '../utils';
-import { useDebounced, usePolling } from '../hooks';
+import { useDebounced, usePolling, useRequestSeq } from '../hooks';
 
 interface TaskStats { total: number; active: number; succeeded: number; failed: number; canceled: number; }
 
 export function TasksContent({ admin = false }: { admin?: boolean }) {
-  const { notify, refreshUser } = useApp();
+  const { notify, refreshUser, copy } = useApp();
   const location = useLocation();
   const navigate = useNavigate();
+  const seq = useRequestSeq();
   const [generations, setGenerations] = useState<Generation[]>([]);
   const [stats, setStats] = useState<TaskStats>({ total: 0, active: 0, succeeded: 0, failed: 0, canceled: 0 });
   const [loading, setLoading] = useState(true);
@@ -31,67 +33,93 @@ export function TasksContent({ admin = false }: { admin?: boolean }) {
   const [status, setStatus] = useState('all');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [preview, setPreview] = useState<Generation | null>(null);
-  const [deleting, setDeleting] = useState<Generation | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const openedPreviewRef = useRef(false);
+  const openedPreviewRef = useRef<string | null>(null);
+  const aliveRef = useRef(true);
+  useEffect(() => () => { aliveRef.current = false; }, []);
 
-  async function load(silent = false) {
+  const load = useCallback(async (silent = false, signal?: AbortSignal) => {
+    const ticket = seq.begin();
     if (!silent) setRefreshing(true);
     try {
       const q = new URLSearchParams({ limit: '150' });
       if (status !== 'all') q.set('status', status);
       if (debouncedSearch.trim()) q.set('search', debouncedSearch.trim());
-      const res = await api<{ generations: Generation[]; stats: TaskStats }>(`/generations?${q.toString()}`);
-      setGenerations(res.generations);
-      setStats(res.stats || { total: 0, active: 0, succeeded: 0, failed: 0, canceled: 0 });
-      setPreview((prev) => prev ? (res.generations.find((g) => g.id === prev.id) || prev) : prev);
-    } catch (e: any) { if (!silent) notify(e.message, 'error'); }
-    finally { setLoading(false); setRefreshing(false); }
-  }
-  useEffect(() => { setLoading(true); load(); }, [status, debouncedSearch]);
+      const res = await api<{ generations: Generation[]; stats: TaskStats }>(`/generations?${q.toString()}`, { signal });
+      if (signal?.aborted || !seq.isLatest(ticket)) return;
+      const next = res.generations || [];
+      setGenerations((prev) => mergeById(prev, next));
+      const nextStats = res.stats || { total: 0, active: 0, succeeded: 0, failed: 0, canceled: 0 };
+      setStats((prev) => shallowEqualRecord(prev, nextStats) ? prev : nextStats);
+      setPreview((prev) => {
+        if (!prev) return prev;
+        const found = next.find((g) => g.id === prev.id);
+        return found && found !== prev ? found : prev;
+      });
+    } catch (e: any) {
+      if (!signal?.aborted && seq.isLatest(ticket) && !silent) notify(e.message || '任务列表加载失败', 'error');
+    } finally {
+      if (!signal?.aborted && seq.isLatest(ticket)) {
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
+  }, [status, debouncedSearch, notify, seq]);
+
+  const { isAdmin, target: deleting, busy: deleteBusy, requestDelete, cancelDelete, confirmDelete } = useAdminDelete<Generation>({
+    path: (gen) => `/generations/${gen.id}`,
+    successMessage: () => '生成记录已删除',
+    onDeleted: async (gen) => {
+      setPreview((prev) => prev?.id === gen.id ? null : prev);
+      await load(true);
+    }
+  });
+  const canDelete = admin && isAdmin;
+
+  useEffect(() => {
+    setLoading(true);
+    const controller = new AbortController();
+    void load(false, controller.signal);
+    return () => controller.abort();
+  }, [load]);
 
   const anyActive = generations.some((g) => isActiveStatus(g.status));
-  usePolling(() => load(true), anyActive ? 2600 : null, [status, debouncedSearch]);
+  usePolling((signal) => load(true, signal), anyActive ? 2600 : null, [load, anyActive]);
 
   useEffect(() => {
     const previewId = (location.state as any)?.previewId;
-    if (!previewId || openedPreviewRef.current) return;
-    openedPreviewRef.current = true;
-    api<{ generation: Generation }>(`/generations/${previewId}`).then((res) => setPreview(res.generation)).catch(() => {});
+    if (!previewId || openedPreviewRef.current === previewId) return;
+    openedPreviewRef.current = previewId;
+    const controller = new AbortController();
+    api<{ generation: Generation }>(`/generations/${previewId}`, { signal: controller.signal })
+      .then((res) => { if (aliveRef.current) setPreview(res.generation); })
+      .catch((e: any) => { if (aliveRef.current) notify(e.message || '任务详情读取失败', 'error'); });
     navigate(location.pathname, { replace: true, state: null });
-  }, [location.state]);
+  }, [location.state, location.pathname, navigate, notify]);
 
-  async function cancel(gen: Generation) {
+  const cancel = useCallback(async (gen: Generation) => {
     setBusyId(gen.id);
     try {
       const res = await post<{ message: string }>(`/generations/${gen.id}/cancel`);
       notify(res.message || '任务已取消');
-      refreshUser();
+      void refreshUser();
       await load(true);
       setPreview((prev) => prev?.id === gen.id ? { ...prev, status: 'canceled', stage: '已取消' } : prev);
     } catch (e: any) { notify(e.message, 'error'); }
     finally { setBusyId(null); }
-  }
-  async function retry(gen: Generation) {
+  }, [load, notify, refreshUser]);
+  const retry = useCallback(async (gen: Generation) => {
     setBusyId(gen.id);
     try {
       const res = await post<{ generation: Generation }>(`/generations/${gen.id}/retry`);
       notify('已按相同参数重新提交，新任务已进入队列');
-      refreshUser();
+      void refreshUser();
       if (status !== 'all') setStatus('all'); else await load(true);
       setPreview((prev) => prev?.id === gen.id ? null : prev);
       return res.generation;
     } catch (e: any) { notify(e.message, 'error'); if (e.status === 402) refreshUser(); }
     finally { setBusyId(null); }
-  }
-  async function confirmDelete() {
-    if (!deleting) return;
-    setDeleteBusy(true);
-    try { await del(`/generations/${deleting.id}`); notify('生成记录已删除'); setDeleting(null); if (preview?.id === deleting.id) setPreview(null); load(true); }
-    catch (e: any) { notify(e.message, 'error'); }
-    finally { setDeleteBusy(false); }
-  }
+  }, [status, load, notify, refreshUser]);
 
   const tabs = useMemo(() => [
     { value: 'all', label: '全部任务', count: stats.total, icon: ListChecks },
@@ -127,7 +155,7 @@ export function TasksContent({ admin = false }: { admin?: boolean }) {
         {loading ? <div className="page-loading inner"><Spinner size={22}/><span>正在加载任务…</span></div> : generations.length === 0 ? (
           <EmptyState icon={<ListChecks size={26}/>} title={search || status !== 'all' ? '没有符合条件的任务' : '还没有生成任务'} description={search || status !== 'all' ? '试试换一个关键词或状态筛选。' : '进入任意短剧项目的创作台，选择 API 渠道并提交第一个镜头。'} action={<Link to="/projects" className="btn btn-primary"><Clapperboard size={15}/>去短剧项目</Link>}/>
         ) : (
-          <TaskTable generations={generations} admin={admin} busyId={busyId} onPreview={setPreview} onCancel={cancel} onRetry={retry as any} onDelete={admin ? setDeleting : undefined}/>
+          <TaskTable generations={generations} admin={canDelete} busyId={busyId} onPreview={setPreview} onCancel={cancel} onRetry={retry} onDelete={canDelete ? requestDelete : undefined}/>
         )}
       </div>
 
@@ -136,11 +164,11 @@ export function TasksContent({ admin = false }: { admin?: boolean }) {
         title={preview?.shotTitle || '任务详情'} subtitle={preview ? `${preview.projectTitle || '独立任务'}${preview.shotCode ? ` · ${preview.shotCode}` : ''} · ${formatFullDate(preview.createdAt)}` : ''}
         footer={preview ? (
           <>
-            <button type="button" className="btn btn-secondary" onClick={() => { copyText(preview.id); notify('任务 ID 已复制'); }}><Copy size={14}/>复制任务 ID</button>
+            <button type="button" className="btn btn-secondary" onClick={() => { void copy(preview.id, '任务 ID 已复制'); }}><Copy size={14}/>复制任务 ID</button>
             <span style={{ flex: 1 }}/>
             {preview.status === 'succeeded' && preview.videoUrl && !preview.expiredAt && <a className="btn btn-secondary" href={preview.videoUrl} download={`muguang-${preview.id}.mp4`}><Download size={15}/>下载成片</a>}
             {preview.status === 'succeeded' && preview.expiredAt && <small className="task-expired-hint">成片已于 {formatFullDate(preview.expiredAt)} 按保存期限清理</small>}
-            <button type="button" className="btn btn-primary" onClick={() => { retry(preview); setPreview(null); }} disabled={busyId === preview.id}><RotateCcw size={15}/>按相同参数重试</button>
+            <button type="button" className="btn btn-primary" onClick={() => { void retry(preview); setPreview(null); }} disabled={busyId === preview.id}><RotateCcw size={15}/>按相同参数重试</button>
           </>
         ) : null}
       >
@@ -182,12 +210,13 @@ export function TasksContent({ admin = false }: { admin?: boolean }) {
           </div>
         )}
       </Modal>
-      <ConfirmDialog open={Boolean(deleting)} title="删除生成记录" description={<>确定删除任务 #{deleting?.id.slice(-6)} 吗？本机保存的成片与封面会一并删除，已有项目与片段保持不变。</>} confirmText="删除记录" loading={deleteBusy} onClose={() => setDeleting(null)} onConfirm={confirmDelete}/>
+      {canDelete && <ConfirmDialog open={Boolean(deleting)} title="删除生成记录" description={<>确定删除任务 #{deleting?.id.slice(-6)} 吗？本机保存的成片与封面会一并删除，已有项目与片段保持不变。</>} confirmText="删除记录" loading={deleteBusy} onClose={cancelDelete} onConfirm={confirmDelete}/>}
     </>
   );
 }
 
 export default function TasksPage() {
+  const { user } = useApp();
   return (
     <div className="page-container tasks-page">
       <div className="page-heading">
@@ -198,7 +227,7 @@ export default function TasksPage() {
         </div>
       <div className="page-heading-actions"><Link to="/projects" className="btn btn-primary btn-lg"><Clapperboard size={17}/>去创作台生成</Link></div>
       </div>
-      <TasksContent/>
+      <TasksContent admin={user?.role === 'admin'}/>
     </div>
   );
 }

@@ -702,3 +702,90 @@ func TestResolveTokenPrefersEnvironmentVariablesInOrder(t *testing.T) {
 		t.Fatal("ResolveToken did not trim the environment token")
 	}
 }
+
+func TestParseProxyURL(t *testing.T) {
+	valid := []string{
+		"http://127.0.0.1:7890",
+		"https://proxy.example.test:8443",
+		"socks5://127.0.0.1:1080",
+		"socks5h://user:pass@proxy.example.test:1080",
+		"  HTTP://127.0.0.1:7890  ",
+	}
+	for _, raw := range valid {
+		parsed, err := updater.ParseProxyURL(raw)
+		if err != nil || parsed == nil || parsed.Hostname() == "" {
+			t.Errorf("ParseProxyURL(%q) = (%v, %v), want valid URL", raw, parsed, err)
+		}
+	}
+	invalid := []string{
+		"",
+		"   ",
+		"127.0.0.1:7890",
+		"ftp://127.0.0.1:21",
+		"http://",
+		"http://:7890",
+		"socks4://127.0.0.1:1080",
+		"http://127.0.0.1:99999",
+		"://bad",
+	}
+	for _, raw := range invalid {
+		if parsed, err := updater.ParseProxyURL(raw); err == nil {
+			t.Errorf("ParseProxyURL(%q) = %v, want error", raw, parsed)
+		}
+	}
+}
+
+func TestCheckRoutesThroughExplicitProxy(t *testing.T) {
+	var proxied atomic.Int32
+	proxy := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		proxied.Add(1)
+		if r.Method != http.MethodGet {
+			t.Errorf("proxy method = %q, want GET", r.Method)
+		}
+		if r.URL.Host != "api.example.invalid" {
+			t.Errorf("proxy request host = %q, want api.example.invalid (absolute proxy request)", r.URL.Host)
+		}
+		if !strings.HasPrefix(r.URL.Path, "/repos/zjccc1999/muguang-studio/releases") {
+			t.Errorf("proxy request path = %q", r.URL.Path)
+		}
+		writeJSON(t, w, http.StatusOK, []releaseFixture{
+			{TagName: "go-v1.0.2", Name: "Muguang Studio Go 1.0.2", PublishedAt: "2026-12-22T00:00:00Z"},
+		})
+	})
+
+	result, err := updater.Check(context.Background(), updater.Options{
+		CurrentVersion: "1.0.1",
+		APIBase:        "http://api.example.invalid",
+		ProxyURL:       proxy.URL,
+		GOOS:           "windows",
+		GOARCH:         "amd64",
+	})
+	if err != nil {
+		t.Fatalf("Check via proxy: %v", err)
+	}
+	if proxied.Load() == 0 {
+		t.Fatal("explicit update proxy was not used")
+	}
+	if result.LatestVersion != "1.0.2" || result.Tag != "go-v1.0.2" || !result.UpdateAvailable {
+		t.Errorf("unexpected result via proxy: %+v", result)
+	}
+}
+
+func TestCheckRejectsInvalidExplicitProxy(t *testing.T) {
+	var requests atomic.Int32
+	server := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		writeJSON(t, w, http.StatusOK, []releaseFixture{})
+	})
+	_, err := updater.Check(context.Background(), updater.Options{
+		CurrentVersion: "1.0.1",
+		APIBase:        server.URL,
+		ProxyURL:       "ftp://127.0.0.1:21",
+	})
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "proxy") {
+		t.Fatalf("Check with invalid proxy error = %v, want proxy validation error", err)
+	}
+	if requests.Load() != 0 {
+		t.Fatal("invalid proxy must fail before issuing any request")
+	}
+}

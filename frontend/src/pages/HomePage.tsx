@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  ArrowUpRight, ChevronRight, Clapperboard, Clock3, Coins, Copy, FolderPlus, ImagePlus,
+  ArrowUpRight, ChevronRight, Clapperboard, Coins, Copy, FolderPlus, ImagePlus,
   Layers3, PlayCircle, Plus, RadioTower, Sparkles, Video, WandSparkles
 } from 'lucide-react';
 import { api } from '../api';
@@ -11,7 +11,7 @@ import { TaskTable } from '../components/TaskTable';
 import { EmptyState, Spinner, StatusPill } from '../components/ui';
 import { PROVIDER_SHORT } from '../constants';
 import type { Channel, Generation, Project, PromptTemplate, User } from '../types';
-import { copyText, formatCredits, formatDuration, greeting, timeAgo, todayLabel } from '../utils';
+import { formatCredits, formatDuration, greeting, todayLabel } from '../utils';
 
 interface DashboardData {
   user: User;
@@ -24,23 +24,42 @@ interface DashboardData {
 }
 
 export default function HomePage() {
-  const { user, notify, setUser } = useApp();
+  const { user, notify, setUser, copy } = useApp();
   const navigate = useNavigate();
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let alive = true;
-    api<DashboardData>('/dashboard').then((res) => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError('');
+    api<DashboardData>('/dashboard', { signal: controller.signal }).then((res) => {
       if (!alive) return;
       setData(res);
       setUser(res.user);
-    }).catch((e) => notify(e.message, 'error')).finally(() => { if (alive) setLoading(false); });
-    return () => { alive = false; };
-  }, []);
+    }).catch((e: any) => {
+      if (!alive) return;
+      setError(e.message || '首页数据加载失败，请稍后重试');
+      notify(e.message || '首页数据加载失败', 'error');
+    }).finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; controller.abort(); };
+  }, [reloadKey]);
 
-  if (loading || !data) {
+  if (loading) {
     return <div className="page-loading"><Spinner size={24}/><span>正在整理你的片场…</span></div>;
+  }
+  if (!data) {
+    return (
+      <div className="page-container">
+        <div className="panel">
+          <EmptyState icon={<Clapperboard size={24}/>} title="片场暂时打不开" description={error || '首页数据暂不可用，请稍后重试。'}
+            action={<button type="button" className="btn btn-primary" onClick={() => setReloadKey((key) => key + 1)}>重新加载</button>}/>
+        </div>
+      </div>
+    );
   }
 
   const latest = data.projects[0];
@@ -167,7 +186,7 @@ export default function HomePage() {
                 <div className="inspiration-row" key={t.id}>
                   <span className="inspiration-no">{String(i + 1).padStart(2, '0')}</span>
                   <div className="inspiration-text"><strong>{t.title}</strong><span>{t.description}</span></div>
-                  <button type="button" className="icon-btn soft" title="复制提示词" onClick={async () => { await copyText(t.content); notify('提示词已复制到剪贴板'); }}><Copy size={14}/></button>
+                  <button type="button" className="icon-btn soft" title="复制提示词" aria-label={`复制提示词 ${t.title}`} onClick={() => { void copy(t.content, '提示词已复制到剪贴板'); }}><Copy size={14}/></button>
                 </div>
               ))}
             </div>

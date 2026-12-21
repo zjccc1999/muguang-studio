@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bell, Check, ChevronDown, Coins, Copy, FolderKanban, Home, Images, LayoutDashboard, ListChecks, LogOut,
@@ -49,7 +49,8 @@ export function AppShell() {
   const { user, logout, notify } = useApp();
   const [menuOpen, setMenuOpen] = useState(false);
   const [idCopied, setIdCopied] = useState(false);
-  const menuRef = useClickOutside<HTMLDivElement>(() => setMenuOpen(false));
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+  const menuRef = useClickOutside<HTMLDivElement>(closeMenu);
   const navigate = useNavigate();
   const location = useLocation();
   useEffect(() => { setMenuOpen(false); setIdCopied(false); }, [location.pathname]);
@@ -96,7 +97,7 @@ export function AppShell() {
             </div>
             <NavLink to="/tasks" className="icon-btn topbar-icon" aria-label="任务通知"><Bell size={18}/><i className="notify-dot"/></NavLink>
             <div className="user-menu-wrap" ref={menuRef}>
-              <button type="button" className="user-trigger" onClick={() => setMenuOpen((v) => !v)} aria-expanded={menuOpen}>
+              <button type="button" className="user-trigger" onClick={() => setMenuOpen((v) => !v)} aria-expanded={menuOpen} aria-haspopup="menu">
                 <Avatar name={user.name} color={user.avatarColor} size={32}/>
                 <span className="user-trigger-name">{user.name}</span>
                 <ChevronDown size={14}/>

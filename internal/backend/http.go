@@ -1,18 +1,23 @@
 package backend
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/rand"
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"mime"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	webassets "github.com/zjccc1999/muguang-studio"
@@ -20,6 +25,227 @@ import (
 
 //go:embed openapi.json
 var openAPIBytes []byte
+
+var mediaGzipPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, 5)
+		return w
+	},
+}
+
+// Dynamic API responses use BestSpeed: at 100–150 KB JSON the encoder CPU is
+// roughly half of level 5 for a few KB more wire bytes, which keeps loopback
+// latency close to identity while LAN clients still see 3–6x smaller bodies.
+var dynamicGzipPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+var mediaAllowedTops = map[string]bool{"uploads": true, "outputs": true, "thumbs": true, "audio": true, "covers": true, "tmp": true}
+
+var mediaBlockedSuffixes = []string{".svg", ".html", ".htm", ".xhtml", ".xml"}
+
+// staticGzipCache memoizes compressed immutable/static bodies so repeat loads
+// skip gzip CPU entirely (keyed by request path + content length).
+type staticGzipEntry struct {
+	size int
+	gz   []byte
+}
+
+var (
+	staticGzipMu      sync.Mutex
+	staticGzipEntries = map[string]staticGzipEntry{}
+)
+
+func staticGzipCached(key string, data []byte) []byte {
+	staticGzipMu.Lock()
+	entry, ok := staticGzipEntries[key]
+	staticGzipMu.Unlock()
+	if ok && entry.size == len(data) {
+		return entry.gz
+	}
+	var buf bytes.Buffer
+	buf.Grow(len(data) / 2)
+	if err := gzipPooled(&buf, data); err != nil {
+		return nil
+	}
+	gz := buf.Bytes()
+	staticGzipMu.Lock()
+	if len(staticGzipEntries) < 256 {
+		staticGzipEntries[key] = staticGzipEntry{size: len(data), gz: gz}
+	}
+	staticGzipMu.Unlock()
+	return gz
+}
+
+// gzipPooled compresses data with a pooled level-5 writer.
+func gzipPooled(dst io.Writer, data []byte) error {
+	gz := mediaGzipPool.Get().(*gzip.Writer)
+	gz.Reset(dst)
+	_, err := gz.Write(data)
+	if err == nil {
+		err = gz.Close()
+	}
+	if err != nil {
+		_ = gz.Close()
+	}
+	mediaGzipPool.Put(gz)
+	return err
+}
+
+// acceptsGzip reports whether the client accepts gzip (respecting q=0).
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		name, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			continue
+		}
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(params), "q="); ok {
+			if v, err := strconv.ParseFloat(strings.TrimSpace(rest), 64); err == nil && v <= 0 {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func compressibleMime(ctype string) bool {
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(ctype, ";")[0]))
+	if strings.HasPrefix(ct, "text/") {
+		return true
+	}
+	switch ct {
+	case "application/json", "application/javascript", "application/x-javascript",
+		"application/xml", "application/xhtml+xml", "image/svg+xml", "application/manifest+json":
+		return true
+	}
+	return strings.HasSuffix(ct, "+json") || strings.HasSuffix(ct, "+xml")
+}
+
+// gzipResponseWriter buffers small responses and transparently gzips larger
+// compressible ones (JSON / text). Streaming callers get Flush passthrough.
+type gzipResponseWriter struct {
+	w        http.ResponseWriter
+	gz       *gzip.Writer
+	buf      []byte
+	status   int
+	decided  bool
+	compress bool
+}
+
+const gzipMinBytes = 1024
+
+func (g *gzipResponseWriter) Header() http.Header { return g.w.Header() }
+
+func (g *gzipResponseWriter) WriteHeader(status int) {
+	if g.decided || g.status != 0 {
+		return
+	}
+	if status >= 100 && status < 200 {
+		g.w.WriteHeader(status)
+		return
+	}
+	g.status = status
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !g.decided {
+		g.buf = append(g.buf, p...)
+		if len(g.buf) < gzipMinBytes {
+			return len(p), nil
+		}
+		g.decide(true)
+		return len(p), nil
+	}
+	if g.compress {
+		return g.gz.Write(p)
+	}
+	return g.w.Write(p)
+}
+
+func (g *gzipResponseWriter) decide(reached bool) {
+	if g.decided {
+		return
+	}
+	g.decided = true
+	h := g.w.Header()
+	status := g.status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	g.compress = reached && len(g.buf) >= gzipMinBytes && compressibleMime(h.Get("Content-Type"))
+	if !g.compress {
+		g.w.WriteHeader(status)
+		if len(g.buf) > 0 {
+			_, _ = g.w.Write(g.buf)
+		}
+		g.buf = nil
+		return
+	}
+	h.Set("Content-Encoding", "gzip")
+	h.Add("Vary", "Accept-Encoding")
+	h.Del("Content-Length")
+	gz := dynamicGzipPool.Get().(*gzip.Writer)
+	gz.Reset(g.w)
+	g.gz = gz
+	g.w.WriteHeader(status)
+	if len(g.buf) > 0 {
+		_, _ = g.gz.Write(g.buf)
+	}
+	g.buf = nil
+}
+
+func (g *gzipResponseWriter) Flush() {
+	if !g.decided {
+		g.decide(true)
+	}
+	if g.compress && g.gz != nil {
+		_ = g.gz.Flush()
+	}
+	if f, ok := g.w.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (g *gzipResponseWriter) Unwrap() http.ResponseWriter { return g.w }
+
+func (g *gzipResponseWriter) finish() {
+	if !g.decided {
+		g.decide(false)
+	}
+	if g.compress && g.gz != nil {
+		_ = g.gz.Close()
+		dynamicGzipPool.Put(g.gz)
+		g.gz = nil
+	}
+}
+
+func (a *App) writeStatic(w http.ResponseWriter, r *http.Request, cacheKey string, data []byte, ctype, cacheControl string) {
+	w.Header().Set("Cache-Control", cacheControl)
+	if ctype != "" {
+		w.Header().Set("Content-Type", ctype)
+	}
+	if compressibleMime(ctype) {
+		w.Header().Add("Vary", "Accept-Encoding")
+	}
+	if r.Method == http.MethodGet && len(data) >= gzipMinBytes && compressibleMime(ctype) && acceptsGzip(r) {
+		if gz := staticGzipCached(cacheKey, data); gz != nil {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(gz)
+			return
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		w.WriteHeader(http.StatusOK)
+		_ = gzipPooled(w, data)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
 
 func (a *App) serveOpenAPI(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -46,13 +272,12 @@ func (a *App) Handler() http.Handler {
 		clean := filepath.ToSlash(filepath.Clean("/" + rel))
 		clean = strings.TrimPrefix(clean, "/")
 		top := strings.Split(clean, "/")[0]
-		allowed := map[string]bool{"uploads": true, "outputs": true, "thumbs": true, "audio": true, "covers": true, "tmp": true}
-		if clean == "." || clean == "" || !allowed[top] {
+		if clean == "." || clean == "" || !mediaAllowedTops[top] {
 			http.NotFound(w, r)
 			return
 		}
 		lowerClean := strings.ToLower(clean)
-		for _, blocked := range []string{".svg", ".html", ".htm", ".xhtml", ".xml"} {
+		for _, blocked := range mediaBlockedSuffixes {
 			if strings.HasSuffix(lowerClean, blocked) {
 				http.NotFound(w, r)
 				return
@@ -105,31 +330,23 @@ func (a *App) Handler() http.Handler {
 				clean = "index.html"
 			}
 			if data, err := fs.ReadFile(webFS, clean); err == nil {
+				cacheControl := "no-cache"
 				if strings.HasPrefix(clean, "assets/") {
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-				} else {
-					w.Header().Set("Cache-Control", "no-cache")
+					cacheControl = "public, max-age=31536000, immutable"
 				}
-				if ctype := mime.TypeByExtension(filepath.Ext(clean)); ctype != "" {
-					w.Header().Set("Content-Type", ctype)
-				}
-				w.WriteHeader(http.StatusOK)
-				_, _ = w.Write(data)
+				a.writeStatic(w, r, clean, data, mime.TypeByExtension(filepath.Ext(clean)), cacheControl)
 				return
 			}
 			if strings.HasPrefix(r.URL.Path, "/api") || strings.HasPrefix(r.URL.Path, "/media") {
 				http.NotFound(w, r)
 				return
 			}
-			w.Header().Set("Cache-Control", "no-cache")
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			index, err := fs.ReadFile(webFS, "index.html")
 			if err != nil {
 				http.NotFound(w, r)
 				return
 			}
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(index)
+			a.writeStatic(w, r, "index.html", index, "text/html; charset=utf-8", "no-cache")
 		})
 	} else {
 		siteMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -174,6 +391,12 @@ func (a *App) Handler() http.Handler {
 			}
 			if strings.HasPrefix(r.URL.Path, "/api/agent/v1") {
 				a.serveAgent(w, r, apiMux)
+				return
+			}
+			if r.Method == http.MethodGet && !strings.HasPrefix(r.URL.Path, "/api/agent/") && acceptsGzip(r) {
+				gw := &gzipResponseWriter{w: w}
+				apiMux.ServeHTTP(gw, r)
+				gw.finish()
 				return
 			}
 			apiMux.ServeHTTP(w, r)
@@ -279,9 +502,13 @@ func (a *App) rebindNetwork(lan bool) error {
 	}
 	go func() {
 		time.Sleep(40 * time.Millisecond)
+		previous := a.getSetting("lan_enabled", "")
 		if err := a.switchListener(target); err != nil {
 			logf("[network] rebind to %s failed: %v", target, err)
-			_ = a.setSetting("lan_enabled", "false")
+			// Restore the actual previous state instead of forcing "false":
+			// a failed disable must not claim the listener is loopback-only,
+			// and a failed enable must not persist a state that never bound.
+			_ = a.setSetting("lan_enabled", previous)
 		}
 	}()
 	return nil
@@ -340,22 +567,22 @@ func (a *App) switchListener(host string) error {
 	return nil
 }
 
+// initialListenHost resolves the startup bind address from the lan_enabled
+// setting: LAN access is on by default, only an explicit "false" keeps the
+// server loopback-only.
+func initialListenHost(lanSetting string) string {
+	if strings.EqualFold(strings.TrimSpace(lanSetting), "false") {
+		return "127.0.0.1"
+	}
+	return "0.0.0.0"
+}
+
 // Run seeds data, starts background workers and serves HTTP until ctx is cancelled.
 func (a *App) Run(ctx context.Context) error {
 	if err := a.seedDatabase(); err != nil {
 		return err
 	}
-	lan := a.getSetting("lan_enabled", "")
-	initialLan := false
-	if lan == "true" || lan == "false" {
-		initialLan = lan == "true"
-	} else {
-		initialLan = a.Host != "" && a.Host != "127.0.0.1" && a.Host != "localhost" && a.Host != "::1"
-	}
-	targetHost := "127.0.0.1"
-	if initialLan {
-		targetHost = "0.0.0.0"
-	}
+	targetHost := initialListenHost(a.getSetting("lan_enabled", ""))
 	if err := a.switchListener(targetHost); err != nil {
 		return err
 	}

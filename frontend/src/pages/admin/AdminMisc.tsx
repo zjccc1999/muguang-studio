@@ -1,142 +1,24 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
-  Activity, AlertCircle, ArrowRight, CheckCircle2, Clapperboard, Coins, Download, Eye, FolderKanban, FolderOpen, HardDrive, MemoryStick,
-  Image as ImageIcon, Images, KeyRound, Layers3, ListChecks, Pencil, Plus, RefreshCw, RotateCcw, Save,
-  Search, Settings, ShieldCheck, Sparkles, Star, Trash2, TrendingUp, Users, X
+  Activity, AlertCircle, CheckCircle2, Clapperboard, Coins, Download, Eye, FolderOpen, HardDrive, MemoryStick,
+  Image as ImageIcon, Layers3, Pencil, Plus, RefreshCw, RotateCcw, Save,
+  Search, Settings, ShieldCheck, Sparkles, Star, Trash2, Users, X
 } from 'lucide-react';
-import {
-  Area, AreaChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis
-} from 'recharts';
-import { api, del, patch, post, put } from '../../api';
+import { api, patch, post, put } from '../../api';
 import { useApp } from '../../context';
-import { usePolling } from '../../hooks';
+import { usePolling, useRequestSeq } from '../../hooks';
 import { RenameProjectModal } from '../../components/RenameProjectModal';
 import { ProjectCostModal } from '../../components/ProjectCostModal';
 import { ConfirmDialog, EmptyState, Field, Modal, SelectMenu, Spinner, StatusPill, Switch } from '../../components/ui';
+import { useAdminDelete } from '../../components/useAdminDelete';
 import { TasksContent } from '../TasksPage';
 import { AssetsContent } from '../AssetsPage';
-import type { ActivityLog, Generation, ImageGeneration, Project, PromptTemplate, User } from '../../types';
+import type { ActivityLog, ImageGeneration, Project, PromptTemplate, User } from '../../types';
 import {
-  categoryLabel, copyText, creditsToYuan, elapsedLabel, formatCredits, formatDateTime, formatDuration,
-  formatFullDate, formatMoney, isActiveStatus, shortPrompt, statusLabel, timeAgo
+  creditsToYuan, formatCredits, formatDateTime, formatFullDate, isActiveStatus, mergeById, shallowEqualRecord, shortPrompt, statusLabel, timeAgo
 } from '../../utils';
-import { PROJECT_STATUS } from '../../constants';
-
-const CHART_COLORS = ['#3457f5', '#8b5cf6', '#14b8a6', '#f59e0b', '#ef6b5b', '#64748b'];
-
-// ================= Overview =================
-interface OverviewData {
-  stats: { projects: number; shots: number; users: number; assets: number; channels: number; enabledChannels: number; images?: number; imagesSucceeded?: number; imagesActive?: number; totalGenerations: number; succeeded: number; failed: number; active: number; successRate: number; estimatedCost: number; actualCost: number | null; avgElapsedSeconds: number };
-  series: { day: string; label: string; total: number; succeeded: number; failed: number; active: number }[];
-  channelUsage: { name: string; value: number; succeeded: number }[];
-  channels: { id: number; name: string; provider: string; enabled: boolean; isDefault: boolean; lastTestOk: boolean | null; lastTestMessage: string; lastTestAt?: string | null; models: any[] }[];
-  recentGenerations: Generation[];
-  recentLogs: ActivityLog[];
-}
-
-export function AdminOverview() {
-  const { notify } = useApp();
-  const navigate = useNavigate();
-  const [data, setData] = useState<OverviewData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  async function load(silent = false) {
-    if (!silent) setRefreshing(true);
-    try { const res = await api<OverviewData>('/admin/overview'); setData(res); }
-    catch (e: any) { notify(e.message, 'error'); }
-    finally { setLoading(false); setRefreshing(false); }
-  }
-  useEffect(() => { load(); }, []);
-  if (loading || !data) return <div className="page-loading inner"><Spinner size={22}/><span>正在汇总运营数据…</span></div>;
-  const s = data.stats;
-  const cards = [
-    { label: '短剧项目', value: s.projects, sub: `${s.shots} 个分镜片段 · 持续制作中`, icon: FolderKanban, tone: 'blue' },
-    { label: '生成任务总量', value: s.totalGenerations + (s.images || 0), sub: `视频 ${s.totalGenerations} · 图片 ${s.images || 0}（图片已完成 ${s.imagesSucceeded || 0}）`, icon: Activity, tone: 'violet' },
-    { label: '任务成功率', value: `${s.successRate}%`, sub: `已完成 ${s.succeeded} · 失败 ${s.failed} · 进行中 ${s.active + (s.imagesActive || 0)}`, icon: TrendingUp, tone: 'green' },
-    { label: '累计渠道消耗', value: s.actualCost !== null ? formatMoney(s.actualCost) : formatMoney(s.estimatedCost), sub: s.actualCost !== null ? '按渠道返回的实际扣费汇总' : '暂无实扣数据，展示预估值', icon: Coins, tone: 'amber' }
-  ];
-  const topChannel = data.channelUsage[0];
-  return (
-    <div className="admin-page">
-      <div className="admin-action-row compact">
-        <div className="admin-mini-stats"><span><b>{s.users}</b>位成员</span><i/><span><b>{s.assets}</b>个素材</span><i/><span><b>{s.enabledChannels}</b>/{s.channels}个渠道启用</span><i/><span>平均生成耗时 <b>{s.avgElapsedSeconds}s</b></span><i/><span>项目角色 {s.projects ? Math.round(s.shots / s.projects) : 0} 镜头/项目</span></div>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={() => load()} disabled={refreshing}><RefreshCw size={14} className={refreshing ? 'spin' : ''}/>刷新数据</button>
-      </div>
-      <div className="admin-stat-grid">
-        {cards.map((c) => { const Icon = c.icon; return <div className="admin-stat-card" key={c.label}><span className={`stat-icon tone-${c.tone}`}><Icon size={20}/></span><div><span>{c.label}</span><strong>{c.value}</strong><small>{c.sub}</small></div></div>; })}
-      </div>
-      <div className="admin-chart-grid">
-        <section className="admin-panel chart-panel wide">
-          <div className="admin-panel-head"><div><h3>视频生成趋势</h3><p>最近 14 天提交与完成的任务量</p></div><span className="chart-legend"><i className="total"/>提交<i className="ok"/>成功</span></div>
-          <div className="chart-box">
-            <ResponsiveContainer width="100%" height={260}>
-              <AreaChart data={data.series} margin={{ top: 8, right: 8, left: -22, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="gradTotal" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#3457f5" stopOpacity={0.28}/><stop offset="100%" stopColor="#3457f5" stopOpacity={0.01}/></linearGradient>
-                  <linearGradient id="gradOk" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#14b8a6" stopOpacity={0.25}/><stop offset="100%" stopColor="#14b8a6" stopOpacity={0.01}/></linearGradient>
-                </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e9edf5" vertical={false}/>
-                <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#8a94a6' }} axisLine={false} tickLine={false}/>
-                <YAxis allowDecimals={false} tick={{ fontSize: 11, fill: '#8a94a6' }} axisLine={false} tickLine={false}/>
-                <Tooltip contentStyle={{ borderRadius: 12, border: '1px solid #e6eaf2', boxShadow: '0 10px 30px rgba(15,25,55,.1)', fontSize: 12 }} labelFormatter={(l) => `日期 ${l}`}/>
-                <Area type="monotone" dataKey="total" name="提交" stroke="#3457f5" strokeWidth={2.4} fill="url(#gradTotal)" dot={false} activeDot={{ r: 4 }}/>
-                <Area type="monotone" dataKey="succeeded" name="成功" stroke="#14b8a6" strokeWidth={2} fill="url(#gradOk)" dot={false}/>
-              </AreaChart>
-            </ResponsiveContainer>
-          </div>
-        </section>
-        <section className="admin-panel chart-panel">
-          <div className="admin-panel-head"><div><h3>渠道占比</h3><p>{topChannel ? `「${topChannel.name}」使用最多` : '暂无渠道使用数据'}</p></div></div>
-          <div className="channel-pie-wrap">
-            {data.channelUsage.length ? (
-              <>
-                <ResponsiveContainer width="55%" height={220}>
-                  <PieChart><Pie data={data.channelUsage} dataKey="value" nameKey="name" innerRadius={56} outerRadius={84} paddingAngle={3} stroke="none">{data.channelUsage.map((_, i) => <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]}/>)}</Pie><Tooltip contentStyle={{ borderRadius: 12, border: '1px solid #e6eaf2', fontSize: 12 }}/></PieChart>
-                </ResponsiveContainer>
-                <div className="pie-legend">{data.channelUsage.slice(0, 5).map((c, i) => <div key={c.name}><i style={{ background: CHART_COLORS[i % CHART_COLORS.length] }}/><span title={c.name}>{c.name}</span><b>{c.value}</b></div>)}</div>
-              </>
-            ) : <div className="admin-empty compact"><Activity size={24}/><p>还没有生成记录</p></div>}
-          </div>
-        </section>
-      </div>
-      <div className="admin-two-col">
-        <section className="admin-panel">
-          <div className="admin-panel-head"><div><h3>最近生成任务</h3><p>最新的视频生成记录</p></div><button type="button" className="text-link" onClick={() => navigate('/admin/tasks')}>全部任务<ArrowRight size={14}/></button></div>
-          <div className="admin-recent-list">
-            {data.recentGenerations.map((g) => (
-              <div className="admin-recent-item" key={g.id} onClick={() => navigate('/admin/tasks', { state: { previewId: g.id } })} role="button" tabIndex={0}>
-                <div className="admin-recent-thumb">{g.thumbUrl ? <img src={g.thumbUrl} alt="" loading="lazy" decoding="async"/> : <Clapperboard size={17}/>}</div>
-                <div className="admin-recent-text"><strong>{g.shotTitle || '快速生成'} <span>{g.shotCode}</span></strong><p>{shortPrompt(g.prompt, 40)}</p></div>
-                <div className="admin-recent-meta"><StatusPill status={g.status}/><small>{timeAgo(g.createdAt)}</small></div>
-              </div>
-            ))}
-            {data.recentGenerations.length === 0 && <div className="admin-empty compact"><ListChecks size={24}/><p>还没有生成任务</p></div>}
-          </div>
-        </section>
-        <section className="admin-panel">
-          <div className="admin-panel-head"><div><h3>渠道健康状态</h3><p>启用情况与最近一次连接测试</p></div><Link to="/admin/channels" className="text-link">管理渠道<ArrowRight size={14}/></Link></div>
-          <div className="health-list">
-            {data.channels.map((ch) => (
-              <div className="health-row" key={ch.id}>
-                <span className={`health-icon ${ch.enabled ? (ch.lastTestOk === false ? 'warn' : 'ok') : 'off'}`}><span className={`provider-logo provider-${ch.provider}`}>{ch.provider.slice(0, 1).toUpperCase()}</span></span>
-                <div><strong>{ch.name}{ch.isDefault && <em>默认</em>}</strong><span>{ch.enabled ? (ch.lastTestMessage || '已启用，尚未测试') : '渠道已停用'}{ch.lastTestAt ? ` · ${timeAgo(ch.lastTestAt)}` : ''}</span></div>
-                <StatusPill status={ch.enabled ? 'active' : 'disabled'}/>
-              </div>
-            ))}
-          </div>
-        </section>
-      </div>
-      <section className="admin-panel">
-        <div className="admin-panel-head"><div><h3>最近操作日志</h3><p>管理员与创作者的关键动作</p></div><Link to="/admin/logs" className="text-link">全部日志<ArrowRight size={14}/></Link></div>
-        <div className="log-mini-grid">
-          {data.recentLogs.map((l) => <div key={l.id}><span className="log-dot"/><div><strong>{l.userName} · {l.action}</strong><p>{l.detail}</p></div><small>{timeAgo(l.createdAt)}</small></div>)}
-          {data.recentLogs.length === 0 && <div className="admin-empty compact"><p>暂无日志</p></div>}
-        </div>
-      </section>
-    </div>
-  );
-}
+import '../../styles/admin.css';
 
 // ================= Prompts =================
 export function AdminPrompts() {
@@ -147,23 +29,24 @@ export function AdminPrompts() {
   const [editing, setEditing] = useState<PromptTemplate | null>(null);
   const [form, setForm] = useState({ title: '', category: '镜头', description: '', content: '', isFeatured: false });
   const [saving, setSaving] = useState(false);
-  const [deleting, setDeleting] = useState<PromptTemplate | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
+  const savingRef = useRef(false);
   async function load() { try { const r = await api<{ templates: PromptTemplate[] }>('/admin/prompt-templates'); setTemplates(r.templates); } catch (e: any) { notify(e.message, 'error'); } finally { setLoading(false); } }
   useEffect(() => { load(); }, []);
   function openNew() { setEditing(null); setForm({ title: '', category: '镜头', description: '', content: '', isFeatured: false }); setOpen(true); }
   function openEdit(t: PromptTemplate) { setEditing(t); setForm({ title: t.title, category: t.category, description: t.description, content: t.content, isFeatured: t.isFeatured }); setOpen(true); }
   async function save() {
+    if (savingRef.current) return;
     if (!form.title.trim() || form.content.trim().length < 10) { notify('请填写模板标题与至少 10 个字的内容', 'error'); return; }
+    savingRef.current = true;
     setSaving(true);
     try { await (editing ? patch(`/admin/prompt-templates/${editing.id}`, form) : post('/admin/prompt-templates', form)); notify(editing ? '模板已更新' : '模板已新增'); setOpen(false); await load(); }
-    catch (e: any) { notify(e.message, 'error'); } finally { setSaving(false); }
+    catch (e: any) { notify(e.message, 'error'); } finally { savingRef.current = false; setSaving(false); }
   }
-  async function confirmDelete() {
-    if (!deleting) return; setDeleteBusy(true);
-    try { await del(`/admin/prompt-templates/${deleting.id}`); notify('模板已删除'); setDeleting(null); await load(); }
-    catch (e: any) { notify(e.message, 'error'); } finally { setDeleteBusy(false); }
-  }
+  const { isAdmin, target: deleting, busy: deleteBusy, requestDelete, cancelDelete, confirmDelete } = useAdminDelete<PromptTemplate>({
+    path: (template) => `/admin/prompt-templates/${template.id}`,
+    successMessage: () => '模板已删除',
+    onDeleted: async () => { await load(); }
+  });
   if (loading) return <div className="page-loading inner"><Spinner size={22}/><span>加载提示词模板…</span></div>;
   return (
     <div className="admin-page">
@@ -173,7 +56,7 @@ export function AdminPrompts() {
           <article className="prompt-admin-card" key={t.id}>
             <div className="prompt-admin-top"><span className="template-cat">{t.category}</span>{t.isFeatured && <span className="template-feature"><Star size={11} fill="currentColor"/>首页精选</span>}<span className="prompt-usage">已用 {t.usageCount} 次</span></div>
             <h3>{t.title}</h3><p className="prompt-admin-desc">{t.description || '暂无简介'}</p><p className="prompt-admin-content">{t.content}</p>
-            <div className="prompt-admin-foot"><span>更新于 {timeAgo(t.updatedAt)}</span><div><button type="button" className="btn btn-soft btn-sm" onClick={() => openEdit(t)}><Pencil size={13}/>编辑</button><button type="button" className="icon-btn soft danger-hover" onClick={() => setDeleting(t)}><Trash2 size={14}/></button></div></div>
+            <div className="prompt-admin-foot"><span>更新于 {timeAgo(t.updatedAt)}</span><div><button type="button" className="btn btn-soft btn-sm" onClick={() => openEdit(t)}><Pencil size={13}/>编辑</button>{isAdmin && <button type="button" className="icon-btn soft danger-hover" title="删除提示词模板（仅管理员）" aria-label={`删除模板 ${t.title}`} onClick={() => requestDelete(t)}><Trash2 size={14}/></button>}</div></div>
           </article>
         ))}
       </div>
@@ -183,7 +66,7 @@ export function AdminPrompts() {
         <Field label="模板内容" required hint="直接插入创作台画面描述；建议包含主体、动作、环境、光线与运镜。"><textarea className="input textarea" rows={8} value={form.content} onChange={(e) => setForm((f) => ({ ...f, content: e.target.value }))}/></Field>
         <div className="inline-switch-card"><div><strong>设为首页精选</strong><span>展示在首页「创作灵感」区域</span></div><Switch checked={form.isFeatured} onChange={(v) => setForm((f) => ({ ...f, isFeatured: v }))}/></div>
       </Modal>
-      <ConfirmDialog open={Boolean(deleting)} title="删除提示词模板" description={<>确定删除模板「{deleting?.title}」吗？已复制到片段里的内容不受影响。</>} confirmText="确认删除" loading={deleteBusy} onClose={() => setDeleting(null)} onConfirm={confirmDelete}/>
+      {isAdmin && <ConfirmDialog open={Boolean(deleting)} title="删除提示词模板" description={<>确定删除模板「{deleting?.title}」吗？已复制到片段里的内容不受影响。</>} confirmText="确认删除" loading={deleteBusy} onClose={cancelDelete} onConfirm={confirmDelete}/>}
     </div>
   );
 }
@@ -194,6 +77,10 @@ const ACTIVITY_TARGET_LABELS: Record<string, string> = { project: '短剧项目'
 
 function UserActivityModal({ target, onClose }: { target: User | null; onClose: () => void }) {
   const { notify } = useApp();
+  const seq = useRequestSeq();
+  const controllerRef = useRef<AbortController | null>(null);
+  const pageBusyRef = useRef(false);
+  const policyBusyRef = useRef(false);
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [loading, setLoading] = useState(false);
   const [geo, setGeo] = useState<Record<string, any>>({});
@@ -203,53 +90,90 @@ function UserActivityModal({ target, onClose }: { target: User | null; onClose: 
   const [activityPolicy, setActivityPolicy] = useState<any>(null);
   const [activityDays, setActivityDays] = useState<string | number>('global');
   const [savingPolicy, setSavingPolicy] = useState(false);
+
   async function load(userId: number, append = false) {
+    if (append && pageBusyRef.current) return;
+    const ticket = seq.begin();
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    if (append) pageBusyRef.current = true;
     setLoading(true);
     try {
-      const res = await api<{ logs: ActivityLog[]; summary: typeof activitySummary; nextCursor: number | null }>(`/admin/logs?userId=${userId}&limit=100${append && cursor ? `&cursor=${cursor}` : ''}`);
-      setLogs((current) => append ? [...current, ...(res.logs || [])] : res.logs || []);
-      setActivitySummary(res.summary); setCursor(res.nextCursor);
+      const res = await api<{ logs: ActivityLog[]; summary: typeof activitySummary; nextCursor: number | null }>(
+        `/admin/logs?userId=${userId}&limit=100${append && cursor !== null ? `&cursor=${cursor}` : ''}`,
+        { signal: controller.signal }
+      );
+      if (controller.signal.aborted || !seq.isLatest(ticket)) return;
+      setLogs((current) => append ? [...current, ...(res.logs || [])] : (res.logs || []));
+      setActivitySummary(res.summary || { total: 0, last24h: 0, taskCount: 0 });
+      setCursor(res.nextCursor ?? null);
       if (!append) {
-        const policy = await api<{ retention: any }>(`/admin/users/${userId}/activity-retention`);
-        setActivityPolicy(policy.retention); setActivityDays(policy.retention.activityRetentionDays ?? 'global');
+        try {
+          const policy = await api<{ retention: any }>(`/admin/users/${userId}/activity-retention`, { signal: controller.signal });
+          if (!controller.signal.aborted && seq.isLatest(ticket)) {
+            setActivityPolicy(policy.retention);
+            setActivityDays(policy.retention?.activityRetentionDays ?? 'global');
+          }
+        } catch (policyError: any) {
+          if (!controller.signal.aborted && seq.isLatest(ticket)) {
+            setActivityPolicy(null);
+            notify(policyError?.message || '操作记录保存期限读取失败', 'error');
+          }
+        }
       }
-    } catch (e: any) { notify(e.message, 'error'); setLogs([]); }
-    finally { setLoading(false); }
+    } catch (e: any) {
+      if (!controller.signal.aborted && seq.isLatest(ticket)) {
+        notify(e.message || '操作记录加载失败', 'error');
+        if (!append) setLogs([]);
+      }
+    } finally {
+      pageBusyRef.current = false;
+      if (!controller.signal.aborted && seq.isLatest(ticket)) setLoading(false);
+    }
   }
   useEffect(() => {
-    if (!target) return;
+    if (!target) { controllerRef.current?.abort(); return; }
     setLogs([]); setGeo({}); setSearch(''); setCursor(null); setActivityPolicy(null);
-    load(target.id);
+    setActivitySummary({ total: 0, last24h: 0, taskCount: 0 });
+    void load(target.id);
+    return () => { controllerRef.current?.abort(); };
   }, [target?.id]);
   useEffect(() => {
     const ips = [...new Set(logs.map((l) => l.ip).filter(Boolean))].slice(0, 40) as string[];
     if (!ips.length) { setGeo({}); return; }
-    api<{ results: Record<string, any> }>(`/admin/ip-lookup?ips=${encodeURIComponent(ips.join(','))}`).then((r) => setGeo(r.results || {})).catch(() => {});
+    let alive = true;
+    const controller = new AbortController();
+    api<{ results: Record<string, any> }>(`/admin/ip-lookup?ips=${encodeURIComponent(ips.join(','))}`, { signal: controller.signal })
+      .then((r) => { if (alive) setGeo(r.results || {}); })
+      .catch(() => {});
+    return () => { alive = false; controller.abort(); };
   }, [logs]);
   const q = search.trim().toLowerCase();
   const shown = logs.filter((l) => !q || `${l.action} ${l.detail} ${l.targetType} ${l.ip || ''} ${geo[l.ip || '']?.location || ''}`.toLowerCase().includes(q));
   async function saveActivityPolicy() {
-    if (!target || savingPolicy) return;
+    if (!target || policyBusyRef.current) return;
+    policyBusyRef.current = true;
     setSavingPolicy(true);
     try {
       const result = await patch<{ retention: any }>(`/admin/users/${target.id}/activity-retention`, { activityRetentionDays: activityDays === 'global' ? null : Number(activityDays) });
       setActivityPolicy(result.retention); notify('该用户的操作记录保存期限已更新');
     } catch (error: any) { notify(error.message, 'error'); }
-    finally { setSavingPolicy(false); }
+    finally { policyBusyRef.current = false; setSavingPolicy(false); }
   }
   const firstChar = target ? Array.from(target.name)[0] : '';
   return (
     <Modal open={Boolean(target)} onClose={onClose} size="lg" title={target ? `${target.name} · 操作记录` : '操作记录'} subtitle="该成员在本机工作台留下的关键操作：登录、创建项目、上传素材、运行技能、提交视频/图片生成任务等。"
-      footer={<><span className="modal-foot-note"><Activity size={13}/>仅管理员可见 · IP 归属地来自 ip.sb 与 ipip.net</span><button type="button" className="btn btn-secondary" onClick={() => target && load(target.id)} disabled={loading}><RefreshCw size={14}/>刷新</button><button type="button" className="btn btn-primary" onClick={onClose}>关闭</button></>}>
+      footer={<><span className="modal-foot-note"><Activity size={13}/>仅管理员可见 · IP 归属地来自 ip.sb 与 ipip.net</span><button type="button" className="btn btn-secondary" onClick={() => { if (target) void load(target.id); }} disabled={loading}><RefreshCw size={14}/>刷新</button><button type="button" className="btn btn-primary" onClick={onClose}>关闭</button></>}>
       {target && (
         <>
           <div className="user-activity-top">
             <div className="user-activity-person"><span className="avatar" style={{ background: target.avatarColor, width: 44, height: 44, fontSize: 18 }}>{firstChar}</span><div><strong>{target.name}</strong><span>{target.email} · {target.role === 'admin' ? '管理员' : '创作者'}</span></div></div>
             <div className="user-activity-stats"><span><b>{activitySummary.total}</b>操作总数</span><i/><span><b>{activitySummary.last24h}</b>近 24 小时</span><i/><span><b>{activitySummary.taskCount}</b>创作任务操作</span><i/><span><b>{target.lastLoginAt ? timeAgo(target.lastLoginAt) : '尚未登录'}</b>最近登录</span></div>
           </div>
-          <div className="user-activity-policy"><div><strong>此用户的操作记录保存期限</strong><small>独立于生成任务日志。缩短期限后保留 24 小时宽限。</small></div><SelectMenu value={activityDays} onChange={setActivityDays} options={[{ value: 'global', label: `跟随全局（${activityPolicy?.globalLogRetentionDays === 0 ? '永久' : `${activityPolicy?.globalLogRetentionDays ?? 30} 天`}）` }, ...[7, 15, 30, 90, 365, 0].map((days) => ({ value: days, label: days === 0 ? '永久保存' : `${days} 天` }))]}/><button type="button" className="btn btn-secondary btn-sm" disabled={savingPolicy || !activityPolicy} onClick={saveActivityPolicy}>{savingPolicy ? <Spinner size={13}/> : <Save size={13}/>}保存期限</button></div>
+          <div className="user-activity-policy"><div><strong>此用户的操作记录保存期限</strong><small>独立于生成任务日志。缩短期限后保留 24 小时宽限。</small></div><SelectMenu value={activityDays} ariaLabel="操作记录保存期限" onChange={setActivityDays} options={[{ value: 'global', label: `跟随全局（${activityPolicy?.globalLogRetentionDays === 0 ? '永久' : `${activityPolicy?.globalLogRetentionDays ?? 30} 天`}）` }, ...[7, 15, 30, 90, 365, 0].map((days) => ({ value: days, label: days === 0 ? '永久保存' : `${days} 天` }))]}/><button type="button" className="btn btn-secondary btn-sm" disabled={savingPolicy || !activityPolicy} onClick={() => { void saveActivityPolicy(); }}>{savingPolicy ? <Spinner size={13}/> : <Save size={13}/>}保存期限</button></div>
           <div className="user-activity-toolbar">
-            <div className="search-box"><Search size={15}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="在该成员的操作里搜索动作、项目、任务或 IP"/>{search && <button type="button" className="input-tail-btn" onClick={() => setSearch('')}>×</button>}</div>
+            <div className="search-box"><Search size={15}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="在该成员的操作里搜索动作、项目、任务或 IP" aria-label="搜索该成员的操作记录"/>{search && <button type="button" className="input-tail-btn" onClick={() => setSearch('')} aria-label="清除搜索"><X size={13}/></button>}</div>
             <span className="user-activity-count">已载入 {logs.length} / {activitySummary.total} 条</span>
           </div>
           {loading ? <div className="page-loading inner compact"><Spinner size={20}/><span>正在读取 {target.name} 的操作记录…</span></div> : shown.length === 0 ? (
@@ -274,7 +198,7 @@ function UserActivityModal({ target, onClose }: { target: User | null; onClose: 
               })}
             </div>
           )}
-          {cursor && <button type="button" className="btn btn-secondary" style={{ marginTop: 10, width: '100%' }} disabled={loading} onClick={() => load(target.id, true)}>加载更早记录</button>}
+          {cursor !== null && <button type="button" className="btn btn-secondary" style={{ marginTop: 10, width: '100%' }} disabled={loading} onClick={() => { if (target) void load(target.id, true); }}>加载更早记录</button>}
         </>
       )}
     </Modal>
@@ -287,7 +211,7 @@ export function AdminUsers() {
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false); const [editing, setEditing] = useState<User | null>(null);
   const [form, setForm] = useState({ uuid: '', name: '', email: '', password: '', role: 'creator', status: 'active', credits: 20000, avatarColor: AVATAR_COLORS[0] });
-  const [saving, setSaving] = useState(false); const [deleting, setDeleting] = useState<User | null>(null); const [deleteBusy, setDeleteBusy] = useState(false);
+  const [saving, setSaving] = useState(false); const savingRef = useRef(false);
   const [geo, setGeo] = useState<Record<string, any>>({});
   const [viewingUser, setViewingUser] = useState<User | null>(null);
   async function load() { try { const r = await api<{ users: User[] }>('/admin/users'); setUsers(r.users); } catch (e: any) { notify(e.message, 'error'); } finally { setLoading(false); } }
@@ -295,27 +219,34 @@ export function AdminUsers() {
   useEffect(() => {
     const ips = [...new Set(users.map((u) => u.lastLoginIp).filter(Boolean))].slice(0, 40) as string[];
     if (!ips.length) return;
-    api<{ results: Record<string, any> }>(`/admin/ip-lookup?ips=${encodeURIComponent(ips.join(','))}`).then((r) => setGeo(r.results || {})).catch(() => {});
+    let alive = true;
+    const controller = new AbortController();
+    api<{ results: Record<string, any> }>(`/admin/ip-lookup?ips=${encodeURIComponent(ips.join(','))}`, { signal: controller.signal })
+      .then((r) => { if (alive) setGeo(r.results || {}); })
+      .catch(() => {});
+    return () => { alive = false; controller.abort(); };
   }, [users]);
   function openNew() { setEditing(null); setForm({ uuid: '', name: '', email: '', password: '', role: 'creator', status: 'active', credits: 20000, avatarColor: AVATAR_COLORS[1] }); setOpen(true); }
   function openEdit(u: User) { setEditing(u); setForm({ uuid: u.uuid || '', name: u.name, email: u.email, password: '', role: u.role, status: u.status, credits: u.credits, avatarColor: u.avatarColor }); setOpen(true); }
   async function save() {
+    if (savingRef.current) return;
     if (!form.name.trim() || !form.email.trim()) { notify('请填写姓名与邮箱', 'error'); return; }
     if (form.uuid.trim() && !/^[0-9]{4,8}$/.test(form.uuid.trim())) { notify('用户 ID 需为 4–8 位数字', 'error'); return; }
     if (!editing && form.password.length < 8) { notify('初始密码至少 8 位', 'error'); return; }
     if (editing && form.password && form.password.length < 8) { notify('新密码至少 8 位', 'error'); return; }
+    savingRef.current = true;
     setSaving(true);
     try {
       if (editing) await patch(`/admin/users/${editing.id}`, { uuid: form.uuid.trim(), name: form.name, role: form.role, status: form.status, credits: Number(form.credits) || 0, avatarColor: form.avatarColor, ...(form.password ? { password: form.password } : {}) });
       else await post('/admin/users', { ...form, uuid: form.uuid.trim() || undefined, credits: Number(form.credits) || 0 });
       notify(editing ? '成员信息已更新' : '成员账号已创建'); setOpen(false); await load(); if (current?.id === editing?.id) refreshUser();
-    } catch (e: any) { notify(e.message, 'error'); } finally { setSaving(false); }
+    } catch (e: any) { notify(e.message, 'error'); } finally { savingRef.current = false; setSaving(false); }
   }
-  async function confirmDelete() {
-    if (!deleting) return; setDeleteBusy(true);
-    try { await del(`/admin/users/${deleting.id}`); notify('账号已删除'); setDeleting(null); await load(); }
-    catch (e: any) { notify(e.message, 'error'); } finally { setDeleteBusy(false); }
-  }
+  const { isAdmin, target: deleting, busy: deleteBusy, requestDelete, cancelDelete, confirmDelete } = useAdminDelete<User>({
+    path: (user) => `/admin/users/${user.id}`,
+    successMessage: () => '账号已删除',
+    onDeleted: async () => { await load(); }
+  });
   if (loading) return <div className="page-loading inner"><Spinner size={22}/><span>加载成员列表…</span></div>;
   return (
     <div className="admin-page">
@@ -332,7 +263,7 @@ export function AdminUsers() {
                 <td><span className="muted small">{u.projectCount || 0} 个项目 · {u.generationCount || 0} 个任务</span></td>
                 <td><StatusPill status={u.status}/></td>
                 <td><span className="muted small">{u.lastLoginAt ? timeAgo(u.lastLoginAt) : '尚未登录'}</span>{u.lastLoginIp && <small className="login-ip mono" title="最近登录 IP">{u.lastLoginIp}</small>}{u.lastLoginIp && geo[u.lastLoginIp] && <small className="login-geo" title={`ip.sb：${geo[u.lastLoginIp].sources?.ipSb?.location || geo[u.lastLoginIp].sources?.ipSb?.error || '—'} ｜ ipip.net：${geo[u.lastLoginIp].sources?.ipip?.location || geo[u.lastLoginIp].sources?.ipip?.error || '—'}`}>{geo[u.lastLoginIp].location}{geo[u.lastLoginIp].isp ? ` · ${geo[u.lastLoginIp].isp}` : ''}</small>}</td>
-                <td><div className="task-actions"><button type="button" className="icon-btn soft" title="编辑成员" onClick={() => openEdit(u)}><Pencil size={15}/></button>{u.id !== current?.id && <button type="button" className="icon-btn soft danger-hover" title="删除账号" onClick={() => setDeleting(u)}><Trash2 size={15}/></button>}</div></td>
+                <td><div className="task-actions"><button type="button" className="icon-btn soft" title="编辑成员" aria-label={`编辑成员 ${u.name}`} onClick={() => openEdit(u)}><Pencil size={15}/></button>{isAdmin && u.id !== current?.id && <button type="button" className="icon-btn soft danger-hover" title="删除账号（仅管理员）" aria-label={`删除账号 ${u.name}`} onClick={() => requestDelete(u)}><Trash2 size={15}/></button>}</div></td>
               </tr>
             ))}
           </tbody>
@@ -350,7 +281,7 @@ export function AdminUsers() {
         </div>
         <div className="form-field"><span className="form-label">头像颜色</span><div className="color-picks">{AVATAR_COLORS.map((c) => <button type="button" key={c} style={{ background: c }} className={form.avatarColor === c ? 'is-active' : ''} onClick={() => setForm((f) => ({ ...f, avatarColor: c }))} aria-label="选择头像颜色">{form.avatarColor === c && <ShieldCheck size={14}/>}</button>)}</div></div>
       </Modal>
-      <ConfirmDialog open={Boolean(deleting)} title="删除成员账号" description={<>确定删除「{deleting?.name}（{deleting?.email}）」吗？该账号将立即无法登录，历史项目与任务会保留。</>} confirmText="确认删除" loading={deleteBusy} onClose={() => setDeleting(null)} onConfirm={confirmDelete}/>
+      {isAdmin && <ConfirmDialog open={Boolean(deleting)} title="删除成员账号" description={<>确定删除「{deleting?.name}（{deleting?.email}）」吗？该账号将立即无法登录，历史项目与任务会保留。</>} confirmText="确认删除" loading={deleteBusy} onClose={cancelDelete} onConfirm={confirmDelete}/>}
       <UserActivityModal target={viewingUser} onClose={() => setViewingUser(null)}/>
     </div>
   );
@@ -358,8 +289,10 @@ export function AdminUsers() {
 
 // ================= Settings =================
 export function AdminSettings() {
-  const { notify, refreshConfig } = useApp();
+  const { notify, refreshConfig, copy } = useApp();
   const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState(''); const [reloadKey, setReloadKey] = useState(0);
+  const saveRef = useRef(false); const checkRef = useRef(false); const downloadRef = useRef(false);
   const [channels, setChannels] = useState<{ id: number; name: string; provider: string; enabled: boolean }[]>([]);
   const [storage, setStorage] = useState<any>(null);
   const [runtime, setRuntime] = useState<any>(null);
@@ -371,10 +304,28 @@ export function AdminSettings() {
   const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [showUpdateNotes, setShowUpdateNotes] = useState(true);
   const retentionOptions = [7, 15, 30, 90, 365, 0].map((days) => ({ value: days, label: days === 0 ? '永久保存' : `${days} 天`, sublabel: days === 30 ? '默认' : undefined }));
-  const [form, setForm] = useState<any>({ siteName: '幕光 AI', siteTagline: '短剧视频工坊', defaultVideoModel: 'happywan-standard-r2v', defaultResolution: '1080P', defaultRatio: '9:16', defaultDuration: 5, defaultChannelId: 0, allowRegistration: false, defaultCredits: 20000, publicBaseUrl: '', outboundProxy: '', storageNote: '', generatedRetentionDays: 30, logRetentionDays: 30, lanEnabled: false, updateChannel: 'stable', updateNotesMode: 'before', updateButtonEnabled: true, autoCheckUpdates: false, updateCheckIntervalMinutes: 360, autoDownloadUpdates: false, autoRestartAfterUpdate: false });
-  useEffect(() => { api<{ settings: any; channels: any[]; storage: any; retention: any; network: any; runtime: any }>('/admin/settings').then((r) => { setForm((f: any) => ({ ...f, ...r.settings, defaultChannelId: r.settings.defaultChannelId || 0 })); setChannels(r.channels); setStorage(r.storage); setRuntime(r.runtime || null); setRetention(r.retention); setNetwork(r.network); }).catch((e) => notify(e.message, 'error')).finally(() => setLoading(false)); }, []);
+  const [form, setForm] = useState<any>({ siteName: '幕光 AI', siteTagline: '短剧视频工坊', defaultVideoModel: 'happywan-standard-r2v', defaultResolution: '1080P', defaultRatio: '9:16', defaultDuration: 5, defaultChannelId: 0, allowRegistration: false, defaultCredits: 20000, publicBaseUrl: '', outboundProxy: '', updateProxy: '', storageNote: '', generatedRetentionDays: 30, logRetentionDays: 30, lanEnabled: false, updateChannel: 'stable', updateNotesMode: 'before', updateButtonEnabled: true, autoCheckUpdates: false, updateCheckIntervalMinutes: 360, autoDownloadUpdates: false, autoRestartAfterUpdate: false });
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true); setLoadError('');
+    api<{ settings: any; channels: any[]; storage: any; retention: any; network: any; runtime: any }>('/admin/settings', { signal: controller.signal })
+      .then((r) => {
+        if (controller.signal.aborted) return;
+        setForm((f: any) => ({ ...f, ...r.settings, defaultChannelId: r.settings.defaultChannelId || 0 }));
+        setChannels(r.channels || []); setStorage(r.storage); setRuntime(r.runtime || null); setRetention(r.retention); setNetwork(r.network);
+      })
+      .catch((e: any) => {
+        if (controller.signal.aborted) return;
+        setLoadError(e.message || '系统设置加载失败，请稍后重试');
+        notify(e.message || '系统设置加载失败', 'error');
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [reloadKey]);
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
   async function save() {
+    if (saveRef.current) return;
+    saveRef.current = true;
     setSaving(true);
     try {
       const r = await put<{ retention: any; network: typeof network; networkChanging: boolean }>('/admin/settings', form);
@@ -382,7 +333,7 @@ export function AdminSettings() {
       notify(r.networkChanging ? `设置已保存，正在${form.lanEnabled ? '启用局域网访问' : '切回本机访问'}。监听切换期间连接可能短暂中断。` : '系统设置已保存');
       if (!r.networkChanging) await refreshConfig();
     }
-    catch (e: any) { notify(e.message, 'error'); } finally { setSaving(false); }
+    catch (e: any) { notify(e.message, 'error'); } finally { saveRef.current = false; setSaving(false); }
   }
   async function refreshRuntime() {
     try {
@@ -397,22 +348,27 @@ export function AdminSettings() {
     } catch (e: any) { notify(e.message, 'error'); }
   }
   async function checkUpdates() {
+    if (checkRef.current) return;
+    checkRef.current = true;
     setCheckingUpdate(true);
     try {
       const r = await post<any>('/admin/updates/check');
       setUpdateCheck(r); setShowUpdateNotes(true);
       notify(r.updateAvailable ? `发现新版本 ${r.latestVersion}` : (r.latestVersion ? `当前已是最新版本 ${r.latestVersion}` : (r.message || '暂无可用发行版')));
-    } catch (e: any) { notify(e.message, 'error'); } finally { setCheckingUpdate(false); }
+    } catch (e: any) { notify(e.message, 'error'); } finally { checkRef.current = false; setCheckingUpdate(false); }
   }
   async function downloadUpdate() {
+    if (downloadRef.current) return;
+    downloadRef.current = true;
     setDownloadingUpdate(true);
     try {
       const r = await post<any>('/admin/updates/download');
       notify(r.upToDate ? '当前已是最新版本' : `更新包已下载到 ${r.path}`);
       if (!r.upToDate) await refreshRuntime();
-    } catch (e: any) { notify(e.message, 'error'); } finally { setDownloadingUpdate(false); }
+    } catch (e: any) { notify(e.message, 'error'); } finally { downloadRef.current = false; setDownloadingUpdate(false); }
   }
   if (loading) return <div className="page-loading inner"><Spinner size={22}/><span>加载系统设置…</span></div>;
+  if (loadError) return <div className="admin-page"><div className="panel"><EmptyState icon={<Settings size={24}/>} title="系统设置暂时打不开" description={loadError} action={<button type="button" className="btn btn-primary" onClick={() => setReloadKey((key) => key + 1)}>重新加载</button>}/></div></div>;
   return (
     <div className="admin-page settings-page">
       <div className="settings-grid">
@@ -434,10 +390,10 @@ export function AdminSettings() {
         </section>
         <section className="admin-panel">
           <div className="admin-panel-head"><div><h3>网络与公网素材</h3><p>可选配置；不填时直接连接渠道、只使用 Base64 或渠道上传</p></div><Sparkles size={18}/></div>
-          <div className="inline-switch-card" style={{ marginBottom: 12 }}><div><strong>允许局域网访问</strong><span>保存后即时切换监听。关闭时仅允许本机访问；开启后其他设备仍须登录。</span></div><Switch checked={Boolean(form.lanEnabled)} onChange={(value) => value ? setNetworkConfirm(true) : set({ lanEnabled: false })}/></div>
+          <div className="inline-switch-card" style={{ marginBottom: 12 }}><div><strong>允许局域网访问</strong><span>默认开启；保存后即时切换监听。关闭时仅允许本机访问；开启后其他设备仍须登录。</span></div><Switch checked={Boolean(form.lanEnabled)} onChange={(value) => value ? setNetworkConfirm(true) : set({ lanEnabled: false })}/></div>
           <div className="storage-info-list" style={{ marginBottom: 12 }}>
             <div><span>本机访问地址</span><code>{network?.localUrl || window.location.origin}</code></div>
-            {form.lanEnabled && (network?.lanUrls.length ? network.lanUrls.map((url) => <div key={url}><span>局域网访问地址</span><code>{url}</code><button type="button" className="text-btn" onClick={() => { copyText(url); notify('局域网地址已复制'); }}>复制地址</button></div>) : <div><span>局域网地址</span><strong>未检测到活动 IPv4 网卡，请检查网络连接。</strong></div>)}
+            {form.lanEnabled && (network?.lanUrls.length ? network.lanUrls.map((url) => <div key={url}><span>局域网访问地址</span><code>{url}</code><button type="button" className="text-btn" onClick={() => { void copy(url, '局域网地址已复制'); }}>复制地址</button></div>) : <div><span>局域网地址</span><strong>未检测到活动 IPv4 网卡，请检查网络连接。</strong></div>)}
           </div>
           {form.lanEnabled && <div className="inline-tip"><AlertCircle size={14}/><span>请在同一局域网设备打开上方地址。系统防火墙需要允许该端口入站；不会自动修改防火墙或路由器端口映射。服务器容器请同时配置端口发布。</span></div>}
           <Field label="全局出站代理" hint="例如 http://127.0.0.1:7890；留空表示直连。单个渠道可在渠道配置中单独覆盖。"><input className="input mono-input" value={form.outboundProxy} onChange={(e) => set({ outboundProxy: e.target.value })} placeholder="http://127.0.0.1:7890"/></Field>
@@ -480,27 +436,30 @@ export function AdminSettings() {
           <div className="inline-tip"><HardDrive size={14}/><span>配置目录保存 SQLite 数据库、主密钥与更新暂存包；内存占用为 Go 运行时统计，刷新即可重新采样。点击「打开目录」会调用本机文件管理器。</span></div>
         </section>
         <section className="admin-panel">
-          <div className="admin-panel-head"><div><h3>版本与更新</h3><p>当前 Go 版 {form.currentVersion || updateCheck?.currentVersion || '1.0.0'} · 更新包只下载到配置目录 updates 暂存</p></div><Download size={18}/></div>
+          <div className="admin-panel-head"><div><h3>版本与更新</h3><p>当前 Go 版 {form.currentVersion || updateCheck?.currentVersion || '1.0.1'} · 更新包只下载到配置目录 updates 暂存</p></div><Download size={18}/></div>
           <div className="storage-info-list" style={{ marginBottom: 12 }}>
-            <div><span>当前版本</span><strong>{updateCheck?.currentVersion || form.currentVersion || '1.0.0'}</strong></div>
+            <div><span>当前版本</span><strong>{updateCheck?.currentVersion || form.currentVersion || '1.0.1'}</strong></div>
             <div><span>最新可用版本</span><strong>{updateCheck ? (updateCheck.latestVersion || '暂无可用发行版') : '尚未检查'}</strong>{updateCheck && <button type="button" className="text-btn" onClick={() => setShowUpdateNotes((v) => !v)}><Eye size={13}/>更新内容</button>}</div>
-            {updateCheck?.tag && <div><span>发行标签</span><code>{updateCheck.tag}</code><button type="button" className="text-btn" onClick={checkUpdates} disabled={checkingUpdate}><RefreshCw size={13} className={checkingUpdate ? 'spin' : ''}/>重新检查</button></div>}
+            {updateCheck?.tag && <div><span>发行标签</span><code>{updateCheck.tag}</code><button type="button" className="text-btn" onClick={() => { void checkUpdates(); }} disabled={checkingUpdate}><RefreshCw size={13} className={checkingUpdate ? 'spin' : ''}/>重新检查</button></div>}
           </div>
           {updateCheck?.notes && showUpdateNotes && <pre style={{ whiteSpace: 'pre-wrap', maxHeight: 150, overflow: 'auto', background: 'var(--surface-soft, #f6f8fc)', borderRadius: 10, padding: '10px 12px', fontSize: 12, marginBottom: 12 }}>{updateCheck.notes}</pre>}
-          {updateCheck?.updateAvailable && <div className="inline-tip" style={{ marginBottom: 12 }}><Download size={14}/><span>发现新版本 {updateCheck.latestVersion}；下载资产 {updateCheck.assetName || '（无匹配资产）'} 并校验 SHA-256 后保存到暂存目录。不会自动替换正在运行的程序。</span><button type="button" className="btn btn-primary btn-sm" onClick={downloadUpdate} disabled={downloadingUpdate || !updateCheck.assetName}>{downloadingUpdate ? <Spinner size={13}/> : <Download size={13}/>}下载更新</button></div>}
+          {updateCheck?.updateAvailable && <div className="inline-tip" style={{ marginBottom: 12 }}><Download size={14}/><span>发现新版本 {updateCheck.latestVersion}；下载资产 {updateCheck.assetName || '（无匹配资产）'} 并校验 SHA-256 后保存到暂存目录。不会自动替换正在运行的程序。</span><button type="button" className="btn btn-primary btn-sm" onClick={() => { void downloadUpdate(); }} disabled={downloadingUpdate || !updateCheck.assetName}>{downloadingUpdate ? <Spinner size={13}/> : <Download size={13}/>}下载更新</button></div>}
           <div className="form-grid-2">
             <Field label="更新渠道" hint="稳定版只匹配正式 go-v* 发行；尝鲜版也接受预发布标记"><SelectMenu value={form.updateChannel} onChange={(v) => set({ updateChannel: String(v) })} options={[{ value: 'stable', label: '稳定版' }, { value: 'beta', label: '尝鲜版（含预发布）' }]}/></Field>
             <Field label="何时显示更新内容"><SelectMenu value={form.updateNotesMode} onChange={(v) => set({ updateNotesMode: String(v) })} options={[{ value: 'before', label: '更新前显示' }, { value: 'always', label: '总是显示' }, { value: 'never', label: '不显示' }]}/></Field>
           </div>
+          <Field label="版本更新代理（可选）" hint="检查更新与下载更新包时使用，例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7890；留空则沿用「全局出站代理」，都为空时直连。保存后生效。">
+            <input className="input mono-input" value={form.updateProxy || ''} onChange={(e) => set({ updateProxy: e.target.value })} placeholder="http://127.0.0.1:7890" disabled={saving}/>
+          </Field>
           <div className="inline-switch-card"><div><strong>更新按钮</strong><span>开启后允许在后台手动检查更新；关闭只隐藏检查入口</span></div><Switch checked={Boolean(form.updateButtonEnabled)} onChange={(v) => set({ updateButtonEnabled: v })}/></div>
           <div className="inline-switch-card"><div><strong>自动检查更新</strong><span>按下方间隔查询 GitHub Releases</span></div><Switch checked={Boolean(form.autoCheckUpdates)} onChange={(v) => set({ autoCheckUpdates: v })}/></div>
           <div className="form-field"><span className="form-label">检查更新间隔</span><div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>{[{ value: 30, label: '30 分钟' }, { value: 60, label: '1 小时' }, { value: 360, label: '6 小时' }, { value: 1440, label: '24 小时' }].map((it) => <button key={it.value} type="button" className={`btn btn-sm ${Number(form.updateCheckIntervalMinutes) === it.value ? 'btn-primary' : 'btn-soft'}`} onClick={() => set({ updateCheckIntervalMinutes: it.value })}>{it.label}</button>)}</div></div>
           <div className="inline-switch-card"><div><strong>自动下载更新</strong><span>仅下载并校验到 updates 暂存目录，不自动替换二进制</span></div><Switch checked={Boolean(form.autoDownloadUpdates)} onChange={(v) => set({ autoDownloadUpdates: v })}/></div>
           <div className="inline-switch-card"><div><strong>自动重启更新</strong><span>当前版本只保存偏好；替换运行中的程序前需要手动确认</span></div><Switch checked={Boolean(form.autoRestartAfterUpdate)} onChange={(v) => set({ autoRestartAfterUpdate: v })}/></div>
-          <div className="form-field" style={{ marginTop: 8 }}><button type="button" className="btn btn-secondary" onClick={checkUpdates} disabled={checkingUpdate || form.updateButtonEnabled === false}>{checkingUpdate ? <Spinner size={14}/> : <RefreshCw size={14}/>}立即检查更新</button><span className="form-hint" style={{ marginLeft: 10 }}>当前版本号 {form.currentVersion || '1.0.0'}</span></div>
+          <div className="form-field" style={{ marginTop: 8 }}><button type="button" className="btn btn-secondary" onClick={() => { void checkUpdates(); }} disabled={checkingUpdate || form.updateButtonEnabled === false}>{checkingUpdate ? <Spinner size={14}/> : <RefreshCw size={14}/>}立即检查更新</button><span className="form-hint" style={{ marginLeft: 10 }}>当前版本号 {form.currentVersion || '1.0.1'}</span></div>
         </section>
       </div>
-      <div className="settings-save-bar"><span><CheckCircle2 size={15}/>保存后生效，清理按每日计划和宽限时间执行</span><button type="button" className="btn btn-primary btn-lg" onClick={save} disabled={saving}>{saving ? <Spinner size={16}/> : <Save size={16}/>}保存系统设置</button></div>
+      <div className="settings-save-bar"><span><CheckCircle2 size={15}/>保存后生效，清理按每日计划和宽限时间执行</span><button type="button" className="btn btn-primary btn-lg" onClick={() => { void save(); }} disabled={saving}>{saving ? <Spinner size={16}/> : <Save size={16}/>}保存系统设置</button></div>
       <ConfirmDialog open={networkConfirm} title="允许局域网访问" description="开启并保存后，会监听所有 IPv4 网卡。同一局域网中的设备可以打开登录页和媒体地址，创作与后台操作仍须账号权限。系统不会自动开放路由器或防火墙。" confirmText="启用开关" onClose={() => setNetworkConfirm(false)} onConfirm={() => { set({ lanEnabled: true }); setNetworkConfirm(false); }}/>
     </div>
   );
@@ -509,26 +468,48 @@ export function AdminSettings() {
 // ================= Logs =================
 export function AdminLogs() {
   const { notify } = useApp();
+  const seq = useRequestSeq();
   const [logs, setLogs] = useState<ActivityLog[]>([]); const [loading, setLoading] = useState(true); const [search, setSearch] = useState('');
+  const [error, setError] = useState('');
   const [geo, setGeo] = useState<Record<string, any>>({});
-  async function load() { try { const r = await api<{ logs: ActivityLog[] }>(`/admin/logs?limit=200${search.trim() ? `&search=${encodeURIComponent(search.trim())}` : ''}`); setLogs(r.logs); } catch (e: any) { notify(e.message, 'error'); } finally { setLoading(false); } }
-  useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [search]);
+  async function load(signal?: AbortSignal) {
+    const ticket = seq.begin();
+    try {
+      const r = await api<{ logs: ActivityLog[] }>(`/admin/logs?limit=200${search.trim() ? `&search=${encodeURIComponent(search.trim())}` : ''}`, { signal });
+      if (signal?.aborted || !seq.isLatest(ticket)) return;
+      setLogs(r.logs || []); setError('');
+    } catch (e: any) {
+      if (!signal?.aborted && seq.isLatest(ticket)) { setError(e.message || '操作日志加载失败，请稍后重试'); notify(e.message || '操作日志加载失败', 'error'); }
+    } finally {
+      if (!signal?.aborted && seq.isLatest(ticket)) setLoading(false);
+    }
+  }
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => { void load(controller.signal); }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [search]);
   useEffect(() => {
     const ips = [...new Set(logs.map((l) => l.ip).filter(Boolean))].slice(0, 60) as string[];
-    if (!ips.length) return;
-    api<{ results: Record<string, any> }>(`/admin/ip-lookup?ips=${encodeURIComponent(ips.join(','))}`).then((r) => setGeo(r.results || {})).catch(() => {});
+    if (!ips.length) { setGeo({}); return; }
+    let alive = true;
+    const controller = new AbortController();
+    api<{ results: Record<string, any> }>(`/admin/ip-lookup?ips=${encodeURIComponent(ips.join(','))}`, { signal: controller.signal })
+      .then((r) => { if (alive) setGeo(r.results || {}); })
+      .catch(() => {});
+    return () => { alive = false; controller.abort(); };
   }, [logs]);
   return (
     <div className="admin-page">
-      <div className="assets-toolbar panel"><div className="assets-toolbar-row"><div><strong>操作审计日志</strong><span className="muted small" style={{ marginLeft: 10 }}>记录登录、项目、素材、渠道与任务操作</span></div><div className="search-box"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索操作人、动作或详情"/></div></div></div>
+      <div className="assets-toolbar panel"><div className="assets-toolbar-row"><div><strong>操作审计日志</strong><span className="muted small" style={{ marginLeft: 10 }}>记录登录、项目、素材、渠道与任务操作</span></div><div className="search-box"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索操作人、动作或详情" aria-label="搜索操作日志"/>{search && <button type="button" className="input-tail-btn" onClick={() => setSearch('')} aria-label="清除搜索"><X size={13}/></button>}</div></div></div>
       <div className="admin-table-card">
-        {loading ? <div className="page-loading inner"><Spinner size={20}/></div> : (
+        {loading ? <div className="page-loading inner"><Spinner size={20}/></div> : logs.length > 0 && (
           <table className="admin-table">
             <thead><tr><th>时间</th><th>操作人</th><th>IP 地址</th><th>动作</th><th>对象</th><th>详情</th></tr></thead>
             <tbody>{logs.map((l) => <tr key={l.id}><td><span className="mono small">{formatFullDate(l.createdAt)}</span></td><td><strong>{l.userName}</strong></td><td><span className="log-ip-chip mono">{l.ip || '—'}</span>{l.ip && geo[l.ip] && <small className="log-geo" title={`ip.sb：${geo[l.ip].sources?.ipSb?.location || geo[l.ip].sources?.ipSb?.error || '—'} ｜ ipip.net：${geo[l.ip].sources?.ipip?.location || geo[l.ip].sources?.ipip?.error || '—'}`}>{geo[l.ip].location}{geo[l.ip].isp ? ` · ${geo[l.ip].isp}` : ''}</small>}</td><td><span className="log-action-chip">{l.action}</span></td><td><span className="mono small muted">{l.targetType}{l.targetId ? ` #${l.targetId.slice(0, 10)}` : ''}</span></td><td><span className="muted small">{l.detail || '—'}</span></td></tr>)}</tbody>
           </table>
         )}
-        {!loading && logs.length === 0 && <EmptyState compact title="没有找到日志" description="换一个关键词试试。"/>}
+        {!loading && logs.length === 0 && <EmptyState compact icon={error ? <AlertCircle size={22}/> : undefined} title={error ? '日志暂时打不开' : '没有找到日志'} description={error || '换一个关键词试试。'} action={error ? <button type="button" className="btn btn-secondary btn-sm" onClick={() => { void load(); }}>重试</button> : undefined}/>}
       </div>
     </div>
   );
@@ -537,37 +518,46 @@ export function AdminLogs() {
 // ================= Projects (admin view) =================
 export function AdminProjects() {
   const { notify } = useApp();
+  const seq = useRequestSeq();
   const [projects, setProjects] = useState<Project[]>([]); const [loading, setLoading] = useState(true); const [search, setSearch] = useState('');
-  const [deleting, setDeleting] = useState<Project | null>(null); const [deleteBusy, setDeleteBusy] = useState(false);
   const [renaming, setRenaming] = useState<Project | null>(null);
   const [costProject, setCostProject] = useState<Project | null>(null);
-  async function load() { try { const r = await api<{ projects: Project[] }>(`/projects${search.trim() ? `?search=${encodeURIComponent(search.trim())}` : ''}`); setProjects(r.projects); } catch (e: any) { notify(e.message, 'error'); } finally { setLoading(false); } }
-  useEffect(() => { const t = setTimeout(load, 250); return () => clearTimeout(t); }, [search]);
-  async function confirmDelete() {
-    if (!deleting || deleteBusy) return;
-    setDeleteBusy(true);
+  async function load(signal?: AbortSignal) {
+    const ticket = seq.begin();
     try {
-      await del(`/projects/${deleting.id}`);
-      notify(`已删除《${deleting.title}》`);
-      setDeleting(null);
-      await load();
-    } catch (error: any) { notify(error.message, 'error'); }
-    finally { setDeleteBusy(false); }
+      const r = await api<{ projects: Project[] }>(`/projects${search.trim() ? `?search=${encodeURIComponent(search.trim())}` : ''}`, { signal });
+      if (signal?.aborted || !seq.isLatest(ticket)) return;
+      setProjects(r.projects || []);
+    } catch (e: any) {
+      if (!signal?.aborted && seq.isLatest(ticket)) notify(e.message || '项目列表加载失败', 'error');
+    } finally {
+      if (!signal?.aborted && seq.isLatest(ticket)) setLoading(false);
+    }
   }
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => { void load(controller.signal); }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [search]);
+  const { isAdmin, target: deleting, busy: deleteBusy, requestDelete, cancelDelete, confirmDelete } = useAdminDelete<Project>({
+    path: (project) => `/projects/${project.id}`,
+    successMessage: (project) => `已删除《${project.title}》`,
+    onDeleted: async () => { await load(); }
+  });
   return (
     <div className="admin-page">
-      <div className="assets-toolbar panel"><div className="assets-toolbar-row"><div><strong>全部短剧项目</strong><span className="muted small" style={{ marginLeft: 10 }}>共 {projects.length} 个 · 剧本工坊与视频创作台共用同一份项目数据</span></div><div className="toolbar-right"><div className="search-box"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索项目名称、题材或梗概"/></div><Link to="/projects?new=1" className="btn btn-primary btn-sm"><Plus size={15}/>新建项目</Link></div></div></div>
+      <div className="assets-toolbar panel"><div className="assets-toolbar-row"><div><strong>全部短剧项目</strong><span className="muted small" style={{ marginLeft: 10 }}>共 {projects.length} 个 · 剧本工坊与视频创作台共用同一份项目数据</span></div><div className="toolbar-right"><div className="search-box"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索项目名称、题材或梗概" aria-label="搜索全部项目"/>{search && <button type="button" className="input-tail-btn" onClick={() => setSearch('')} aria-label="清除搜索"><X size={13}/></button>}</div><Link to="/projects?new=1" className="btn btn-primary btn-sm"><Plus size={15}/>新建项目</Link></div></div></div>
       <div className="admin-table-card">
-        {loading ? <div className="page-loading inner"><Spinner size={20}/></div> : (
+        {loading ? <div className="page-loading inner"><Spinner size={20}/></div> : projects.length > 0 && (
           <table className="admin-table">
             <thead><tr><th>项目</th><th>题材 / 画幅</th><th>分集与片段</th><th>成片进度</th><th>负责人</th><th>最近更新</th><th className="align-right">操作</th></tr></thead>
-            <tbody>{projects.map((p) => <tr key={p.id}><td><div className="user-cell"><div className="project-mini-cover"><Clapperboard size={17}/></div><div><button type="button" className="project-cost-link" title={`查看《${p.title}》每集消耗`} onClick={() => setCostProject(p)}><strong>{p.title}</strong><span>{shortPrompt(p.synopsis, 40)}</span></button></div></div></td><td><strong>{p.genre}</strong><small className="block-muted">{p.aspectRatio} · {p.style}</small></td><td><span>{p.episodeCount} 集 · {p.shotCount} 个片段</span></td><td><div className="table-progress"><span><i style={{ width: `${Math.round(((p.readyCount || 0) / Math.max(1, p.shotCount || 1)) * 100)}%` }}/></span><small>{p.readyCount || 0}/{p.shotCount || 0}</small></div></td><td><span className="muted small">{p.ownerName || '—'}</span></td><td><StatusPill status={p.status}/><small className="block-muted">{timeAgo(p.updatedAt)}</small></td><td><div className="task-actions"><button type="button" className="btn btn-soft btn-xs" aria-label={`改名项目《${p.title}》`} onClick={() => setRenaming(p)}><Pencil size={13}/>改名</button><button type="button" className="btn btn-soft btn-xs" aria-label={`查看项目《${p.title}》每集消耗`} onClick={() => setCostProject(p)}><Coins size={13}/>每集消耗</button><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-xs"><FileTextIcon/>剧本工坊</Link><Link to={`/studio/${p.id}`} className="btn btn-secondary btn-xs"><Clapperboard size={13}/>视频台</Link><button type="button" className="btn btn-secondary btn-xs danger-hover" title="删除项目" aria-label={`删除项目《${p.title}》`} onClick={() => setDeleting(p)}><Trash2 size={14}/>删除</button></div></td></tr>)}</tbody>
+            <tbody>{projects.map((p) => <tr key={p.id}><td><div className="user-cell"><div className="project-mini-cover"><Clapperboard size={17}/></div><div><button type="button" className="project-cost-link" title={`查看《${p.title}》每集消耗`} onClick={() => setCostProject(p)}><strong>{p.title}</strong><span>{shortPrompt(p.synopsis, 40)}</span></button></div></div></td><td><strong>{p.genre}</strong><small className="block-muted">{p.aspectRatio} · {p.style}</small></td><td><span>{p.episodeCount} 集 · {p.shotCount} 个片段</span></td><td><div className="table-progress"><span><i style={{ width: `${Math.round(((p.readyCount || 0) / Math.max(1, p.shotCount || 1)) * 100)}%` }}/></span><small>{p.readyCount || 0}/{p.shotCount || 0}</small></div></td><td><span className="muted small">{p.ownerName || '—'}</span></td><td><StatusPill status={p.status}/><small className="block-muted">{timeAgo(p.updatedAt)}</small></td><td><div className="task-actions"><button type="button" className="btn btn-soft btn-xs" aria-label={`改名项目《${p.title}》`} onClick={() => setRenaming(p)}><Pencil size={13}/>改名</button><button type="button" className="btn btn-soft btn-xs" aria-label={`查看项目《${p.title}》每集消耗`} onClick={() => setCostProject(p)}><Coins size={13}/>每集消耗</button><Link to={`/projects/${p.id}/script`} className="btn btn-soft btn-xs"><FileTextIcon/>剧本工坊</Link><Link to={`/studio/${p.id}`} className="btn btn-secondary btn-xs"><Clapperboard size={13}/>视频台</Link>{isAdmin && <button type="button" className="btn btn-secondary btn-xs danger-hover" title="删除项目（仅管理员）" aria-label={`删除项目《${p.title}》`} onClick={() => requestDelete(p)}><Trash2 size={14}/>删除</button>}</div></td></tr>)}</tbody>
           </table>
         )}
         {!loading && projects.length === 0 && <EmptyState compact title="没有找到项目" description="换一个关键词试试。"/>}
       </div>
-      <ConfirmDialog open={Boolean(deleting)} title="删除短剧项目" description={<>确定要删除《{deleting?.title}》吗？该项目的分集与片段会一并移除，已有生成成片会保留在任务中心。此操作不可撤销。</>} confirmText="确认删除" loading={deleteBusy} onClose={() => { if (!deleteBusy) setDeleting(null); }} onConfirm={confirmDelete}/>
-      <RenameProjectModal project={renaming} onClose={() => setRenaming(null)} onSaved={load}/>
+      {isAdmin && <ConfirmDialog open={Boolean(deleting)} title="删除短剧项目" description={<>确定要删除《{deleting?.title}》吗？该项目的分集与片段会一并移除，已有生成成片会保留在任务中心。此操作不可撤销。</>} confirmText="确认删除" loading={deleteBusy} onClose={cancelDelete} onConfirm={confirmDelete}/>}
+      <RenameProjectModal project={renaming} onClose={() => setRenaming(null)} onSaved={() => load()}/>
       <ProjectCostModal project={costProject} onClose={() => setCostProject(null)}/>
     </div>
   );
@@ -576,16 +566,72 @@ function FileTextIcon() { return <Sparkles size={13}/>; }
 
 // ================= Images (admin view) =================
 export function AdminImages() {
-  const { notify } = useApp();
+  const { notify, refreshUser, copy } = useApp();
+  const seq = useRequestSeq();
   const [items, setItems] = useState<ImageGeneration[]>([]); const [stats, setStats] = useState<any>({}); const [loading, setLoading] = useState(true);
-  const [preview, setPreview] = useState<ImageGeneration | null>(null); const [busyId, setBusyId] = useState<string | null>(null); const [deleting, setDeleting] = useState<ImageGeneration | null>(null); const [deleteBusy, setDeleteBusy] = useState(false);
+  const [preview, setPreview] = useState<ImageGeneration | null>(null); const [busyId, setBusyId] = useState<string | null>(null);
   const [status, setStatus] = useState('all'); const [search, setSearch] = useState('');
+  const busyRef = useRef(false);
   const anyActive = items.some((i) => isActiveStatus(i.status));
-  async function load(silent = false) { try { const q = new URLSearchParams({ limit: '150' }); if (status !== 'all') q.set('status', status); if (search.trim()) q.set('search', search.trim()); const r = await api<{ generations: ImageGeneration[]; stats: any }>(`/image-generations?${q}`); setItems(r.generations); setStats(r.stats); setPreview((p) => p ? r.generations.find((x) => x.id === p.id) || p : p); } catch (e: any) { if (!silent) notify(e.message, 'error'); } finally { setLoading(false); } }
-  useEffect(() => { const t = setTimeout(() => load(), 250); return () => clearTimeout(t); }, [status, search]);
-  usePolling(() => load(true), anyActive ? 2600 : null, [status, search]);
-  async function retry(g: ImageGeneration) { setBusyId(g.id); try { const r = await post<{ generation: ImageGeneration }>(`/image-generations/${g.id}/retry`); notify('已按相同参数重新提交图片任务'); setStatus('all'); await load(true); setPreview(null); } catch (e: any) { notify(e.message, 'error'); } finally { setBusyId(null); } }
-  async function remove() { if (!deleting) return; setDeleteBusy(true); try { await del(`/image-generations/${deleting.id}`); notify('图片记录已删除'); setDeleting(null); if (preview?.id === deleting.id) setPreview(null); await load(true); } catch (e: any) { notify(e.message, 'error'); } finally { setDeleteBusy(false); } }
+
+  async function load(silent = false, signal?: AbortSignal) {
+    const ticket = seq.begin();
+    try {
+      const q = new URLSearchParams({ limit: '150' });
+      if (status !== 'all') q.set('status', status);
+      if (search.trim()) q.set('search', search.trim());
+      const r = await api<{ generations: ImageGeneration[]; stats: any }>(`/image-generations?${q}`, { signal });
+      if (signal?.aborted || !seq.isLatest(ticket)) return;
+      const next = r.generations || [];
+      setItems((prev) => mergeById(prev, next));
+      const nextStats = r.stats || {};
+      setStats((prev) => shallowEqualRecord(prev, nextStats) ? prev : nextStats);
+      setPreview((p) => {
+        if (!p) return p;
+        const found = next.find((x) => x.id === p.id);
+        return found && found !== p ? found : p;
+      });
+    } catch (e: any) {
+      if (!signal?.aborted && seq.isLatest(ticket) && !silent) notify(e.message || '图片任务加载失败', 'error');
+    } finally {
+      if (!signal?.aborted && seq.isLatest(ticket)) setLoading(false);
+    }
+  }
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => { void load(false, controller.signal); }, 250);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [status, search]);
+  usePolling((signal) => load(true, signal), anyActive ? 2600 : null, [status, search]);
+
+  const { isAdmin, target: deleting, busy: deleteBusy, requestDelete, cancelDelete, confirmDelete } = useAdminDelete<ImageGeneration>({
+    path: (g) => `/image-generations/${g.id}`,
+    successMessage: () => '图片记录已删除',
+    onDeleted: async (g) => {
+      setPreview((current) => current?.id === g.id ? null : current);
+      await load(true);
+    }
+  });
+
+  async function retry(g: ImageGeneration) {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusyId(g.id);
+    try {
+      await post<{ generation: ImageGeneration }>(`/image-generations/${g.id}/retry`);
+      notify('已按相同参数重新提交图片任务');
+      void refreshUser();
+      setPreview((current) => current?.id === g.id ? null : current);
+      if (status !== 'all') setStatus('all'); else await load(true);
+    } catch (e: any) {
+      notify(e.message, 'error');
+      if (e.status === 402) refreshUser();
+    } finally {
+      busyRef.current = false;
+      setBusyId(null);
+    }
+  }
+
   return (
     <div className="admin-page">
       <div className="task-stats-grid">
@@ -594,38 +640,38 @@ export function AdminImages() {
         <div className="task-stat-card success"><span className="task-stat-icon"><CheckCircle2 size={20}/></span><div><span>已完成</span><strong>{stats.succeeded || 0}</strong><small>已转存到本机</small></div></div>
         <div className="task-stat-card failed"><span className="task-stat-icon"><AlertCircle size={20}/></span><div><span>失败 / 取消</span><strong>{(stats.failed || 0) + (stats.canceled || 0)}</strong><small>失败自动退算力</small></div></div>
       </div>
-      <div className="assets-toolbar panel"><div className="assets-toolbar-row"><div className="filter-tabs small">{[['all', '全部'], ['active', '进行中'], ['succeeded', '已完成'], ['failed', '失败']].map(([v, l]) => <button type="button" key={v} className={`filter-tab ${status === v ? 'is-active' : ''}`} onClick={() => setStatus(v)}>{l}</button>)}</div><div className="toolbar-right"><div className="search-box"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索提示词、模型或任务 ID"/></div><Link to="/images" className="btn btn-primary btn-sm"><Plus size={15}/>去图片生成</Link></div></div></div>
+      <div className="assets-toolbar panel"><div className="assets-toolbar-row"><div className="filter-tabs small">{[['all', '全部'], ['active', '进行中'], ['succeeded', '已完成'], ['failed', '失败']].map(([v, l]) => <button type="button" key={v} className={`filter-tab ${status === v ? 'is-active' : ''}`} onClick={() => setStatus(v)}>{l}</button>)}</div><div className="toolbar-right"><div className="search-box"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索提示词、模型或任务 ID" aria-label="搜索图片任务"/>{search && <button type="button" className="input-tail-btn" onClick={() => setSearch('')} aria-label="清除搜索"><X size={13}/></button>}</div><Link to="/images" className="btn btn-primary btn-sm"><Plus size={15}/>去图片生成</Link></div></div></div>
       {loading ? <div className="page-loading inner"><Spinner size={22}/></div> : items.length === 0 ? <div className="panel"><EmptyState compact icon={<ImageIcon size={24}/>} title="还没有图片任务" description="前往「图片生成」工作台，使用 Banana 3、Seedream 5.5 等模型生成第一张图。"/></div> : (
         <div className="admin-image-grid">
           {items.map((g) => (
             <article className="admin-image-card" key={g.id}>
-              <div className={`admin-image-thumb ${g.transparent ? 'is-checker' : ''}`} onClick={() => setPreview(g)}>
-                {g.thumbUrl ? <img src={g.thumbUrl} alt="" loading="lazy" decoding="async"/> : <div className="admin-image-placeholder">{isActiveStatus(g.status) ? <Spinner size={22}/> : <ImageIcon size={24}/>}</div>}
-                {isActiveStatus(g.status) && <span className="admin-image-progress"><i style={{ width: `${Math.max(5, g.progress)}%` }}/></span>}
+              <div className={`admin-image-thumb ${g.transparent ? 'is-checker' : ''}`} role="button" tabIndex={0} aria-label={`查看图片任务 ${g.id.slice(-6)}`} onClick={() => setPreview(g)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setPreview(g); } }}>
+                {g.thumbUrl ? <img src={g.thumbUrl} alt="" loading="lazy" decoding="async" fetchPriority="low"/> : <div className="admin-image-placeholder">{isActiveStatus(g.status) ? <Spinner size={22}/> : <ImageIcon size={24}/>}</div>}
+                {isActiveStatus(g.status) && <span className="admin-image-progress"><i style={{ width: `${Math.max(5, g.progress || 0)}%` }}/></span>}
               </div>
               <div className="admin-image-info">
                 <div className="admin-image-top"><StatusPill status={g.status}/><small>{timeAgo(g.createdAt)}</small></div>
                 <strong>{g.modelName}</strong>
                 <p>{shortPrompt(g.prompt, 42)}</p>
                 <div className="admin-image-meta"><span>{g.resolution} · {g.ratio === 'auto' ? '自适应' : g.ratio} · {g.outputFormat.toUpperCase()}</span><span>{g.elapsedMs ? `${(g.elapsedMs / 1000).toFixed(1)}s` : ''}</span></div>
-                <div className="admin-image-actions"><button type="button" className="btn btn-soft btn-xs" onClick={() => setPreview(g)}><Eye size={13}/>详情</button>{g.status === 'succeeded' && g.imageUrl && <a className="icon-btn soft" href={g.imageUrl} download title="下载图片"><Download size={14}/></a>}<button type="button" className="icon-btn soft" title="重试" onClick={() => retry(g)} disabled={busyId === g.id}>{busyId === g.id ? <Spinner size={13}/> : <RotateCcw size={14}/>}</button>{!isActiveStatus(g.status) && <button type="button" className="icon-btn soft danger-hover" title="删除记录" onClick={() => setDeleting(g)}><Trash2 size={14}/></button>}</div>
+                <div className="admin-image-actions"><button type="button" className="btn btn-soft btn-xs" onClick={() => setPreview(g)}><Eye size={13}/>详情</button>{g.status === 'succeeded' && g.imageUrl && <a className="icon-btn soft" href={g.imageUrl} download title="下载图片" aria-label="下载图片"><Download size={14}/></a>}<button type="button" className="icon-btn soft" title="重试" aria-label="重试" onClick={() => { void retry(g); }} disabled={busyId === g.id}>{busyId === g.id ? <Spinner size={13}/> : <RotateCcw size={14}/>}</button>{isAdmin && !isActiveStatus(g.status) && <button type="button" className="icon-btn soft danger-hover" title="删除记录（仅管理员）" aria-label="删除图片记录" onClick={() => requestDelete(g)}><Trash2 size={14}/></button>}</div>
               </div>
             </article>
           ))}
         </div>
       )}
       <Modal open={Boolean(preview)} onClose={() => setPreview(null)} size="lg" title={preview ? preview.modelName : '图片任务'} subtitle={preview ? `${preview.channelName} · ${formatFullDate(preview.createdAt)}` : ''}
-        footer={preview ? <><button type="button" className="btn btn-secondary" onClick={() => { copyText(preview.id); notify('任务 ID 已复制'); }}>复制任务 ID</button><span style={{ flex: 1 }}/>{preview.imageUrl && <a className="btn btn-primary" href={preview.imageUrl} target="_blank" rel="noreferrer"><Eye size={15}/>查看原图</a>}</> : null}>
+        footer={preview ? <><button type="button" className="btn btn-secondary" onClick={() => { void copy(preview.id, '任务 ID 已复制'); }}>复制任务 ID</button><span style={{ flex: 1 }}/>{preview.imageUrl && <a className="btn btn-primary" href={preview.imageUrl} target="_blank" rel="noreferrer"><Eye size={15}/>查看原图</a>}</> : null}>
         {preview && <div className="admin-image-modal-grid">
           <div className={`admin-image-modal-preview ${preview.transparent ? 'is-checker' : ''}`}>{preview.imageUrl ? <img src={preview.imageUrl} alt=""/> : isActiveStatus(preview.status) ? <div className="task-detail-state active"><Spinner size={28}/><h4>{preview.stage}</h4></div> : <div className="task-detail-state error"><h4>{statusLabel(preview.status)}</h4><p>{preview.errorMessage}</p></div>}</div>
           <div className="admin-image-modal-info">
             <div className="detail-kv"><span>状态</span><StatusPill status={preview.status}/></div><div className="detail-kv"><span>模型 ID</span><strong className="mono small">{preview.modelId}</strong></div><div className="detail-kv"><span>规格</span><strong>{preview.resolution} · {preview.ratio === 'auto' ? '自适应' : preview.ratio} · {preview.outputFormat.toUpperCase()}{preview.quality ? ` · ${preview.quality}` : ''}</strong></div><div className="detail-kv"><span>尺寸</span><strong>{preview.width ? `${preview.width} × ${preview.height}` : '—'}</strong></div><div className="detail-kv"><span>耗时</span><strong>{preview.elapsedMs ? (preview.elapsedMs / 1000).toFixed(1) + ' 秒' : '—'}</strong></div><div className="detail-kv"><span>算力</span><strong>{preview.creditsCharged} {preview.refunded ? '（已退回）' : ''}</strong></div><div className="detail-kv"><span>提交人</span><strong>{preview.userName || '—'}</strong></div>
             <div className="task-detail-prompt"><span>画面描述</span><p>{preview.prompt}</p></div>
-            <div className="detail-logs"><h5>任务日志</h5>{preview.logs.map((log, i) => <div className={`detail-log-item level-${log.level}`} key={i}><i/><div><span>{formatDateTime(log.at)}</span><p>{log.message}</p></div></div>)}</div>
+            <div className="detail-logs"><h5>任务日志</h5>{(preview.logs || []).map((log, i) => <div className={`detail-log-item level-${log.level}`} key={i}><i/><div><span>{formatDateTime(log.at)}</span><p>{log.message}</p></div></div>)}</div>
           </div>
         </div>}
       </Modal>
-      <ConfirmDialog open={Boolean(deleting)} title="删除图片记录" description="确定删除这条图片任务与本机保存的图片文件吗？此操作不可撤销。" confirmText="删除记录" loading={deleteBusy} onClose={() => setDeleting(null)} onConfirm={remove}/>
+      {isAdmin && <ConfirmDialog open={Boolean(deleting)} title="删除图片记录" description="确定删除这条图片任务与本机保存的图片文件吗？此操作不可撤销。" confirmText="删除记录" loading={deleteBusy} onClose={cancelDelete} onConfirm={confirmDelete}/>}
     </div>
   );
 }

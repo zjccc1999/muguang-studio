@@ -1,6 +1,6 @@
 {
   "name": "muguang-studio",
-  "version": "2.0.9",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "幕光 AI · Go 版内嵌前端（React + Vite）源码，仅用于构建前端产物",

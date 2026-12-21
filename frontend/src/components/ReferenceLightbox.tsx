@@ -260,6 +260,25 @@ export function ReferenceLightbox({ items, index, onIndexChange, onClose }: Refe
         if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return;
       }
       if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === 'Tab') {
+        const dialog = dialogRef.current;
+        if (!dialog) return;
+        const items = Array.from(dialog.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], video[controls], audio[controls], [tabindex]:not([tabindex="-1"])'))
+          .filter((el) => el.getClientRects().length > 0);
+        if (!items.length) { event.preventDefault(); dialog.focus(); return; }
+        const first = items[0];
+        const last = items[items.length - 1];
+        const active = document.activeElement;
+        const outside = !active || !dialog.contains(active) || active === dialog;
+        if (event.shiftKey && (outside || active === first)) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && (outside || active === last)) {
+          event.preventDefault();
+          first.focus();
+        }
+        return;
+      }
       switch (event.key) {
         case 'Escape':
           event.preventDefault();

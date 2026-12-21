@@ -9,10 +9,12 @@ import (
 	"io"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -77,6 +79,71 @@ type Options struct {
 	GOARCH         string
 	Channel        string // "stable" (default) or "beta"
 	Client         *http.Client
+	ProxyURL       string // optional http/https/socks5/socks5h proxy for release checks
+}
+
+// ParseProxyURL validates an operator-supplied update proxy address. Only
+// explicit HTTP(S) and SOCKS5 proxy URLs are accepted; an empty value means
+// "no explicit proxy" and is handled by the caller.
+func ParseProxyURL(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, errors.New("proxy URL is empty")
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid proxy URL: %w", err)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("invalid proxy URL %q: only http, https, socks5 and socks5h proxies are supported", raw)
+	}
+	if parsed.Hostname() == "" {
+		return nil, fmt.Errorf("invalid proxy URL %q: host is required", raw)
+	}
+	if port := parsed.Port(); port != "" {
+		n, convErr := strconv.Atoi(port)
+		if convErr != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("invalid proxy URL %q: invalid port", raw)
+		}
+	}
+	return parsed, nil
+}
+
+// NewProxyTransport builds an HTTP transport that routes through proxyURL when
+// provided, or keeps Go's environment-proxy behavior (HTTP_PROXY / HTTPS_PROXY /
+// NO_PROXY) when proxyURL is empty.
+func NewProxyTransport(proxyURL string) (*http.Transport, error) {
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		base = &http.Transport{}
+	}
+	transport := base.Clone()
+	proxyURL = strings.TrimSpace(proxyURL)
+	if proxyURL == "" {
+		transport.Proxy = http.ProxyFromEnvironment
+		return transport, nil
+	}
+	parsed, err := ParseProxyURL(proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	transport.Proxy = http.ProxyURL(parsed)
+	return transport, nil
+}
+
+// NewHTTPClient builds an HTTP client with the requested timeout and proxy
+// configuration.
+func NewHTTPClient(proxyURL string, timeout time.Duration) (*http.Client, error) {
+	transport, err := NewProxyTransport(proxyURL)
+	if err != nil {
+		return nil, err
+	}
+	if timeout <= 0 {
+		timeout = defaultHTTPTimeout
+	}
+	return &http.Client{Timeout: timeout, Transport: transport}, nil
 }
 
 type githubRelease struct {
@@ -155,7 +222,11 @@ func Check(ctx context.Context, opts Options) (Result, error) {
 
 	client := opts.Client
 	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPTimeout}
+		var clientErr error
+		client, clientErr = NewHTTPClient(opts.ProxyURL, defaultHTTPTimeout)
+		if clientErr != nil {
+			return Result{}, clientErr
+		}
 	}
 
 	resp, err := client.Do(req)

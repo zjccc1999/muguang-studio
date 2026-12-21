@@ -4,10 +4,11 @@ import {
   ArrowLeft, ArrowRight, AudioLines, ChevronRight, Eye, Film, Folder, FolderOpen, FolderPlus,
   Image as ImageIcon, Images, Pencil, Play, Plus, Search, Trash2, UploadCloud, X
 } from 'lucide-react';
-import { api, del, patch } from '../api';
+import { api, patch } from '../api';
 import { useApp } from '../context';
 import { AssetThumb, Waveform } from '../components/AssetThumb';
 import { emptyAssetFolder, indexAssetsByProject, type AssetFolderBucket } from '../components/assetFolders';
+import { useAdminDelete } from '../components/useAdminDelete';
 import { ConfirmDialog, EmptyState, Field, Modal, SelectMenu, Spinner } from '../components/ui';
 import { CATEGORY_LABELS, THEME_MAP, TYPE_LABELS } from '../constants';
 import type { Asset, Project } from '../types';
@@ -16,6 +17,36 @@ import { useDebounced } from '../hooks';
 
 const TYPE_TABS = [{ value: 'all', label: '全部类型' }, { value: 'image', label: '图片' }, { value: 'video', label: '视频' }, { value: 'audio', label: '音频' }];
 const CATEGORY_TABS = [{ value: 'all', label: '全部' }, { value: 'character', label: '角色' }, { value: 'scene', label: '场景' }, { value: 'prop', label: '道具' }, { value: 'voice', label: '音色' }, { value: 'other', label: '其他' }];
+const PAGE_SIZE = 48;
+const MAX_ASSET_BYTES = 250 * 1024 * 1024;
+const ASSET_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.mp4', '.mov', '.webm', '.mp3', '.wav', '.m4a', '.ogg', '.flac']);
+const ASSET_ACCEPT = '.jpg,.jpeg,.png,.webp,.gif,.mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.flac';
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
+const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.webm']);
+
+function assetExtension(name: string): string {
+  const match = /\.([a-z0-9]+)$/i.exec(name || '');
+  return match ? `.${match[1].toLowerCase()}` : '';
+}
+
+function assetKindOf(file: File): 'image' | 'video' | 'audio' {
+  if (file.type.startsWith('video/')) return 'video';
+  if (file.type.startsWith('audio/')) return 'audio';
+  if (file.type.startsWith('image/')) return 'image';
+  const ext = assetExtension(file.name);
+  if (VIDEO_EXTENSIONS.has(ext)) return 'video';
+  if (IMAGE_EXTENSIONS.has(ext)) return 'image';
+  return 'audio';
+}
+
+function validateAssetFile(file: File): string | null {
+  if (!file.size) return '文件内容为空，请重新选择';
+  if (file.size > MAX_ASSET_BYTES) return '文件不能超过 250MB';
+  if (!ASSET_EXTENSIONS.has(assetExtension(file.name))) {
+    return '仅支持 JPG / PNG / WebP / GIF 图片、MP4 / MOV / WebM 视频与 MP3 / WAV / M4A / OGG / FLAC 音频';
+  }
+  return null;
+}
 
 interface AssetForm { name: string; category: string; projectId: number; tags: string; description: string; }
 const emptyForm: AssetForm = { name: '', category: 'other', projectId: 0, tags: '', description: '' };
@@ -31,6 +62,7 @@ function AssetModal({ open, editing, projects, defaultProjectId = 0, onClose, on
   const [dragOver, setDragOver] = useState(false);
   const [saving, setSaving] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const savingRef = useRef(false);
   useEffect(() => {
     if (!open) return;
     if (editing) {
@@ -42,8 +74,9 @@ function AssetModal({ open, editing, projects, defaultProjectId = 0, onClose, on
   }, [open, editing, defaultProjectId]);
   useEffect(() => () => { if (previewUrl) URL.revokeObjectURL(previewUrl); }, [previewUrl]);
   function pickFile(f: File | null) {
-    if (!f) return;
-    if (f.size > 250 * 1024 * 1024) { notify('文件不能超过 250MB', 'error'); return; }
+    if (!f || savingRef.current) return;
+    const invalid = validateAssetFile(f);
+    if (invalid) { notify(invalid, 'error'); return; }
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setFile(f); setPreviewUrl(URL.createObjectURL(f));
     if (!form.name.trim() || !editing) {
@@ -52,11 +85,22 @@ function AssetModal({ open, editing, projects, defaultProjectId = 0, onClose, on
       setForm((prev) => ({ ...prev, name: base, category: autoCat }));
     }
   }
+  function pickFiles(files: FileList | null | undefined) {
+    if (!files?.length) return;
+    if (files.length > 1) notify('一次只能上传一个素材文件，已选择第一个', 'info');
+    pickFile(files[0]);
+  }
   const set = (p: Partial<AssetForm>) => setForm((f) => ({ ...f, ...p }));
-  const fileKind = file ? (file.type.startsWith('video') ? 'video' : file.type.startsWith('audio') ? 'audio' : 'image') : null;
+  const fileKind = file ? assetKindOf(file) : null;
   async function save() {
+    if (savingRef.current) return;
     if (!form.name.trim()) { notify('请填写素材名称', 'error'); return; }
     if (!editing && !file) { notify('请选择要上传的文件', 'error'); return; }
+    if (file) {
+      const invalid = validateAssetFile(file);
+      if (invalid) { notify(invalid, 'error'); return; }
+    }
+    savingRef.current = true;
     setSaving(true);
     try {
       if (editing) {
@@ -72,7 +116,7 @@ function AssetModal({ open, editing, projects, defaultProjectId = 0, onClose, on
       }
       onSaved(); onClose();
     } catch (e: any) { notify(e.message, 'error'); }
-    finally { setSaving(false); }
+    finally { savingRef.current = false; setSaving(false); }
   }
   const projectOptions = [{ value: 0, label: '通用素材文件夹', sublabel: '不绑定具体项目，可在任意项目中使用' }, ...projects.map((p) => ({ value: p.id, label: p.title, sublabel: `项目文件夹 · ${p.genre} · ${p.aspectRatio}` }))];
   return (
@@ -81,10 +125,10 @@ function AssetModal({ open, editing, projects, defaultProjectId = 0, onClose, on
       <div className="asset-modal-grid">
         {!editing && (
           <div className="asset-upload-col">
-            <div className={`upload-dropzone ${dragOver ? 'is-drag' : ''} ${file ? 'has-file' : ''}`} onClick={() => inputRef.current?.click()}
-              onDragOver={(e) => { e.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)}
-              onDrop={(e) => { e.preventDefault(); setDragOver(false); pickFile(e.dataTransfer.files?.[0] || null); }}>
-              <input ref={inputRef} type="file" hidden accept="image/*,video/*,audio/*" onChange={(e) => { pickFile(e.target.files?.[0] || null); e.target.value = ''; }}/>
+            <div className={`upload-dropzone ${dragOver ? 'is-drag' : ''} ${file ? 'has-file' : ''}`} onClick={() => { if (!saving) inputRef.current?.click(); }}
+              onDragOver={(e) => { e.preventDefault(); if (!saving) setDragOver(true); }} onDragLeave={() => setDragOver(false)}
+              onDrop={(e) => { e.preventDefault(); setDragOver(false); if (!saving) pickFiles(e.dataTransfer.files); }}>
+              <input ref={inputRef} type="file" hidden accept={ASSET_ACCEPT} aria-label="选择素材文件" disabled={saving} onChange={(e) => { pickFiles(e.target.files); e.target.value = ''; }}/>
               {previewUrl ? (
                 fileKind === 'image' ? <img src={previewUrl} alt="预览"/> : fileKind === 'video' ? <video src={previewUrl} controls muted/> :
                 <div className="upload-audio-preview"><AudioLines size={34}/><Waveform active bars={24}/><audio src={previewUrl} controls onClick={(e) => e.stopPropagation()}/></div>
@@ -117,15 +161,14 @@ function FolderMosaic({ images, general, themeKey }: { images: Asset[]; general?
   }
   return (
     <div className={`folder-mosaic has-${Math.min(images.length, 4)}`}>
-      {images.map((a, i) => <img key={a.id} src={a.thumbPath || a.filePath} alt={a.name} loading="lazy" decoding="async" style={{ animationDelay: `${i * 40}ms` }}/>)}
+      {images.map((a, i) => <img key={a.id} src={a.thumbPath || a.filePath} alt={a.name} loading="lazy" decoding="async" fetchPriority="low" style={{ animationDelay: `${i * 40}ms` }}/>)}
       {images.length < 4 && <div className="folder-mosaic-pad" style={{ background: `linear-gradient(135deg, ${theme.a}, ${theme.b})` }}><Folder size={24}/></div>}
     </div>
   );
 }
 
 export function AssetsContent({ embedded = false }: { embedded?: boolean }) {
-  const { notify, user } = useApp();
-  const isAdmin = user?.role === 'admin';
+  const { notify } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const folderParam = searchParams.get('folder');
   const [assets, setAssets] = useState<Asset[]>([]);
@@ -139,10 +182,10 @@ export function AssetsContent({ embedded = false }: { embedded?: boolean }) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Asset | null>(null);
   const [uploadFolderId, setUploadFolderId] = useState(0);
-  const [deleting, setDeleting] = useState<Asset | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
   const [previewAsset, setPreviewAsset] = useState<Asset | null>(null);
   const [playingId, setPlayingId] = useState<number | null>(null);
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [folderVisible, setFolderVisible] = useState(PAGE_SIZE);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const loadController = useRef<AbortController | null>(null);
 
@@ -158,7 +201,9 @@ export function AssetsContent({ embedded = false }: { embedded?: boolean }) {
     finally { if (!controller.signal.aborted) setLoading(false); }
   }
   useEffect(() => { load(); return () => { loadController.current?.abort(); audioRef.current?.pause(); }; }, []);
-  useEffect(() => { setSearch(''); setTypeFilter('all'); setCategory('all'); setPlayingId(null); audioRef.current?.pause(); }, [folderParam]);
+  useEffect(() => { setSearch(''); setTypeFilter('all'); setCategory('all'); setPlayingId(null); audioRef.current?.pause(); audioRef.current = null; }, [folderParam]);
+  useEffect(() => { setVisibleCount(PAGE_SIZE); }, [folderParam, typeFilter, category, debouncedSearch]);
+  useEffect(() => { setFolderVisible(PAGE_SIZE); }, [folderSearch]);
 
   const currentProject = folderParam && folderParam !== 'general' ? projects.find((p) => String(p.id) === folderParam) || null : null;
   const isGeneral = folderParam === 'general';
@@ -182,6 +227,21 @@ export function AssetsContent({ embedded = false }: { embedded?: boolean }) {
     }
     return true;
   }), [folderAssets, typeFilter, category, debouncedSearch]);
+  const visibleAssets = useMemo(() => shownAssets.slice(0, visibleCount), [shownAssets, visibleCount]);
+
+  const { isAdmin, target: deleting, busy: deleteBusy, requestDelete, cancelDelete, confirmDelete } = useAdminDelete<Asset>({
+    path: (asset) => `/assets/${asset.id}`,
+    successMessage: (asset) => `已删除素材「${asset.name}」`,
+    onDeleted: async (asset) => {
+      if (playingId === asset.id) {
+        audioRef.current?.pause();
+        audioRef.current = null;
+        setPlayingId(null);
+      }
+      setPreviewAsset((current) => current?.id === asset.id ? null : current);
+      await load();
+    }
+  });
 
   const folders = useMemo(() => {
     const list: (AssetFolderBucket & { key: string; kind: 'project' | 'general'; project: Project | null; title: string; subtitle: string; updatedAt: string })[] = projects.map((p) => {
@@ -192,6 +252,7 @@ export function AssetsContent({ embedded = false }: { embedded?: boolean }) {
     const q = folderSearch.trim().toLowerCase();
     return q ? list.filter((f) => `${f.title} ${f.subtitle}`.toLowerCase().includes(q)) : list;
   }, [projects, assetsByProject, generalFolder, folderSearch]);
+  const visibleFolders = useMemo(() => folders.slice(0, folderVisible), [folders, folderVisible]);
 
   function openFolder(key: string) { setSearchParams({ folder: key }); }
   function closeFolder() { setSearchParams({}); }
@@ -199,16 +260,21 @@ export function AssetsContent({ embedded = false }: { embedded?: boolean }) {
     if (playingId === asset.id) { audioRef.current?.pause(); setPlayingId(null); return; }
     audioRef.current?.pause();
     const audio = new Audio(asset.filePath); audioRef.current = audio;
-    audio.onended = () => setPlayingId(null);
-    audio.onerror = () => { setPlayingId(null); notify('音频播放失败', 'error'); };
-    audio.play().then(() => setPlayingId(asset.id)).catch(() => notify('浏览器无法播放该音频', 'error'));
+    const settle = () => {
+      if (audioRef.current !== audio) return;
+      audioRef.current = null;
+      setPlayingId((current) => current === asset.id ? null : current);
+    };
+    audio.onended = settle;
+    audio.onerror = () => { settle(); notify('音频播放失败', 'error'); };
+    audio.play().then(() => {
+      if (audioRef.current === audio) setPlayingId(asset.id);
+    }).catch(() => {
+      settle();
+      notify('浏览器无法播放该音频', 'error');
+    });
   }
   function clickAsset(asset: Asset) { if (asset.type === 'audio') toggleAudio(asset); else setPreviewAsset(asset); }
-  async function confirmDelete() {
-    if (!deleting) return; setDeleteBusy(true);
-    try { await del(`/assets/${deleting.id}`); notify(`已删除素材「${deleting.name}」`); setDeleting(null); load(); }
-    catch (e: any) { notify(e.message, 'error'); } finally { setDeleteBusy(false); }
-  }
   function openUpload(projectId = 0) { setEditing(null); setUploadFolderId(projectId); setModalOpen(true); }
   function openEdit(asset: Asset) { setEditing(asset); setModalOpen(true); }
   const totalAssets = assets.length;
@@ -234,13 +300,14 @@ export function AssetsContent({ embedded = false }: { embedded?: boolean }) {
           <div className="folder-toolbar panel">
             <div className="folder-toolbar-title"><span className="folder-toolbar-icon"><FolderOpen size={19}/></span><div><strong>项目总文件夹</strong><span>点击文件夹进入，查看与管理该项目的全部素材</span></div></div>
             <div className="folder-toolbar-right">
-              <div className="search-box"><Search size={16}/><input value={folderSearch} onChange={(e) => setFolderSearch(e.target.value)} placeholder="搜索项目文件夹"/>{folderSearch && <button type="button" className="input-tail-btn" onClick={() => setFolderSearch('')}><X size={14}/></button>}</div>
+              <div className="search-box"><Search size={16}/><input value={folderSearch} onChange={(e) => setFolderSearch(e.target.value)} placeholder="搜索项目文件夹" aria-label="搜索项目文件夹"/>{folderSearch && <button type="button" className="input-tail-btn" onClick={() => setFolderSearch('')} aria-label="清除搜索"><X size={14}/></button>}</div>
               <button type="button" className="btn btn-secondary" onClick={() => openUpload(0)}><UploadCloud size={15}/>上传素材</button>
             </div>
           </div>
           {folders.length === 0 ? <div className="panel"><EmptyState icon={<FolderOpen size={26}/>} title="没有找到项目文件夹" description="换一个关键词，或新建一个短剧项目。" action={<button type="button" className="btn btn-secondary" onClick={() => setFolderSearch('')}>清除搜索</button>}/></div> : (
+            <>
             <div className="folder-grid">
-              {folders.map((f) => {
+              {visibleFolders.map((f) => {
                 const counts = f.counts;
                 const isGen = f.kind === 'general';
                 return (
@@ -275,6 +342,12 @@ export function AssetsContent({ embedded = false }: { embedded?: boolean }) {
                 <span className="folder-new-icon"><FolderPlus size={26}/></span><strong>新建短剧项目</strong><small>每新建一个项目，会自动生成一个同名素材总文件夹</small>
               </Link>
             </div>
+            {folders.length > folderVisible && (
+              <div className="list-more-row">
+                <button type="button" className="btn btn-secondary" onClick={() => setFolderVisible((count) => count + PAGE_SIZE)}>显示更多文件夹（还有 {folders.length - folderVisible} 个）</button>
+              </div>
+            )}
+            </>
           )}
           <p className="home-footnote"><Folder size={14}/>素材可以随时在编辑里切换「所属项目文件夹」进行移动；删除项目后，素材会自动归入通用素材。</p>
         </>
@@ -303,7 +376,7 @@ export function AssetsContent({ embedded = false }: { embedded?: boolean }) {
           <div className="assets-toolbar panel">
             <div className="assets-toolbar-row">
               <div className="segmented-control">{TYPE_TABS.map((t) => <button key={t.value} type="button" className={typeFilter === t.value ? 'is-active' : ''} onClick={() => setTypeFilter(t.value)}>{t.label}<span className="seg-count">{t.value === 'all' ? assetCounts.total : assetCounts[t.value] || 0}</span></button>)}</div>
-              <div className="search-box"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={`在「${folderTitle}」中搜索素材名称、标签或说明`}/>{search && <button type="button" className="input-tail-btn" onClick={() => setSearch('')}><X size={14}/></button>}</div>
+              <div className="search-box"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder={`在「${folderTitle}」中搜索素材名称、标签或说明`} aria-label="搜索素材"/>{search && <button type="button" className="input-tail-btn" onClick={() => setSearch('')} aria-label="清除搜索"><X size={14}/></button>}</div>
             </div>
             <div className="assets-cat-row">
               {CATEGORY_TABS.map((c) => {
@@ -317,11 +390,11 @@ export function AssetsContent({ embedded = false }: { embedded?: boolean }) {
             <div className="panel"><EmptyState icon={folderAssets.length === 0 ? <FolderOpen size={26}/> : <Images size={26}/>} title={folderAssets.length === 0 ? '这个文件夹还是空的' : '没有找到匹配的素材'} description={folderAssets.length === 0 ? (isGeneral ? '通用素材文件夹里还没有素材，可以上传公共角色、道具或音色。' : `上传角色、场景、道具与音色到《${folderTitle}》的专属文件夹，创作时会自动按项目优先匹配。`) : '换一个关键词或筛选条件看看。'} action={folderAssets.length === 0 ? <button type="button" className="btn btn-primary" onClick={() => openUpload(currentProject?.id || 0)}><UploadCloud size={15}/>上传到此文件夹</button> : <button type="button" className="btn btn-secondary" onClick={() => { setSearch(''); setTypeFilter('all'); setCategory('all'); }}>清除筛选</button>}/></div>
           ) : (
             <div className="asset-grid">
-              {shownAssets.map((asset) => {
+              {visibleAssets.map((asset) => {
                 const playing = playingId === asset.id;
                 return (
                   <article className="asset-card" key={asset.id}>
-                    <div className={`asset-card-media ${asset.type === 'audio' ? 'is-audio' : ''}`} onClick={() => clickAsset(asset)} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') clickAsset(asset); }}>
+                    <div className={`asset-card-media ${asset.type === 'audio' ? 'is-audio' : ''}`} onClick={() => clickAsset(asset)} role="button" tabIndex={0} aria-label={`预览素材 ${asset.name}`} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); clickAsset(asset); } }}>
                       <AssetThumb asset={asset} showType={false}/>
                       {asset.type === 'video' && <span className="asset-media-overlay"><span className="play-circle"><Play size={19} fill="currentColor"/></span><small>点击预览视频</small></span>}
                       {asset.type === 'audio' && <span className="asset-media-overlay audio"><span className="play-circle"><Play size={19} fill="currentColor"/></span><small>{playing ? '正在播放 · 点击暂停' : '点击试听'}</small></span>}
@@ -330,7 +403,7 @@ export function AssetsContent({ embedded = false }: { embedded?: boolean }) {
                       {asset.isSystem && <span className="asset-demo-badge">示例</span>}
                     </div>
                     <div className="asset-card-body">
-                      <div className="asset-card-title"><h3 title={asset.name}>{asset.name}</h3><div className="asset-card-actions"><button type="button" className="icon-btn soft" title="编辑 / 移动到其他文件夹" onClick={() => openEdit(asset)}><Pencil size={14}/></button>{isAdmin && <button type="button" className="icon-btn soft danger-hover" title="删除（仅管理员）" onClick={() => setDeleting(asset)}><Trash2 size={14}/></button>}</div></div>
+                      <div className="asset-card-title"><h3 title={asset.name}>{asset.name}</h3><div className="asset-card-actions"><button type="button" className="icon-btn soft" title="编辑 / 移动到其他文件夹" aria-label={`编辑素材 ${asset.name}`} onClick={() => openEdit(asset)}><Pencil size={14}/></button>{isAdmin && <button type="button" className="icon-btn soft danger-hover" title="删除素材（仅管理员）" aria-label={`删除素材 ${asset.name}`} onClick={() => requestDelete(asset)}><Trash2 size={14}/></button>}</div></div>
                       <p className="asset-card-desc">{asset.description || '暂无素材说明'}</p>
                       <div className="asset-card-tags">{(asset.tags || []).slice(0, 3).map((tag) => <span key={tag}>#{tag}</span>)}</div>
                       <div className="asset-card-meta">
@@ -343,11 +416,16 @@ export function AssetsContent({ embedded = false }: { embedded?: boolean }) {
               })}
             </div>
           )}
+          {shownAssets.length > visibleCount && (
+            <div className="list-more-row">
+              <button type="button" className="btn btn-secondary" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>显示更多素材（还有 {shownAssets.length - visibleCount} 个）</button>
+            </div>
+          )}
         </>
       )}
 
       <AssetModal open={modalOpen} editing={editing} projects={projects} defaultProjectId={uploadFolderId} onClose={() => setModalOpen(false)} onSaved={load}/>
-      <ConfirmDialog open={Boolean(deleting)} title="删除素材" description={<>确定删除「{deleting?.name}」吗？素材文件会从本机移除，之后无法在生成任务中继续引用。已经生成的成片不会受影响。</>} confirmText="确认删除" loading={deleteBusy} onClose={() => setDeleting(null)} onConfirm={confirmDelete}/>
+      {isAdmin && <ConfirmDialog open={Boolean(deleting)} title="删除素材" description={<>确定删除「{deleting?.name}」吗？素材文件会从本机移除，之后无法在生成任务中继续引用。已经生成的成片不会受影响。</>} confirmText="确认删除" loading={deleteBusy} onClose={cancelDelete} onConfirm={confirmDelete}/>}
       <Modal open={Boolean(previewAsset)} onClose={() => setPreviewAsset(null)} size="lg" title={previewAsset?.name} subtitle={previewAsset ? `${categoryLabel(previewAsset.category)} · ${TYPE_LABELS[previewAsset.type] || previewAsset.type} · 上传于 ${formatDateTime(previewAsset.createdAt, true)}` : ''} footer={<><button type="button" className="btn btn-secondary" onClick={() => setPreviewAsset(null)}>关闭</button><button type="button" className="btn btn-primary" onClick={() => { setEditing(previewAsset); setPreviewAsset(null); setModalOpen(true); }}><Pencil size={15}/>编辑信息</button></>}>
         {previewAsset && (
           <div className="asset-preview-modal">

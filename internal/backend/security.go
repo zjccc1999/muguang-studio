@@ -31,6 +31,10 @@ func (a *App) initSecurity() error {
 		keyFile := filepath.Join(a.DataDir, "master.key")
 		if data, err := os.ReadFile(keyFile); err == nil && strings.TrimSpace(string(data)) != "" {
 			secret = strings.TrimSpace(string(data))
+			if len(secret) < 16 {
+				return errors.New("data/master.key 过短，至少需要 16 个字符")
+			}
+			_ = os.Chmod(keyFile, 0o600)
 		} else {
 			secret = randomHex(48)
 			if err := os.WriteFile(keyFile, []byte(secret), 0o600); err != nil {
@@ -89,7 +93,9 @@ func (a *App) encryptSecret(plain string) string {
 		return ""
 	}
 	iv := make([]byte, 12)
-	_, _ = rand.Read(iv)
+	if _, err := rand.Read(iv); err != nil {
+		return ""
+	}
 	ciphertext := gcm.Seal(nil, iv, []byte(plain), nil)
 	// Go's Seal appends the tag at the end; Node stores tag separately.
 	tagStart := len(ciphertext) - gcm.Overhead()
@@ -123,6 +129,9 @@ func (a *App) decryptSecret(stored string) string {
 	if err != nil {
 		return ""
 	}
+	if len(iv) != gcm.NonceSize() || len(tag) != gcm.Overhead() {
+		return ""
+	}
 	ciphertext := append(append([]byte{}, data...), tag...)
 	plain, err := gcm.Open(nil, iv, ciphertext, nil)
 	if err != nil {
@@ -137,10 +146,10 @@ func keyHint(key string) string {
 		return ""
 	}
 	runes := []rune(clean)
+	if len(runes) <= 2 {
+		return "••••"
+	}
 	if len(runes) <= 8 {
-		if len(runes) <= 2 {
-			return string(runes) + "••••"
-		}
 		return string(runes[:2]) + "••••"
 	}
 	return string(runes[:5]) + "••••" + string(runes[len(runes)-4:])
@@ -152,6 +161,9 @@ func (a *App) signToken(user Row) (string, error) {
 	header := b64url([]byte(`{"alg":"HS256","typ":"JWT"}`))
 	now := time.Now().Unix()
 	claims := map[string]any{"sub": rowInt(user, "id"), "role": str(user, "role"), "email": str(user, "email"), "iat": now, "exp": now + 7*86400}
+	if passwordHash := str(user, "password_hash"); passwordHash != "" {
+		claims["pwv"] = passwordVersion(passwordHash)
+	}
 	payloadBytes, _ := json.Marshal(claims)
 	payload := b64url(payloadBytes)
 	signing := header + "." + payload
@@ -185,6 +197,15 @@ func (a *App) verifyToken(token string) (map[string]any, bool) {
 	return claims, true
 }
 
+// passwordVersion binds a session token to the password hash it was issued
+// against, so admin password resets and self-service password changes revoke
+// sessions minted after this claim was introduced. Legacy tokens without pwv
+// remain valid until expiry.
+func passwordVersion(passwordHash string) string {
+	sum := sha256.Sum256([]byte(passwordHash))
+	return hex.EncodeToString(sum[:8])
+}
+
 func authToken(r *http.Request) string {
 	if auth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(auth, "Bearer ") {
 		return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
@@ -209,6 +230,9 @@ func (a *App) optionalUserRow(r *http.Request) Row {
 	if err != nil || !found || str(row, "status") != "active" {
 		return nil
 	}
+	if version, ok := claims["pwv"].(string); ok && version != "" && version != passwordVersion(str(row, "password_hash")) {
+		return nil
+	}
 	return row
 }
 
@@ -221,7 +245,11 @@ func (a *App) setAuthCookie(w http.ResponseWriter, token string) {
 }
 
 func (a *App) clearAuthCookie(w http.ResponseWriter) {
-	w.Header().Add("Set-Cookie", authCookieName+"=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax")
+	value := authCookieName + "=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax"
+	if os.Getenv("COOKIE_SECURE") == "1" {
+		value += "; Secure"
+	}
+	w.Header().Add("Set-Cookie", value)
 }
 
 type AuthInfo struct {

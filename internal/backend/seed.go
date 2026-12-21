@@ -381,6 +381,8 @@ func (a *App) seedSettings() error {
 		{"default_credits", "20000"},
 		{"public_base_url", ""},
 		{"outbound_proxy", os.Getenv("OUTBOUND_PROXY")},
+		{"update_proxy", ""},
+		{"lan_enabled", "true"},
 		{"storage_note", "成片与参考素材默认保存在本机 storage 目录，请定期备份 data 与 storage。"},
 	}
 	for _, kv := range defaults {
@@ -457,68 +459,6 @@ func (a *App) seedChannels() error {
 	}
 	_ = res
 	_ = a.setSetting("default_channel_id", fmt.Sprintf("%d", seedanceID))
-	return nil
-}
-
-func (a *App) ensureImageModels() error {
-	rows, err := a.queryRows("SELECT * FROM channels")
-	if err != nil {
-		return err
-	}
-	for _, row := range rows {
-		models := []any{}
-		if parsed, ok := jsonValue(str(row, "models_json"), []any{}).([]any); ok {
-			models = parsed
-		}
-		changed := false
-		provider := str(row, "provider")
-		baseURL := str(row, "base_url")
-		name := str(row, "name")
-		hasModel := func(kind, id, key string) bool {
-			for _, item := range models {
-				m := provMap(item)
-				if m == nil {
-					continue
-				}
-				mKind := provText(m["kind"])
-				if mKind == "" {
-					mKind = "video"
-				}
-				if kind != "" && mKind != kind {
-					continue
-				}
-				if (id != "" && provText(m["id"]) == id) || (key != "" && provText(m["key"]) == key) {
-					return true
-				}
-			}
-			return false
-		}
-		isZhenzhen := provider == "seedance" && (strings.Contains(baseURL, "seedance.nz") || strings.Contains(name, "真真"))
-		if isZhenzhen {
-			hw := seedHappyWanModel()
-			if !hasModel("", provText(hw["id"]), provText(hw["key"])) {
-				models = append([]any{hw}, models...)
-				changed = true
-			}
-			for _, im := range seedImageModels() {
-				if !hasModel("image", provText(im["id"]), provText(im["key"])) {
-					models = append(models, im)
-					changed = true
-				}
-			}
-		}
-		if provider == "demo" {
-			if !hasModel("", "", "demo-image") {
-				models = append(models, seedDemoImageModel())
-				changed = true
-			}
-		}
-		if changed {
-			if _, err := a.execSQL("UPDATE channels SET models_json = ?, updated_at = ? WHERE id = ?", jsonText(models), nowISO(), rowInt(row, "id")); err != nil {
-				return err
-			}
-		}
-	}
 	return nil
 }
 

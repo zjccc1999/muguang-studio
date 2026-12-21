@@ -1,20 +1,23 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight, Clapperboard, Coins, Ellipsis, FolderOpen, FolderPlus, Grid3X3, List, Pencil, Plus, Search, Trash2, X
 } from 'lucide-react';
-import { api, del, patch, post } from '../api';
+import { api, patch, post } from '../api';
 import { useApp } from '../context';
 import { CoverArt } from '../components/CoverArt';
 import { RenameProjectModal } from '../components/RenameProjectModal';
 import { ProjectCostModal } from '../components/ProjectCostModal';
+import { useAdminDelete } from '../components/useAdminDelete';
 import { ConfirmDialog, EmptyState, Field, Modal, SelectMenu, Spinner, StatusPill } from '../components/ui';
 import { PROJECT_STATUS, THEME_OPTIONS } from '../constants';
 import type { Project } from '../types';
 import { formatDateTime, timeAgo } from '../utils';
+import { useRequestSeq } from '../hooks';
 
 const GENRES = ['悬疑 · 情感', '治愈 · 家庭', '都市 · 奇幻', '古装 · 权谋', '甜宠 · 职场', '科幻 · 冒险', '剧情'];
 const ASPECTS = ['9:16', '16:9', '3:4', '4:3', '1:1', '21:9'];
+const PAGE_SIZE = 36;
 const STATUS_TABS = [
   { value: 'all', label: '全部' }, { value: 'in_progress', label: '制作中' }, { value: 'completed', label: '已完成' }, { value: 'draft', label: '草稿' }, { value: 'archived', label: '已归档' }
 ];
@@ -28,6 +31,7 @@ function ProjectModal({ open, editing, onClose, onSaved }: { open: boolean; edit
   const { notify } = useApp();
   const [form, setForm] = useState<ProjectFormData>(emptyForm);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   useEffect(() => {
     if (!open) return;
     if (editing) setForm({ title: editing.title, synopsis: editing.synopsis, genre: editing.genre, style: editing.style, aspectRatio: editing.aspectRatio, coverTheme: editing.coverTheme, status: editing.status });
@@ -35,18 +39,21 @@ function ProjectModal({ open, editing, onClose, onSaved }: { open: boolean; edit
   }, [open, editing]);
   const set = (patch: Partial<ProjectFormData>) => setForm((f) => ({ ...f, ...patch }));
   async function save() {
+    if (savingRef.current) return;
     if (!form.title.trim()) { notify('请先给短剧起个名字', 'error'); return; }
+    savingRef.current = true;
     setSaving(true);
     try {
-      const res = editing ? await patch<{ project: Project }>(`/projects/${editing.id}`, form) : await post<{ project: Project }>('/projects', form);
+      const payload = { ...form, title: form.title.trim() };
+      const res = editing ? await patch<{ project: Project }>(`/projects/${editing.id}`, payload) : await post<{ project: Project }>('/projects', payload);
       notify(editing ? '项目信息已更新' : '短剧项目已创建');
       onSaved(res.project);
       onClose();
     } catch (e: any) { notify(e.message, 'error'); }
-    finally { setSaving(false); }
+    finally { savingRef.current = false; setSaving(false); }
   }
   return (
-    <Modal open={open} onClose={onClose} size="lg" title={editing ? '编辑短剧项目' : '新建短剧项目'} subtitle="先定下故事的基调，之后可以随时回来修改。"
+    <Modal open={open} onClose={saving ? () => {} : onClose} size="lg" title={editing ? '编辑短剧项目' : '新建短剧项目'} subtitle="先定下故事的基调，之后可以随时回来修改。"
       footer={<><button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>取消</button><button type="button" className="btn btn-primary" onClick={save} disabled={saving}>{saving && <Spinner size={15}/>}{editing ? '保存修改' : '创建并进入创作台'}</button></>}>
       <div className="project-form-grid">
         <div className="project-form-main">
@@ -94,9 +101,10 @@ function ProjectModal({ open, editing, onClose, onSaved }: { open: boolean; edit
 }
 
 export default function ProjectsPage() {
-  const { notify, user } = useApp();
+  const { notify } = useApp();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const seq = useRequestSeq();
   const [projects, setProjects] = useState<Project[]>([]);
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -106,59 +114,63 @@ export default function ProjectsPage() {
   const [modalOpen, setModalOpen] = useState(searchParams.get('new') === '1');
   const [editing, setEditing] = useState<Project | null>(null);
   const [menuId, setMenuId] = useState<number | null>(null);
-  const [deleting, setDeleting] = useState<Project | null>(null);
   const [renaming, setRenaming] = useState<Project | null>(null);
   const [costProject, setCostProject] = useState<Project | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
-  const [sort, setSort] = useState<'updated' | 'created' | 'title'>('updated');
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
-  async function load() {
+  async function load(signal?: AbortSignal) {
+    const ticket = seq.begin();
     try {
       const q = new URLSearchParams();
       if (search.trim()) q.set('search', search.trim());
       if (status !== 'all') q.set('status', status);
-      const res = await api<{ projects: Project[]; counts: Record<string, number> }>(`/projects?${q.toString()}`);
-      setProjects(res.projects);
+      const res = await api<{ projects: Project[]; counts: Record<string, number> }>(`/projects?${q.toString()}`, { signal });
+      if (signal?.aborted || !seq.isLatest(ticket)) return;
+      setProjects(res.projects || []);
       setCounts(res.counts || {});
-    } catch (e: any) { notify(e.message, 'error'); }
-    finally { setLoading(false); }
+    } catch (e: any) {
+      if (!signal?.aborted && seq.isLatest(ticket)) notify(e.message, 'error');
+    } finally {
+      if (!signal?.aborted && seq.isLatest(ticket)) setLoading(false);
+    }
   }
-  useEffect(() => { const t = setTimeout(load, 220); return () => clearTimeout(t); }, [search, status]);
   useEffect(() => {
-    if (searchParams.get('new') === '1') { setModalOpen(true); searchParams.delete('new'); setSearchParams(searchParams, { replace: true }); }
-  }, [searchParams]);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => { void load(controller.signal); }, 220);
+    return () => { window.clearTimeout(timer); controller.abort(); };
+  }, [search, status]);
+  useEffect(() => {
+    if (searchParams.get('new') !== '1') return;
+    setEditing(null);
+    setModalOpen(true);
+    const next = new URLSearchParams(searchParams);
+    next.delete('new');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
   useEffect(() => {
     const close = () => setMenuId(null);
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
   }, []);
+  useEffect(() => { setVisibleCount(PAGE_SIZE); }, [search, status]);
+
+  const { isAdmin, target: deleting, busy: deleteBusy, requestDelete, cancelDelete, confirmDelete } = useAdminDelete<Project>({
+    path: (project) => `/projects/${project.id}`,
+    successMessage: (project) => `已删除《${project.title}》`,
+    onDeleted: async () => { await load(); }
+  });
+
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
-  const shown = useMemo(() => {
-    const arr = [...projects];
-    if (sort === 'created') arr.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-    else if (sort === 'title') arr.sort((a, b) => a.title.localeCompare(b.title, 'zh-CN'));
-    else arr.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    return arr;
-  }, [projects, sort]);
+  const shown = useMemo(() => [...projects].sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || '')), [projects]);
+  const visibleProjects = useMemo(() => shown.slice(0, visibleCount), [shown, visibleCount]);
 
   async function changeStatus(p: Project, next: string) {
     try {
       await patch(`/projects/${p.id}`, { status: next });
       notify(`《${p.title}》已标记为${PROJECT_STATUS[next]}`);
       setMenuId(null);
-      load();
+      await load();
     } catch (e: any) { notify(e.message, 'error'); }
-  }
-  async function confirmDelete() {
-    if (!deleting) return;
-    setDeleteBusy(true);
-    try {
-      await del(`/projects/${deleting.id}`);
-      notify(`已删除《${deleting.title}》`);
-      setDeleting(null);
-      load();
-    } catch (e: any) { notify(e.message, 'error'); }
-    finally { setDeleteBusy(false); }
   }
 
   return (
@@ -182,19 +194,21 @@ export default function ProjectsPage() {
           })}
         </div>
         <div className="toolbar-right">
-          <div className="search-box"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索剧名、题材或梗概"/>{search && <button type="button" className="input-tail-btn" onClick={() => setSearch('')}><X size={14}/></button>}</div>
+          <div className="search-box"><Search size={16}/><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索剧名、题材或梗概" aria-label="搜索短剧项目"/>{search && <button type="button" className="input-tail-btn" onClick={() => setSearch('')} aria-label="清除搜索"><X size={14}/></button>}</div>
           <div className="view-toggle">
-            <button type="button" className={view === 'grid' ? 'is-active' : ''} onClick={() => setView('grid')} title="海报视图"><Grid3X3 size={16}/></button>
-            <button type="button" className={view === 'list' ? 'is-active' : ''} onClick={() => setView('list')} title="列表视图"><List size={17}/></button>
+            <button type="button" className={view === 'grid' ? 'is-active' : ''} onClick={() => setView('grid')} title="海报视图" aria-label="海报视图" aria-pressed={view === 'grid'}><Grid3X3 size={16}/></button>
+            <button type="button" className={view === 'list' ? 'is-active' : ''} onClick={() => setView('list')} title="列表视图" aria-label="列表视图" aria-pressed={view === 'list'}><List size={17}/></button>
           </div>
         </div>
       </div>
 
       {loading ? <div className="page-loading"><Spinner size={22}/><span>正在加载项目…</span></div> : shown.length === 0 ? (
         <div className="panel"><EmptyState icon={<FolderOpen size={26}/>} title={search || status !== 'all' ? '没有找到匹配的项目' : '片场还没有开机'} description={search || status !== 'all' ? '换一个关键词或筛选条件看看。' : '新建一个短剧项目，从第一集第一个镜头开始。'} action={search || status !== 'all' ? <button type="button" className="btn btn-secondary" onClick={() => { setSearch(''); setStatus('all'); }}>清除筛选</button> : <button type="button" className="btn btn-primary" onClick={() => { setEditing(null); setModalOpen(true); }}><Plus size={16}/>新建短剧项目</button>}/></div>
-      ) : view === 'grid' ? (
+      ) : (
+        <>
+        {view === 'grid' ? (
         <div className="project-grid">
-          {shown.map((p, i) => (
+          {visibleProjects.map((p, i) => (
             <article className="project-card" key={p.id}>
               <Link to={`/projects/${p.id}/script`} className="project-card-cover-link">
                 <CoverArt project={p} index={i} className="project-card-cover"/>
@@ -208,14 +222,14 @@ export default function ProjectsPage() {
                     <p className="project-card-synopsis">{p.synopsis || '还没有填写故事梗概。'}</p>
                   </div>
                   <div className="card-menu-wrap" onClick={(e) => e.stopPropagation()}>
-                    <button type="button" className="icon-btn soft" onClick={() => setMenuId(menuId === p.id ? null : p.id)} aria-label="项目操作"><Ellipsis size={17}/></button>
+                    <button type="button" className="icon-btn soft" onClick={() => setMenuId(menuId === p.id ? null : p.id)} aria-label={`项目操作：${p.title}`} aria-haspopup="menu" aria-expanded={menuId === p.id}><Ellipsis size={17}/></button>
                     {menuId === p.id && (
                       <div className="card-dropdown">
                         <button type="button" onClick={() => { setRenaming(p); setMenuId(null); }}><Pencil size={14}/>项目改名</button>
                         <button type="button" onClick={() => { setEditing(p); setModalOpen(true); setMenuId(null); }}><Pencil size={14}/>编辑项目</button>
                         {p.status !== 'completed' && <button type="button" onClick={() => changeStatus(p, 'completed')}><Clapperboard size={14}/>标记已完成</button>}
                         {p.status !== 'archived' && <button type="button" onClick={() => changeStatus(p, 'archived')}><FolderOpen size={14}/>归档项目</button>}
-                        {user?.role === 'admin' && <button type="button" className="is-danger" onClick={() => { setDeleting(p); setMenuId(null); }}><Trash2 size={14}/>删除项目</button>}
+                        {isAdmin && <button type="button" className="is-danger" onClick={() => { requestDelete(p); setMenuId(null); }}><Trash2 size={14}/>删除项目</button>}
                       </div>
                     )}
                   </div>
@@ -243,7 +257,7 @@ export default function ProjectsPage() {
       ) : (
         <div className="panel project-list-view">
           <div className="project-list-head"><span>项目</span><span>题材 / 画幅</span><span>制作进度</span><span>最近更新</span><span/></div>
-          {shown.map((p, i) => (
+          {visibleProjects.map((p, i) => (
             <div className="project-list-row" key={p.id}>
               <Link to={`/projects/${p.id}/script`} className="project-list-main"><CoverArt project={p} index={i} className="project-list-cover" showMeta={false}/><div><strong>{p.title}</strong><span>{p.synopsis || '还没有故事梗概'}</span></div></Link>
               <div><span className="muted">题材</span><strong>{p.genre}</strong><small>{p.aspectRatio} · {p.episodeCount} 集 · {p.shotCount} 片段</small></div>
@@ -253,11 +267,18 @@ export default function ProjectsPage() {
             </div>
           ))}
         </div>
+        )}
+        {shown.length > visibleCount && (
+          <div className="list-more-row">
+            <button type="button" className="btn btn-secondary" onClick={() => setVisibleCount((count) => count + PAGE_SIZE)}>显示更多项目（还有 {shown.length - visibleCount} 个）</button>
+          </div>
+        )}
+        </>
       )}
-      <ProjectModal open={modalOpen} editing={editing} onClose={() => setModalOpen(false)} onSaved={(p) => { if (!editing) navigate(`/projects/${p.id}/script`); else load(); }}/>
-      <RenameProjectModal project={renaming} onClose={() => setRenaming(null)} onSaved={load}/>
+      <ProjectModal open={modalOpen} editing={editing} onClose={() => setModalOpen(false)} onSaved={(p) => { if (!editing) navigate(`/projects/${p.id}/script`); else void load(); }}/>
+      <RenameProjectModal project={renaming} onClose={() => setRenaming(null)} onSaved={() => load()}/>
       <ProjectCostModal project={costProject} onClose={() => setCostProject(null)}/>
-      <ConfirmDialog open={Boolean(deleting)} title="删除短剧项目" description={<>确定要删除《{deleting?.title}》吗？该项目的分集与片段会一并移除，已有生成成片会保留在任务中心。此操作不可撤销。</>} confirmText="确认删除" loading={deleteBusy} onClose={() => setDeleting(null)} onConfirm={confirmDelete}/>
+      {isAdmin && <ConfirmDialog open={Boolean(deleting)} title="删除短剧项目" description={<>确定要删除《{deleting?.title}》吗？该项目的分集与片段会一并移除，已有生成成片会保留在任务中心。此操作不可撤销。</>} confirmText="确认删除" loading={deleteBusy} onClose={cancelDelete} onConfirm={confirmDelete}/>}
     </div>
   );
 }

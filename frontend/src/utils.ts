@@ -113,21 +113,99 @@ export function categoryLabel(category?: string): string {
   return ({ character: '角色', scene: '场景', prop: '道具', voice: '音色', other: '其他' } as Record<string, string>)[category || ''] || '其他';
 }
 
-export function copyText(text: string): Promise<void> {
-  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
-  return new Promise((resolve, reject) => {
+export async function copyText(text: string): Promise<void> {
+  const value = String(text ?? '');
+  if (!value) throw new Error('没有可复制的内容');
+  if (navigator.clipboard && window.isSecureContext) {
     try {
-      const el = document.createElement('textarea');
-      el.value = text;
-      el.style.position = 'fixed';
-      el.style.opacity = '0';
-      document.body.appendChild(el);
-      el.select();
-      document.execCommand('copy');
-      document.body.removeChild(el);
-      resolve();
-    } catch (e) { reject(e); }
+      await navigator.clipboard.writeText(value);
+      return;
+    } catch {
+      // Permission denied / sandboxed iframe: fall through to the selection copy.
+    }
+  }
+  const el = document.createElement('textarea');
+  el.value = value;
+  el.setAttribute('readonly', '');
+  el.style.cssText = 'position:fixed;top:0;left:-9999px;opacity:0';
+  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const selection = document.getSelection();
+  const previousRanges: Range[] = [];
+  if (selection) {
+    for (let i = 0; i < selection.rangeCount; i++) previousRanges.push(selection.getRangeAt(i));
+  }
+  document.body.appendChild(el);
+  try {
+    el.select();
+    el.setSelectionRange(0, el.value.length);
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch { copied = false; }
+    if (!copied) throw new Error('浏览器不允许写入剪贴板');
+  } finally {
+    el.remove();
+    if (previousFocus?.isConnected) {
+      try { previousFocus.focus({ preventScroll: true }); } catch { /* element can no longer take focus */ }
+    }
+    if (selection) {
+      selection.removeAllRanges();
+      for (const range of previousRanges) {
+        try { selection.addRange(range); } catch { /* range belonged to the temporary textarea */ }
+      }
+    }
+  }
+}
+
+export function shallowEqualRecord(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const aKeys = Object.keys(a as Record<string, unknown>);
+  const bKeys = Object.keys(b as Record<string, unknown>);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    if (!Object.is((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key])) return false;
+  }
+  return true;
+}
+
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!jsonEqual(a[i], b[i])) return false;
+    return true;
+  }
+  if (typeof a === 'object') {
+    if (Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype) return false;
+    const aObj = a as Record<string, unknown>;
+    const bObj = b as Record<string, unknown>;
+    const aKeys = Object.keys(aObj);
+    const bKeys = Object.keys(bObj);
+    if (aKeys.length !== bKeys.length) return false;
+    for (const key of aKeys) {
+      if (!Object.prototype.hasOwnProperty.call(bObj, key) || !jsonEqual(aObj[key], bObj[key])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+// Reuses unchanged rows from the previous poll so memoized lists skip re-rendering.
+export function mergeById<T extends { id: string | number }>(previous: T[], next: T[]): T[] {
+  if (!previous.length) return next;
+  const byId = new Map(previous.map((item) => [item.id, item]));
+  let identical = previous.length === next.length;
+  const merged = next.map((item, index) => {
+    const old = byId.get(item.id);
+    if (old && jsonEqual(old, item)) {
+      if (identical && previous[index] !== old) identical = false;
+      return old;
+    }
+    identical = false;
+    return item;
   });
+  return identical ? previous : merged;
 }
 
 export function episodeRoman(n: number): string {

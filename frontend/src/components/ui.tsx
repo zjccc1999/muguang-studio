@@ -4,6 +4,9 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle, Check, CheckCircle2, ChevronDown, Clock3, LoaderCircle, SearchX, X, XCircle } from 'lucide-react';
 import { useClickOutside } from '../hooks';
 
+const modalStack: symbol[] = [];
+let modalBaseOverflow: string | null = null;
+
 // ---------- SelectMenu ----------
 export interface SelectOption {
   value: string | number;
@@ -37,17 +40,26 @@ export function SelectMenu({ value, onChange, options, placeholder = '请选择'
   // (StudioPage re-renders on each 2.5s status poll).
   const closeMenu = useCallback(() => setOpen(false), []);
   const ref = useClickOutside<HTMLDivElement>(closeMenu);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const selected = options.find((o) => o.value === value);
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    // Capture phase + preventDefault: Escape closes only the popover, never the
+    // surrounding Modal (whose listener checks defaultPrevented).
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      e.preventDefault();
+      setOpen(false);
+      triggerRef.current?.focus({ preventScroll: true });
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [open]);
   useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
   return (
     <div className={`select-menu ${open ? 'is-open' : ''} ${disabled ? 'is-disabled' : ''} ${className}`} ref={ref}>
       <button
+        ref={triggerRef}
         type="button"
         className="select-trigger"
         disabled={disabled}
@@ -80,7 +92,12 @@ export function SelectMenu({ value, onChange, options, placeholder = '请选择'
                 aria-selected={active}
                 disabled={opt.disabled}
                 className={`select-option ${active ? 'is-selected' : ''}`}
-                onClick={() => { if (opt.disabled) return; onChange(opt.value); setOpen(false); }}
+                onClick={() => {
+                  if (opt.disabled) return;
+                  onChange(opt.value);
+                  setOpen(false);
+                  triggerRef.current?.focus({ preventScroll: true });
+                }}
               >
                 <span className="select-option-main">
                   <span className="select-option-label">{opt.label}</span>
@@ -116,25 +133,77 @@ export function Modal({ open, onClose, title, subtitle, children, footer, size =
   // parent passes a fresh arrow function each render.
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onCloseRef.current(); };
+    const dialog = dialogRef.current;
+    const token = Symbol('modal');
+    if (modalStack.length === 0) modalBaseOverflow = document.body.style.overflow;
+    modalStack.push(token);
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (dialog && !dialog.contains(document.activeElement)) {
+      try { dialog.focus({ preventScroll: true }); } catch { dialog.focus(); }
+    }
+    const focusable = () => dialog
+      ? Array.from(dialog.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+        .filter((el) => el.getClientRects().length > 0)
+      : [];
+    const onKey = (e: KeyboardEvent) => {
+      if (modalStack[modalStack.length - 1] !== token) return;
+      if (e.key === 'Escape') {
+        if (e.defaultPrevented || e.isComposing) return;
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (e.key !== 'Tab' || !dialog) return;
+      const items = focusable();
+      if (!items.length) { e.preventDefault(); dialog.focus(); return; }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      const outside = !active || !dialog.contains(active) || active === dialog;
+      if (e.shiftKey && (outside || active === first)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && (outside || active === last)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
     window.addEventListener('keydown', onKey);
-    const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       window.removeEventListener('keydown', onKey);
-      document.body.style.overflow = prev;
+      const index = modalStack.indexOf(token);
+      if (index >= 0) modalStack.splice(index, 1);
+      if (modalStack.length === 0 && modalBaseOverflow !== null) {
+        document.body.style.overflow = modalBaseOverflow;
+        modalBaseOverflow = null;
+      }
+      if (previousFocus?.isConnected) {
+        try { previousFocus.focus({ preventScroll: true }); } catch { /* trigger cannot take focus anymore */ }
+      }
     };
   }, [open]);
   if (!open) return null;
+  const titleText = typeof title === 'string' ? title : undefined;
   return createPortal(
     <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`modal modal-${size} ${className}`} role="dialog" aria-modal="true">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        className={`modal modal-${size} ${className}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={!hideHeader && title ? titleId : undefined}
+        aria-label={hideHeader || !title ? titleText : undefined}
+      >
         {!hideHeader && (
           <div className="modal-head">
             <div className="modal-head-text">
-              <h2>{title}</h2>
+              <h2 id={titleId}>{title}</h2>
               {subtitle && <p>{subtitle}</p>}
             </div>
             <button type="button" className="icon-btn modal-close" onClick={onClose} aria-label="关闭"><X size={18}/></button>
@@ -171,7 +240,7 @@ export function ConfirmDialog({ open, title, description, confirmText = '确认'
       size="sm"
       footer={(
         <>
-          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={loading}>{cancelText}</button>
+          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={loading} autoFocus>{cancelText}</button>
           <button type="button" className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`} onClick={onConfirm} disabled={loading}>
             {loading && <LoaderCircle size={15} className="spin"/>}{confirmText}
           </button>
@@ -231,19 +300,6 @@ export function EmptyState({ icon, title, description, action, compact }: { icon
   );
 }
 
-export function PageHeading({ eyebrow, title, subtitle, actions }: { eyebrow?: string; title: string; subtitle?: ReactNode; actions?: ReactNode }) {
-  return (
-    <div className="page-heading">
-      <div>
-        {eyebrow && <div className="eyebrow">{eyebrow}</div>}
-        <h1>{title}</h1>
-        {subtitle && <p>{subtitle}</p>}
-      </div>
-      {actions && <div className="page-heading-actions">{actions}</div>}
-    </div>
-  );
-}
-
 export function Avatar({ name, color, size = 34 }: { name: string; color?: string; size?: number }) {
   const initial = Array.from(name || '?')[0] || '?';
   const style: CSSProperties = { width: size, height: size, background: color || '#3457f5', fontSize: Math.round(size * 0.42) };
@@ -293,9 +349,4 @@ export function ProgressRing({ value, size = 54, stroke = 5, label }: { value: n
       <span>{label ?? `${Math.round(safe)}%`}</span>
     </div>
   );
-}
-
-export function useLocalUploadInput() {
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  return inputRef;
 }

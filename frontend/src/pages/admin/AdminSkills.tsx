@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle, BookOpenText, CheckCircle2, Clapperboard, Copy, Layers3, Pencil, Plus, Save, Shirt,
+  AlertCircle, Clapperboard, Copy, Layers3, Pencil, Plus, Save, Shirt,
   Sparkles, Trash2, WandSparkles
 } from 'lucide-react';
-import { api, del, patch, post } from '../../api';
+import { api, patch, post } from '../../api';
 import { useApp } from '../../context';
 import { ConfirmDialog, Field, Modal, SelectMenu, Spinner, Switch } from '../../components/ui';
-import { formatDateTime, timeAgo } from '../../utils';
+import { useAdminDelete } from '../../components/useAdminDelete';
+import { timeAgo } from '../../utils';
+import '../../styles/admin.css';
 
 interface SkillFieldRow { key: string; label: string; type: 'text' | 'select'; defaultValue: string; placeholder: string; optionsText: string }
 interface SkillItem {
@@ -58,7 +60,7 @@ function parseFieldRows(rows: SkillFieldRow[]) {
 }
 
 export default function AdminSkills() {
-  const { notify, refreshConfig } = useApp();
+  const { notify } = useApp();
   const [skills, setSkills] = useState<SkillItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
@@ -66,8 +68,8 @@ export default function AdminSkills() {
   const [form, setForm] = useState<SkillForm>(EMPTY);
   const [saving, setSaving] = useState(false);
   const [toggling, setToggling] = useState<number | null>(null);
-  const [deleting, setDeleting] = useState<SkillItem | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
+  const savingRef = useRef(false);
+  const toggleRef = useRef(false);
 
   async function load() {
     try { const res = await api<{ skills: SkillItem[] }>('/admin/skills'); setSkills(res.skills); }
@@ -82,9 +84,11 @@ export default function AdminSkills() {
   function addField() { setForm((f) => ({ ...f, fields: [...f.fields, { key: `field_${f.fields.length + 1}`, label: '', type: 'text', defaultValue: '', placeholder: '', optionsText: '' }] })); }
 
   async function save() {
+    if (savingRef.current) return;
     if (!editing && !/^[a-z][a-z0-9_]{1,39}$/.test(form.key.trim())) { notify('技能标识需为 2–40 位小写字母、数字或下划线，并以字母开头', 'error'); return; }
     if (!form.name.trim()) { notify('请填写技能名称', 'error'); return; }
     if (form.content.trim().length < 20) { notify('请填写完整的技能规范内容（至少 20 个字符）', 'error'); return; }
+    savingRef.current = true;
     setSaving(true);
     try {
       const payload: any = { ...form, key: form.key.trim(), fields: parseFieldRows(form.fields) };
@@ -92,19 +96,21 @@ export default function AdminSkills() {
       notify(editing ? '技能已保存，新的生成会立即使用新规范' : '自定义技能已添加，可在短剧项目的剧本工坊中使用');
       setOpen(false); await load();
     } catch (e: any) { notify(e.message, 'error'); }
-    finally { setSaving(false); }
+    finally { savingRef.current = false; setSaving(false); }
   }
   async function toggle(s: SkillItem, enabled: boolean) {
+    if (toggleRef.current) return;
+    toggleRef.current = true;
     setToggling(s.id);
     try { await patch(`/admin/skills/${s.id}`, { enabled }); notify(`技能「${s.name}」已${enabled ? '启用' : '停用'}`); await load(); }
     catch (e: any) { notify(e.message, 'error'); }
-    finally { setToggling(null); }
+    finally { toggleRef.current = false; setToggling(null); }
   }
-  async function confirmDelete() {
-    if (!deleting) return; setDeleteBusy(true);
-    try { await del(`/admin/skills/${deleting.id}`); notify('自定义技能已删除'); setDeleting(null); await load(); }
-    catch (e: any) { notify(e.message, 'error'); } finally { setDeleteBusy(false); }
-  }
+  const { isAdmin, target: deleting, busy: deleteBusy, requestDelete, cancelDelete, confirmDelete } = useAdminDelete<SkillItem>({
+    path: (s) => `/admin/skills/${s.id}`,
+    successMessage: () => '自定义技能已删除',
+    onDeleted: async () => { await load(); }
+  });
   function duplicate(s: SkillItem) {
     setEditing(null);
     const f = normalizeForm(s);
@@ -137,7 +143,7 @@ export default function AdminSkills() {
                 <span>{s.badge || '未设置标签'}</span><i/><span>{OUTPUT_OPTIONS.find((o) => o.value === s.outputType)?.label || s.outputType}</span><i/><span>{(s.content || '').length.toLocaleString()} 字符</span><i/><span>{(s.fields || []).length} 个输入项</span>
               </div>
               <div className="skill-admin-preview">{(s.content || '').replace(/\s+/g, ' ').slice(0, 140)}…</div>
-              <div className="skill-admin-foot"><span>更新于 {timeAgo(s.updatedAt)}</span><div><button type="button" className="icon-btn soft" title="复制为自定义技能" onClick={() => duplicate(s)}><Copy size={14}/></button><button type="button" className="btn btn-soft btn-sm" onClick={() => openEdit(s)}><Pencil size={14}/>编辑技能</button>{!s.builtin && <button type="button" className="icon-btn soft danger-hover" title="删除自定义技能" onClick={() => setDeleting(s)}><Trash2 size={14}/></button>}</div></div>
+              <div className="skill-admin-foot"><span>更新于 {timeAgo(s.updatedAt)}</span><div><button type="button" className="icon-btn soft" title="复制为自定义技能" aria-label={`复制技能 ${s.name}`} onClick={() => duplicate(s)}><Copy size={14}/></button><button type="button" className="btn btn-soft btn-sm" onClick={() => openEdit(s)}><Pencil size={14}/>编辑技能</button>{isAdmin && !s.builtin && <button type="button" className="icon-btn soft danger-hover" title="删除自定义技能（仅管理员）" aria-label={`删除技能 ${s.name}`} onClick={() => requestDelete(s)}><Trash2 size={14}/></button>}</div></div>
             </article>
           );
         })}
@@ -184,7 +190,7 @@ export default function AdminSkills() {
           <div className="inline-switch-card"><div><strong>启用该技能</strong><span>停用后创作者在剧本工坊看不到它，历史记录仍保留</span></div><Switch checked={form.enabled} onChange={(v) => set({ enabled: v })}/></div>
         </div>
       </Modal>
-      <ConfirmDialog open={Boolean(deleting)} title="删除自定义技能" description={<>确定删除「{deleting?.name}」吗？历史生成记录会保留，但该技能将无法继续使用。</>} confirmText="确认删除" loading={deleteBusy} onClose={() => setDeleting(null)} onConfirm={confirmDelete}/>
+      {isAdmin && <ConfirmDialog open={Boolean(deleting)} title="删除自定义技能" description={<>确定删除「{deleting?.name}」吗？历史生成记录会保留，但该技能将无法继续使用。</>} confirmText="确认删除" loading={deleteBusy} onClose={cancelDelete} onConfirm={confirmDelete}/>}
     </div>
   );
 }

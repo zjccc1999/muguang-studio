@@ -21,8 +21,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -169,24 +172,44 @@ func provProxyFor(a *App, channel Row) string {
 	return strings.TrimSpace(os.Getenv("OUTBOUND_PROXY"))
 }
 
-// provClient builds an HTTP client honoring an optional http(s) proxy.
+var (
+	provTransportMu sync.Mutex
+	provTransports  = map[string]*http.Transport{}
+)
+
+// provClient builds an HTTP client honoring an optional http(s) proxy. The
+// underlying transport is cached per normalized proxy so polling reuses idle
+// connections instead of building a fresh transport every request.
 func provClient(proxyRaw string, timeout time.Duration) *http.Client {
-	transport := &http.Transport{
-		Proxy:                 nil,
-		MaxIdleConns:          16,
-		IdleConnTimeout:       30 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 0,
-	}
 	proxy := strings.TrimSpace(proxyRaw)
+	key := ""
+	var parsedProxy *url.URL
 	if proxy != "" {
 		if !strings.Contains(proxy, "://") {
 			proxy = "http://" + proxy
 		}
 		if parsed, err := url.Parse(proxy); err == nil && parsed.Host != "" && (parsed.Scheme == "http" || parsed.Scheme == "https") {
-			transport.Proxy = http.ProxyURL(parsed)
+			parsedProxy = parsed
+			key = parsed.String()
 		}
 	}
+	provTransportMu.Lock()
+	transport := provTransports[key]
+	if transport == nil {
+		transport = &http.Transport{
+			Proxy:                 nil,
+			MaxIdleConns:          16,
+			MaxIdleConnsPerHost:   8,
+			IdleConnTimeout:       30 * time.Second,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ResponseHeaderTimeout: 0,
+		}
+		if parsedProxy != nil {
+			transport.Proxy = http.ProxyURL(parsedProxy)
+		}
+		provTransports[key] = transport
+	}
+	provTransportMu.Unlock()
 	return &http.Client{Transport: transport, Timeout: timeout}
 }
 
@@ -257,8 +280,8 @@ func provErrorFromPayload(data any, text []byte, fallback string) string {
 		}
 	}
 	if s := provCollapse(string(text)); s != "" {
-		if len(s) > 260 {
-			s = s[:260]
+		if utf8.RuneCountInString(s) > 260 {
+			s = string([]rune(s)[:260])
 		}
 		return s
 	}
@@ -683,12 +706,61 @@ func provSubmitHappyWan(ctx context.Context, client *http.Client, a *App, channe
 	return provVideoSubmit{ProviderTaskID: taskID, Status: "processing", Raw: data, Log: fmt.Sprintf("已提交到 HappyWan 参考生视频，模型 %s，任务 %s", provText(model["id"]), taskID)}, nil
 }
 
+// provIsMuseVideo matches the original Muse Video model exactly; prefix matching
+// would misroute Muse Video 2 (a different contract) into the v1 builder.
+func provIsMuseVideo(modelID string) bool {
+	return strings.EqualFold(strings.TrimSpace(modelID), "zhenzhen-video-muse")
+}
+
+// provIsMuseVideo2 matches Muse Video 2 exactly.
+func provIsMuseVideo2(modelID string) bool {
+	return strings.EqualFold(strings.TrimSpace(modelID), "zhenzhen-video-muse2")
+}
+
+var (
+	provMuseVideoV1Ratios = map[string]bool{"1:1": true, "16:9": true, "9:16": true, "4:3": true, "3:4": true, "3:2": true, "2:3": true}
+	provMuseVideoV2Ratios = map[string]bool{"1:1": true, "16:9": true, "9:16": true, "4:3": true, "3:4": true, "3:2": true, "2:3": true, "21:9": true}
+)
+
+// provMuseSize maps the app ratio onto the provider's `size` field (auto or a
+// whitelisted ratio). Unsupported values degrade to auto instead of being sent
+// verbatim and rejected upstream.
+func provMuseSize(ratio string, allowed map[string]bool) string {
+	normalized := provNormalizeRatio(strings.TrimSpace(ratio))
+	if normalized == "adaptive" || !allowed[normalized] {
+		return "auto"
+	}
+	return normalized
+}
+
+// provSubmittedTaskID extracts a task id from the common provider response shapes.
+func provSubmittedTaskID(data any) string {
+	for _, cand := range []any{
+		provNested(data, "id"), provNested(data, "task_id"),
+		provNested(data, "data", "id"), provNested(data, "data", "task_id"),
+	} {
+		if id := provText(cand); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func provSubmittedQueued(data any) bool {
+	return strings.EqualFold(provText(provNested(data, "status")), "queued") ||
+		strings.EqualFold(provText(provNested(data, "data", "status")), "queued")
+}
+
 // provSubmitMuseVideo submits a Muse Video task to the legacy /v1/video/generations route.
 // Muse Video accepts only a prompt plus up to 9 ordered reference images (no video/audio, no first/last frame).
 func provSubmitMuseVideo(ctx context.Context, client *http.Client, a *App, base, apiKey, modelID string, payload map[string]any) (provVideoSubmit, error) {
 	mode := provText(payload["mode"])
 	if mode == "first_last" {
 		return provVideoSubmit{}, provErr("Muse Video 不支持首尾帧模式，请改用文生视频或多模态参考", 400, false)
+	}
+	prompt := provText(payload["prompt"])
+	if strings.TrimSpace(prompt) == "" {
+		return provVideoSubmit{}, provErr("Muse Video 提示词不能为空", 400, false)
 	}
 	refs := []map[string]any{}
 	if mode != "text" {
@@ -710,10 +782,6 @@ func provSubmitMuseVideo(ctx context.Context, client *http.Client, a *App, base,
 		}
 		images = append(images, u)
 	}
-	size := "auto"
-	if ratio := provNormalizeRatio(provText(payload["ratio"])); ratio != "adaptive" {
-		size = ratio
-	}
 	duration := provInt(payload["duration"], 10)
 	if duration < 2 {
 		duration = 2
@@ -722,8 +790,8 @@ func provSubmitMuseVideo(ctx context.Context, client *http.Client, a *App, base,
 		duration = 10
 	}
 	body := map[string]any{
-		"model": modelID, "prompt": provText(payload["prompt"]),
-		"size": size, "duration": duration, "resolution": "720p", "audio": true,
+		"model": modelID, "prompt": prompt,
+		"size": provMuseSize(provText(payload["ratio"]), provMuseVideoV1Ratios), "duration": duration, "resolution": "720p", "audio": true,
 	}
 	if len(images) > 0 {
 		body["images"] = images
@@ -736,23 +804,86 @@ func provSubmitMuseVideo(ctx context.Context, client *http.Client, a *App, base,
 	if err != nil {
 		return provVideoSubmit{}, err
 	}
-	taskID := ""
-	for _, cand := range []any{
-		provNested(data, "id"), provNested(data, "task_id"),
-		provNested(data, "data", "id"), provNested(data, "data", "task_id"),
-	} {
-		if taskID = provText(cand); taskID != "" {
-			break
-		}
-	}
+	taskID := provSubmittedTaskID(data)
 	if taskID == "" {
 		return provVideoSubmit{}, provErr(provErrorFromPayload(data, nil, "Muse Video 渠道未返回任务 ID"), 502, false)
 	}
 	status := "processing"
-	if strings.EqualFold(provText(provNested(data, "status")), "queued") {
+	if provSubmittedQueued(data) {
 		status = "queued"
 	}
 	return provVideoSubmit{ProviderTaskID: taskID, Status: status, Raw: data, Log: fmt.Sprintf("已提交到 Muse Video，模型 %s，任务 %s", modelID, taskID)}, nil
+}
+
+// provSubmitMuseVideo2 submits a Muse Video 2 task to POST /v1/video/generations.
+// Contract: required prompt, 0–10 ordered reference images only (no video/audio),
+// duration 4–30s (default 10), 720p with audio, 1:1/16:9/9:16/4:3/3:4/3:2/2:3/21:9
+// or auto, and generation_type=reference for omni-reference requests. First/last
+// frame control is not supported by this model.
+func provSubmitMuseVideo2(ctx context.Context, client *http.Client, a *App, base, apiKey, modelID string, payload map[string]any) (provVideoSubmit, error) {
+	mode := provText(payload["mode"])
+	if mode == "first_last" {
+		return provVideoSubmit{}, provErr("Muse Video 2 不支持首尾帧模式，请改用文生视频或多模态参考", 400, false)
+	}
+	prompt := provText(payload["prompt"])
+	if strings.TrimSpace(prompt) == "" {
+		return provVideoSubmit{}, provErr("Muse Video 2 提示词不能为空", 400, false)
+	}
+	refs := []map[string]any{}
+	if mode != "text" {
+		refs = provRefsFromPayload(payload)
+	}
+	if len(refs) > 10 {
+		return provVideoSubmit{}, provErr("Muse Video 2 最多支持 10 张参考图", 400, false)
+	}
+	for _, ref := range refs {
+		if provRefKind(ref) != "image" {
+			return provVideoSubmit{}, provErr("Muse Video 2 仅支持图片参考，不支持参考视频或音频", 400, false)
+		}
+	}
+	images := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		u, err := provResolveSeedanceRefURL(ctx, client, a, base, apiKey, ref)
+		if err != nil {
+			return provVideoSubmit{}, err
+		}
+		images = append(images, u)
+	}
+	duration := provInt(payload["duration"], 10)
+	if duration < 4 {
+		duration = 4
+	}
+	if duration > 30 {
+		duration = 30
+	}
+	body := map[string]any{
+		"model": modelID, "prompt": prompt,
+		"size": provMuseSize(provText(payload["ratio"]), provMuseVideoV2Ratios), "duration": duration,
+		"resolution": "720p", "n": 1, "audio": true,
+	}
+	if len(images) > 0 {
+		body["images"] = images
+		if mode != "text" {
+			body["generation_type"] = "reference"
+		}
+	}
+	headers := provAuthHeaders(apiKey)
+	if gid := provText(payload["__generationId"]); gid != "" {
+		headers["Idempotency-Key"] = gid
+	}
+	data, err := provRequestJSON(ctx, client, http.MethodPost, base+"/v1/video/generations", headers, body, "请求渠道超时，请检查网络或稍后重试")
+	if err != nil {
+		return provVideoSubmit{}, err
+	}
+	taskID := provSubmittedTaskID(data)
+	if taskID == "" {
+		return provVideoSubmit{}, provErr(provErrorFromPayload(data, nil, "Muse Video 2 渠道未返回任务 ID"), 502, false)
+	}
+	status := "processing"
+	if provSubmittedQueued(data) {
+		status = "queued"
+	}
+	return provVideoSubmit{ProviderTaskID: taskID, Status: status, Raw: data, Log: fmt.Sprintf("已提交到 Muse Video 2，模型 %s，任务 %s", modelID, taskID)}, nil
 }
 
 func provSubmitSeedance(ctx context.Context, client *http.Client, a *App, channel Row, apiKey string, model map[string]any, payload map[string]any) (provVideoSubmit, error) {
@@ -766,8 +897,11 @@ func provSubmitSeedance(ctx context.Context, client *http.Client, a *App, channe
 	mode := provText(payload["mode"])
 	modelID := provResolveModelID(model, mode)
 	lowerModelID := strings.ToLower(modelID)
-	if strings.HasPrefix(lowerModelID, "zhenzhen-video-muse") {
+	if provIsMuseVideo(modelID) {
 		return provSubmitMuseVideo(ctx, client, a, base, apiKey, modelID, payload)
+	}
+	if provIsMuseVideo2(modelID) {
+		return provSubmitMuseVideo2(ctx, client, a, base, apiKey, modelID, payload)
 	}
 	refs := []map[string]any{}
 	if mode != "text" {
@@ -855,21 +989,12 @@ func provSubmitSeedance(ctx context.Context, client *http.Client, a *App, channe
 	if err != nil {
 		return provVideoSubmit{}, err
 	}
-	taskID := provText(provNested(data, "id"))
-	if taskID == "" {
-		taskID = provText(provNested(data, "task_id"))
-	}
-	if taskID == "" {
-		taskID = provText(provNested(data, "data", "id"))
-	}
-	if taskID == "" {
-		taskID = provText(provNested(data, "data", "task_id"))
-	}
+	taskID := provSubmittedTaskID(data)
 	if taskID == "" {
 		return provVideoSubmit{}, provErr(provErrorFromPayload(data, nil, "渠道未返回任务 ID"), 502, false)
 	}
 	status := "processing"
-	if provText(provNested(data, "status")) == "queued" {
+	if provSubmittedQueued(data) {
 		status = "queued"
 	}
 	return provVideoSubmit{ProviderTaskID: taskID, Status: status, Raw: data, Log: fmt.Sprintf("已提交到 Seedance 渠道，模型 %s，任务 %s", provText(body["model"]), taskID)}, nil
@@ -897,7 +1022,7 @@ func provPollSeedance(ctx context.Context, client *http.Client, channel Row, api
 	base := provSeedanceRoot(str(channel, "base_url"))
 	headers := provAuthHeaders(apiKey)
 	lowerModel := strings.ToLower(modelID)
-	preferLegacy := strings.HasPrefix(lowerModel, "seedance-2.6-") || strings.HasPrefix(lowerModel, "zhenzhen-video-muse")
+	preferLegacy := strings.HasPrefix(lowerModel, "seedance-2.6-") || provIsMuseVideo(modelID) || provIsMuseVideo2(modelID)
 	newTarget := base + "/v1/videos/" + url.PathEscape(taskID)
 	legacyTarget := base + "/v1/video/generations/" + url.PathEscape(taskID)
 	target := newTarget
@@ -977,6 +1102,10 @@ func provPollSeedance(ctx context.Context, client *http.Client, channel Row, api
 		actual, hasActual := provNum(amountAny)
 		switch rawStatus {
 		case "SUCCESS", "SUCCEEDED", "COMPLETED":
+			if strings.TrimSpace(videoURL) == "" {
+				msg := "渠道显示任务已完成，但未返回可下载的视频地址"
+				return provVideoPoll{Status: "failed", Progress: 100, Error: msg, Raw: data, Log: "渠道返回异常：" + msg}, nil
+			}
 			return provVideoPoll{Status: "succeeded", Progress: 100, VideoURL: videoURL, ActualCost: &actual, HasActual: hasActual, Raw: data, Log: "渠道返回生成完成"}, nil
 		case "FAILURE", "FAILED", "ERROR", "CANCELLED", "CANCELED", "EXPIRED":
 			msg := provText(wrapped["fail_reason"])
@@ -1037,8 +1166,13 @@ func provPollSeedance(ctx context.Context, client *http.Client, channel Row, api
 	}
 	switch rawStatus {
 	case "completed", "succeeded", "success":
+		videoURL := provSeedanceVideoURL(data)
+		if strings.TrimSpace(videoURL) == "" {
+			msg := "渠道显示任务已完成，但未返回可下载的视频地址"
+			return provVideoPoll{Status: "failed", Progress: 100, Error: msg, Raw: data, Log: "Seedance 渠道返回异常：" + msg}, nil
+		}
 		actual, hasActual := provNum(provNested(data, "usage", "amount"))
-		return provVideoPoll{Status: "succeeded", Progress: 100, VideoURL: provSeedanceVideoURL(data), ActualCost: &actual, HasActual: hasActual, Raw: data, Log: "Seedance 渠道返回生成完成"}, nil
+		return provVideoPoll{Status: "succeeded", Progress: 100, VideoURL: videoURL, ActualCost: &actual, HasActual: hasActual, Raw: data, Log: "Seedance 渠道返回生成完成"}, nil
 	case "failed", "cancelled", "canceled", "expired":
 		fallback := "视频生成失败"
 		if rawStatus == "expired" {
@@ -1413,12 +1547,58 @@ func provDownloadRemote(ctx context.Context, a *App, channel Row, apiKey, target
 	return data, resp.Header.Get("Content-Type"), nil
 }
 
-func provDownloadFromAPI(ctx context.Context, a *App, channel Row, apiKey, taskID string) ([]byte, string, error) {
-	if str(channel, "provider") == "openai_video" {
-		target := provOpenAIRoot(str(channel, "base_url")) + "/videos/" + url.PathEscape(taskID) + "/content"
-		return provDownloadRemote(ctx, a, channel, apiKey, target)
+// provDownloadToFile streams a remote media payload to dest through a temp
+// file + rename, enforcing the same 1 GiB limit and error mapping as
+// provDownloadRemote without holding the whole file in memory.
+func provDownloadToFile(ctx context.Context, a *App, channel Row, apiKey, target, dest string) (int64, error) {
+	client := provClient(provProxyFor(a, channel), 300*time.Second)
+	headers := map[string]string{"User-Agent": provVideoUA}
+	if apiKey != "" && str(channel, "provider") == "openai_video" {
+		headers["Authorization"] = "Bearer " + apiKey
 	}
-	return nil, "", provErr("该渠道未提供独立的成片下载接口", 400, false)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return 0, provErr(err.Error(), 400, false)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, provNetError(err, "下载成片超时", "下载成片失败")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		text, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return 0, provErr(fmt.Sprintf("下载成片失败（HTTP %d）：%s", resp.StatusCode, provCollapse(string(text))), resp.StatusCode, resp.StatusCode >= 500)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(dest), ".download-*.part")
+	if err != nil {
+		return 0, err
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	written, copyErr := io.Copy(tmp, io.LimitReader(resp.Body, (1<<30)+1))
+	closeErr := tmp.Close()
+	if copyErr != nil {
+		return 0, provNetError(copyErr, "下载成片超时", "下载成片失败")
+	}
+	if closeErr != nil {
+		return 0, closeErr
+	}
+	if written > 1<<30 {
+		return 0, provErr("下载成片超过 1 GiB 上限", 413, false)
+	}
+	if err := os.Rename(tmpName, dest); err != nil {
+		return 0, err
+	}
+	committed = true
+	return written, nil
 }
 
 // ---------- image providers ----------
@@ -2646,7 +2826,194 @@ func provEncodePNG(img image.Image) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+type provRGBSample struct{ r, g, b uint8 }
+
+type provRGBReader interface {
+	provRead(x, y int) provRGBSample
+}
+
+type provReadGray struct{ img *image.Gray }
+
+func (m provReadGray) provRead(x, y int) provRGBSample {
+	v := m.img.Pix[m.img.PixOffset(x, y)]
+	return provRGBSample{v, v, v}
+}
+
+type provReadGeneric struct{ img image.Image }
+
+func (m provReadGeneric) provRead(x, y int) provRGBSample {
+	r, g, b, _ := m.img.At(x, y).RGBA()
+	return provRGBSample{uint8(r >> 8), uint8(g >> 8), uint8(b >> 8)}
+}
+
+func provGrayReaderFor(src image.Image) provRGBReader {
+	if g, ok := src.(*image.Gray); ok {
+		return provReadGray{g}
+	}
+	return provReadGeneric{src}
+}
+
+// provParallelRows renders dh destination rows across up to 8 workers; small
+// images stay single-threaded.
+func provParallelRows(sw, sh, dh int, scaleRow func(y int)) {
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 2 || int64(sw)*int64(sh) < 1<<20 || dh < 2 {
+		workers = 1
+	}
+	if workers > dh {
+		workers = dh
+	}
+	if workers <= 1 {
+		for y := 0; y < dh; y++ {
+			scaleRow(y)
+		}
+		return
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		from := i * dh / workers
+		to := (i + 1) * dh / workers
+		go func(from, to int) {
+			defer wg.Done()
+			for y := from; y < to; y++ {
+				scaleRow(y)
+			}
+		}(from, to)
+	}
+	wg.Wait()
+}
+
+// provScale4 box-filters a 4-bytes-per-pixel buffer (image.RGBA, or
+// image.NRGBA when nrgba is set) using direct slice indexing. RGBA pixels are
+// already premultiplied so RGB bytes are used as-is; NRGBA pixels with alpha
+// below 255 replicate color.NRGBA.RGBA() (straight → premultiplied) exactly
+// before the old r>>8 step.
+func provScale4(pix []uint8, stride int, nrgba bool, dst *image.RGBA, sw, sh, dw, dh int) {
+	provParallelRows(sw, sh, dh, func(y int) {
+		sy0 := y * sh / dh
+		sy1 := (y + 1) * sh / dh
+		if sy1 <= sy0 {
+			sy1 = sy0 + 1
+		}
+		row := dst.Pix[y*dst.Stride : y*dst.Stride+dw*4]
+		for x := 0; x < dw; x++ {
+			sx0 := x * sw / dw
+			sx1 := (x + 1) * sw / dw
+			if sx1 <= sx0 {
+				sx1 = sx0 + 1
+			}
+			var rs, gs, bs, n uint32
+			for sy := sy0; sy < sy1; sy++ {
+				off := sy*stride + sx0*4
+				if nrgba {
+					for sx := sx0; sx < sx1; sx++ {
+						if a := uint32(pix[off+3]); a == 255 {
+							rs += uint32(pix[off])
+							gs += uint32(pix[off+1])
+							bs += uint32(pix[off+2])
+						} else if a != 0 {
+							rs += (uint32(pix[off]) * 257 * a / 255) >> 8
+							gs += (uint32(pix[off+1]) * 257 * a / 255) >> 8
+							bs += (uint32(pix[off+2]) * 257 * a / 255) >> 8
+						}
+						off += 4
+						n++
+					}
+				} else {
+					for sx := sx0; sx < sx1; sx++ {
+						rs += uint32(pix[off])
+						gs += uint32(pix[off+1])
+						bs += uint32(pix[off+2])
+						off += 4
+						n++
+					}
+				}
+			}
+			if n == 0 {
+				n = 1
+			}
+			o := x * 4
+			row[o] = uint8(rs / n)
+			row[o+1] = uint8(gs / n)
+			row[o+2] = uint8(bs / n)
+			row[o+3] = 255
+		}
+	})
+}
+
+// provScaleYCbCr box-filters *image.YCbCr without per-tap method calls. Y uses
+// relative coordinates; chroma mirrors image.YCbCr.COffset exactly, including
+// subsampled divisions of an absolute, possibly odd, Rect origin.
+func provScaleYCbCr(img *image.YCbCr, xShift, yShift uint, dst *image.RGBA, sw, sh, dw, dh int) {
+	yPix, cbPix, crPix := img.Y, img.Cb, img.Cr
+	yStride, cStride := img.YStride, img.CStride
+	minX, minY := img.Rect.Min.X, img.Rect.Min.Y
+	cMinX, cMinY := minX>>xShift, minY>>yShift
+	provParallelRows(sw, sh, dh, func(y int) {
+		sy0 := y * sh / dh
+		sy1 := (y + 1) * sh / dh
+		if sy1 <= sy0 {
+			sy1 = sy0 + 1
+		}
+		row := dst.Pix[y*dst.Stride : y*dst.Stride+dw*4]
+		for x := 0; x < dw; x++ {
+			sx0 := x * sw / dw
+			sx1 := (x + 1) * sw / dw
+			if sx1 <= sx0 {
+				sx1 = sx0 + 1
+			}
+			var rs, gs, bs, n uint32
+			for sy := sy0; sy < sy1; sy++ {
+				yBase := sy * yStride
+				cBase := ((minY+sy)>>yShift - cMinY) * cStride
+				for sx := sx0; sx < sx1; sx++ {
+					cc := cBase + ((minX+sx)>>xShift - cMinX)
+					r, g, b := color.YCbCrToRGB(yPix[yBase+sx], cbPix[cc], crPix[cc])
+					rs += uint32(r)
+					gs += uint32(g)
+					bs += uint32(b)
+					n++
+				}
+			}
+			if n == 0 {
+				n = 1
+			}
+			o := x * 4
+			row[o] = uint8(rs / n)
+			row[o+1] = uint8(gs / n)
+			row[o+2] = uint8(bs / n)
+			row[o+3] = 255
+		}
+	})
+}
+
+// provSubsampleShifts maps a YCbCr subsample ratio to chroma x/y right shifts.
+func provSubsampleShifts(ratio image.YCbCrSubsampleRatio) (xShift, yShift uint, ok bool) {
+	switch ratio {
+	case image.YCbCrSubsampleRatio444:
+		return 0, 0, true
+	case image.YCbCrSubsampleRatio422:
+		return 1, 0, true
+	case image.YCbCrSubsampleRatio420:
+		return 1, 1, true
+	case image.YCbCrSubsampleRatio440:
+		return 0, 1, true
+	case image.YCbCrSubsampleRatio411:
+		return 2, 0, true
+	case image.YCbCrSubsampleRatio410:
+		return 2, 1, true
+	}
+	return 0, 0, false
+}
+
 // provScaleDown box-filters an image so its longest side is at most maxSide.
+// Samples are read directly from decoded pixel buffers and rows are rendered in
+// parallel, while keeping the exact box geometry and integer floor averaging of
+// the original At().RGBA() implementation.
 func provScaleDown(src image.Image, maxSide int) *image.RGBA {
 	b := src.Bounds()
 	sw, sh := b.Dx(), b.Dy()
@@ -2670,12 +3037,28 @@ func provScaleDown(src image.Image, maxSide int) *image.RGBA {
 		dh = 1
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, dw, dh))
-	for y := 0; y < dh; y++ {
+	minX, minY := b.Min.X, b.Min.Y
+	switch s := src.(type) {
+	case *image.NRGBA:
+		provScale4(s.Pix, s.Stride, true, dst, sw, sh, dw, dh)
+		return dst
+	case *image.RGBA:
+		provScale4(s.Pix, s.Stride, false, dst, sw, sh, dw, dh)
+		return dst
+	case *image.YCbCr:
+		if xShift, yShift, ok := provSubsampleShifts(s.SubsampleRatio); ok {
+			provScaleYCbCr(s, xShift, yShift, dst, sw, sh, dw, dh)
+			return dst
+		}
+	}
+	reader := provGrayReaderFor(src)
+	scaleRow := func(y int) {
 		sy0 := y * sh / dh
 		sy1 := (y + 1) * sh / dh
 		if sy1 <= sy0 {
 			sy1 = sy0 + 1
 		}
+		row := dst.Pix[y*dst.Stride : y*dst.Stride+dw*4]
 		for x := 0; x < dw; x++ {
 			sx0 := x * sw / dw
 			sx1 := (x + 1) * sw / dw
@@ -2685,19 +3068,24 @@ func provScaleDown(src image.Image, maxSide int) *image.RGBA {
 			var rs, gs, bs, n uint32
 			for sy := sy0; sy < sy1; sy++ {
 				for sx := sx0; sx < sx1; sx++ {
-					r, g, bl, _ := src.At(b.Min.X+sx, b.Min.Y+sy).RGBA()
-					rs += r >> 8
-					gs += g >> 8
-					bs += bl >> 8
+					p := reader.provRead(minX+sx, minY+sy)
+					rs += uint32(p.r)
+					gs += uint32(p.g)
+					bs += uint32(p.b)
 					n++
 				}
 			}
 			if n == 0 {
 				n = 1
 			}
-			dst.SetRGBA(x, y, color.RGBA{R: uint8(rs / n), G: uint8(gs / n), B: uint8(bs / n), A: 255})
+			o := x * 4
+			row[o] = uint8(rs / n)
+			row[o+1] = uint8(gs / n)
+			row[o+2] = uint8(bs / n)
+			row[o+3] = 255
 		}
 	}
+	provParallelRows(sw, sh, dh, scaleRow)
 	return dst
 }
 

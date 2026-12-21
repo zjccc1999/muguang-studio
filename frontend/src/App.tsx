@@ -20,7 +20,7 @@ const ImageTasksPage = lazy(() => import('./pages/ImageTasksPage'));
 const AdminChannels = lazy(() => import('./pages/admin/AdminChannels'));
 const AdminLlmChannels = lazy(() => import('./pages/admin/AdminLlmChannels'));
 const AdminSkills = lazy(() => import('./pages/admin/AdminSkills'));
-const AdminOverview = lazy(() => import('./pages/admin/AdminMisc').then((m) => ({ default: m.AdminOverview })));
+const AdminOverview = lazy(() => import('./pages/admin/AdminOverview').then((m) => ({ default: m.AdminOverview })));
 const AdminPrompts = lazy(() => import('./pages/admin/AdminMisc').then((m) => ({ default: m.AdminPrompts })));
 const AdminUsers = lazy(() => import('./pages/admin/AdminMisc').then((m) => ({ default: m.AdminUsers })));
 const AdminSettings = lazy(() => import('./pages/admin/AdminMisc').then((m) => ({ default: m.AdminSettings })));
@@ -63,6 +63,12 @@ function ProjectRedirect() {
   return <Navigate to={`/projects/${id}/script`} replace/>;
 }
 
+function ScriptProjectRoute() {
+  const { id } = useParams();
+  // Remount per project so drafts, uploads and polling state never leak across projects.
+  return <ScriptWorkbenchPage key={id}/>;
+}
+
 function LegacyStudioRedirect() {
   const { id } = useParams();
   return <Navigate to={`/studio/${id}`} replace/>;
@@ -79,7 +85,7 @@ function AppRoutes() {
             <Route path="/" element={<HomePage/>}/>
             <Route path="/projects" element={<ProjectsPage/>}/>
             <Route path="/projects/:id" element={<ProjectRedirect/>}/>
-            <Route path="/projects/:id/script" element={<ScriptWorkbenchPage/>}/>
+            <Route path="/projects/:id/script" element={<ScriptProjectRoute/>}/>
             <Route path="/projects/:id/studio" element={<LegacyStudioRedirect/>}/>
             <Route path="/studio" element={<VideoStudioHome/>}/>
             <Route path="/studio/:id" element={<VideoStudioEpisodesPage/>}/>

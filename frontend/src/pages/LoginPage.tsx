@@ -17,14 +17,16 @@ export default function LoginPage() {
   const [error, setError] = useState('');
 
   async function doLogin(accountEmail = email, accountPassword = password, key = 'form') {
+    if (loading !== null) return;
     if (!accountEmail.trim() || !accountPassword) { setError('请输入邮箱和密码'); return; }
     setError('');
     setLoading(key);
     try {
       const user = await login(accountEmail.trim(), accountPassword);
       notify(`欢迎回来，${user.name}`, 'success');
-      const from = (location.state as any)?.from;
-      navigate(from && from !== '/login' ? from : '/', { replace: true });
+      const rawFrom = (location.state as any)?.from;
+      const from = typeof rawFrom === 'string' && rawFrom.startsWith('/') && !rawFrom.startsWith('//') && rawFrom !== '/login' ? rawFrom : '/';
+      navigate(from, { replace: true });
     } catch (e) {
       setError(e instanceof ApiError ? e.message : '登录失败，请稍后重试');
     } finally {
@@ -71,14 +73,14 @@ export default function LoginPage() {
             <p>进入 {config?.siteName || '幕光 AI'}，继续你的下一集。</p>
           </div>
           <form onSubmit={(e) => { e.preventDefault(); doLogin(); }} className="login-form">
-            <label className="form-field">
-              <span className="form-label">邮箱</span>
-              <span className="input-with-icon"><Mail size={17}/><input className="input" type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@muguang.local"/></span>
-            </label>
-            <label className="form-field">
-              <span className="form-label">密码</span>
-              <span className="input-with-icon"><LockKeyhole size={17}/><input className="input" type={showPw ? 'text' : 'password'} autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="输入登录密码"/><button type="button" className="input-tail-btn" onClick={() => setShowPw((v) => !v)} aria-label={showPw ? '隐藏密码' : '显示密码'}>{showPw ? <EyeOff size={16}/> : <Eye size={16}/>}</button></span>
-            </label>
+            <div className="form-field">
+              <label className="form-label" htmlFor="login-email">邮箱</label>
+              <div className="input-with-icon"><Mail size={17}/><input id="login-email" className="input" type="email" autoComplete="username" value={email} disabled={loading !== null} onChange={(e) => { setEmail(e.target.value); if (error) setError(''); }} placeholder="name@muguang.local"/></div>
+            </div>
+            <div className="form-field">
+              <label className="form-label" htmlFor="login-password">密码</label>
+              <div className="input-with-icon"><LockKeyhole size={17}/><input id="login-password" className="input" type={showPw ? 'text' : 'password'} autoComplete="current-password" value={password} disabled={loading !== null} onChange={(e) => { setPassword(e.target.value); if (error) setError(''); }} placeholder="输入登录密码"/><button type="button" className="input-tail-btn" disabled={loading !== null} onClick={() => setShowPw((v) => !v)} aria-label={showPw ? '隐藏密码' : '显示密码'} aria-pressed={showPw}>{showPw ? <EyeOff size={16}/> : <Eye size={16}/>}</button></div>
+            </div>
             {error && <div className="form-error" role="alert">{error}</div>}
             <button type="submit" className="btn btn-primary btn-lg login-submit" disabled={loading !== null}>
               {loading === 'form' ? <Spinner size={17}/> : <WandSparkles size={17}/>}进入工作台<ArrowRight size={17}/>

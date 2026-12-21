@@ -1,17 +1,19 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
-  AlertCircle, Cable, Check, CheckCircle2, ChevronDown, Eye, EyeOff, KeyRound, LoaderCircle, Plus,
-  PlugZap, Save, Settings2, ShieldCheck, Star, Trash2, X, Zap
+  AlertCircle, Cable, Check, CheckCircle2, ChevronDown, Eye, KeyRound, Plus,
+  PlugZap, Save, Settings2, ShieldCheck, Star, Trash2, Zap
 } from 'lucide-react';
-import { api, del, patch, post } from '../../api';
+import { api, patch, post } from '../../api';
 import { useApp } from '../../context';
 import { ConfirmDialog, Field, Modal, SelectMenu, Spinner, Switch } from '../../components/ui';
+import { useAdminDelete } from '../../components/useAdminDelete';
 import type { Channel, VideoModel } from '../../types';
 import { PROVIDER_LABELS, PROVIDER_SHORT } from '../../constants';
 import { formatDateTime, timeAgo } from '../../utils';
 import {
   ARK_PRESET, DEMO_IMAGE_MODEL, DEMO_VIDEO_MODEL, OPENAI_PRESET, SEEDANCE_VIDEO_MODELS, ZHENZHEN_IMAGE_MODELS
 } from '../../presets';
+import '../../styles/admin.css';
 
 const HAPPYWAN_PRESET: VideoModel = {
   kind: 'video', key: 'happywan-standard-r2v', id: 'happywan-standard-r2v', name: 'HappyWan Standard · 参考生视频',
@@ -139,9 +141,10 @@ export default function AdminChannels() {
   const [saving, setSaving] = useState(false);
   const [testBusy, setTestBusy] = useState<number | null>(null);
   const [togglingId, setTogglingId] = useState<number | null>(null);
-  const [deleting, setDeleting] = useState<Channel | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
   const [presetOpen, setPresetOpen] = useState(false);
+  const savingRef = useRef(false);
+  const testRef = useRef<number | null>(null);
+  const toggleRef = useRef<number | null>(null);
 
   async function load() {
     try { const res = await api<{ channels: Channel[] }>('/admin/channels'); setChannels(res.channels); }
@@ -163,9 +166,6 @@ export default function AdminChannels() {
     setShowKey(false); setPresetOpen(false); setModalOpen(true);
   }
   function applyPreset(p: PresetDef) {
-    if ((videoModels.length || imageModels.length) && editing) {
-      // 编辑已有渠道时套用模板会覆盖模型列表，交由管理员确认后的操作意图处理：直接替换
-    }
     setForm((f) => ({ ...f, name: p.name, provider: p.provider, baseUrl: p.baseUrl, notes: p.notes }));
     setVideoModels(clone(p.videoModels)); setImageModels(clone(p.imageModels));
     setActiveTab(p.videoModels.length ? 'video' : 'image'); setPresetOpen(false);
@@ -175,6 +175,7 @@ export default function AdminChannels() {
   function updateImage(index: number, model: VideoModel) { setImageModels((list) => list.map((m, i) => i === index ? model : m)); }
 
   async function save() {
+    if (savingRef.current) return;
     if (!form.name.trim()) { notify('请填写渠道名称', 'error'); return; }
     if (form.provider !== 'demo' && !/^https?:\/\//i.test(form.baseUrl.trim())) { notify('Base URL 需以 http:// 或 https:// 开头', 'error'); return; }
     if (videoModels.length + imageModels.length === 0) { notify('至少需要配置一个视频模型或图片模型', 'error'); return; }
@@ -183,43 +184,46 @@ export default function AdminChannels() {
     const combined = [...videoModels.map((m) => ({ ...m, kind: 'video', key: (m.key || m.id).trim(), id: m.id.trim(), name: m.name.trim() })), ...imageModels.map((m) => ({ ...m, kind: 'image', key: (m.key || m.id).trim(), id: m.id.trim(), name: m.name.trim() }))];
     const keys = new Set<string>();
     for (const m of combined) { if (keys.has(m.key)) { notify(`模型标识重复：${m.key}`, 'error'); return; } keys.add(m.key); }
+    savingRef.current = true;
     setSaving(true);
     try {
       const payload: any = { ...form, name: form.name.trim(), baseUrl: form.provider === 'demo' ? '' : form.baseUrl.trim(), models: combined };
       if (!payload.apiKey) delete payload.apiKey;
       if (form.provider === 'demo') payload.apiKey = '';
-      const res = editing ? await patch<{ channel: Channel }>(`/admin/channels/${editing.id}`, payload) : await post<{ channel: Channel }>('/admin/channels', payload);
+      await (editing ? patch<{ channel: Channel }>(`/admin/channels/${editing.id}`, payload) : post<{ channel: Channel }>('/admin/channels', payload));
       notify(editing ? '渠道配置已保存' : 'API 渠道已创建');
       setModalOpen(false); await load();
     } catch (e: any) { notify(e.message, 'error'); }
-    finally { setSaving(false); }
+    finally { savingRef.current = false; setSaving(false); }
   }
   async function test(ch: Channel) {
+    if (testRef.current !== null) return;
+    testRef.current = ch.id;
     setTestBusy(ch.id);
     try {
       const res = await post<{ ok: boolean; message: string; channel: Channel }>(`/admin/channels/${ch.id}/test`);
       setChannels((list) => list.map((c) => c.id === ch.id ? res.channel : c));
       notify(res.message, res.ok ? 'success' : 'error');
     } catch (e: any) { notify(e.message, 'error'); }
-    finally { setTestBusy(null); }
+    finally { testRef.current = null; setTestBusy(null); }
   }
   async function toggleEnabled(ch: Channel, enabled: boolean) {
+    if (toggleRef.current !== null) return;
+    toggleRef.current = ch.id;
     setTogglingId(ch.id);
     try { await patch(`/admin/channels/${ch.id}`, { enabled }); notify(`${ch.name} 已${enabled ? '启用' : '停用'}`); await load(); }
     catch (e: any) { notify(e.message, 'error'); }
-    finally { setTogglingId(null); }
+    finally { toggleRef.current = null; setTogglingId(null); }
   }
   async function makeDefault(ch: Channel) {
     try { await patch(`/admin/channels/${ch.id}`, { isDefault: true }); notify(`已将「${ch.name}」设为默认渠道`); await load(); }
     catch (e: any) { notify(e.message, 'error'); }
   }
-  async function confirmDelete() {
-    if (!deleting) return;
-    setDeleteBusy(true);
-    try { await del(`/admin/channels/${deleting.id}`); notify(`已删除渠道「${deleting.name}」`); setDeleting(null); await load(); }
-    catch (e: any) { notify(e.message, 'error'); }
-    finally { setDeleteBusy(false); }
-  }
+  const { isAdmin, target: deleting, busy: deleteBusy, requestDelete, cancelDelete, confirmDelete } = useAdminDelete<Channel>({
+    path: (ch) => `/admin/channels/${ch.id}`,
+    successMessage: (ch) => `已删除渠道「${ch.name}」`,
+    onDeleted: async () => { await load(); }
+  });
 
   if (loading) return <div className="page-loading inner"><Spinner size={22}/><span>正在加载 API 渠道…</span></div>;
   return (
@@ -276,7 +280,7 @@ export default function AdminChannels() {
                   {!ch.isDefault && ch.enabled && <button type="button" className="btn btn-ghost btn-sm" onClick={() => makeDefault(ch)}><Star size={14}/>设为默认</button>}
                   <button type="button" className="btn btn-secondary btn-sm" onClick={() => test(ch)} disabled={testBusy === ch.id}>{testBusy === ch.id ? <Spinner size={14}/> : <Zap size={14}/>}测试连接</button>
                   <button type="button" className="btn btn-primary btn-sm" onClick={() => openEdit(ch)}><Settings2 size={14}/>编辑配置</button>
-                  <button type="button" className="icon-btn soft danger-hover" onClick={() => setDeleting(ch)} title="删除渠道"><Trash2 size={15}/></button>
+                  {isAdmin && <button type="button" className="icon-btn soft danger-hover" onClick={() => requestDelete(ch)} title="删除渠道（仅管理员）" aria-label={`删除渠道 ${ch.name}`}><Trash2 size={15}/></button>}
                 </div>
               </div>
               <div className="channel-card-meta">
@@ -318,7 +322,7 @@ export default function AdminChannels() {
             <Field label="API Key" required={!editing && form.provider !== 'demo'} hint={editing ? `当前已保存：${editing.apiKeyHint || '未配置'}；留空表示不修改` : '只保存在服务端，不返回给浏览器'}>
               <div className="input-with-action">
                 <input className="input mono-input" type={showKey ? 'text' : 'password'} autoComplete="off" value={form.apiKey} onChange={(e) => setForm((f) => ({ ...f, apiKey: e.target.value, clearApiKey: false }))} placeholder={form.provider === 'demo' ? '本地演示通道无需 Key' : editing?.hasApiKey ? '留空保持当前 Key；输入新值则替换' : 'sk-...'} disabled={form.provider === 'demo'}/>
-                <button type="button" className="input-tail-btn" onClick={() => setShowKey((v) => !v)}><Eye size={16}/></button>
+                <button type="button" className="input-tail-btn" onClick={() => setShowKey((v) => !v)} aria-label={showKey ? '隐藏 API Key' : '显示 API Key'}><Eye size={16}/></button>
               </div>
               {editing?.hasApiKey && form.provider !== 'demo' && <label className="clear-key-check"><input type="checkbox" checked={form.clearApiKey} onChange={(e) => setForm((f) => ({ ...f, clearApiKey: e.target.checked, apiKey: e.target.checked ? '' : f.apiKey }))}/>清除已保存的 API Key</label>}
             </Field>
@@ -356,7 +360,7 @@ export default function AdminChannels() {
           </div>
         </div>
       </Modal>
-      <ConfirmDialog open={Boolean(deleting)} title="删除 API 渠道" description={<>确定删除「{deleting?.name}」吗？该渠道的 API Key 与模型配置会一并删除，历史任务不受影响，但进行中的任务将失败并退回算力。</>} confirmText="确认删除" loading={deleteBusy} onClose={() => setDeleting(null)} onConfirm={confirmDelete}/>
+      {isAdmin && <ConfirmDialog open={Boolean(deleting)} title="删除 API 渠道" description={<>确定删除「{deleting?.name}」吗？该渠道的 API Key 与模型配置会一并删除，历史任务不受影响，但进行中的任务将失败并退回算力。</>} confirmText="确认删除" loading={deleteBusy} onClose={cancelDelete} onConfirm={confirmDelete}/>}
     </div>
   );
 }

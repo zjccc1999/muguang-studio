@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type DependencyList } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DependencyList } from 'react';
 import { startVisibilityPolling, type PollingFlight, type PollingOptions } from './components/polling';
 
 export function useDebounced<T>(value: T, delay = 350): T {
@@ -41,14 +41,11 @@ export function usePolling(callback: (signal: AbortSignal) => void | Promise<voi
   }, [delay, options.immediate, ...dependencies]);
 }
 
-export function useInterval(callback: () => void | Promise<void>, delay: number | null) {
-  usePolling(callback, delay);
-}
-
-export function useDocumentTitle(title: string) {
-  useEffect(() => {
-    const prev = document.title;
-    if (title) document.title = `${title} · 幕光 AI`;
-    return () => { document.title = prev; };
-  }, [title]);
+// Monotonic ticket shared by debounced effects, manual refreshes and polling so a
+// slow response can never overwrite a newer filter or project.
+export function useRequestSeq() {
+  const sequence = useRef(0);
+  const begin = useCallback(() => ++sequence.current, []);
+  const isLatest = useCallback((ticket: number) => ticket === sequence.current, []);
+  return useMemo(() => ({ begin, isLatest }), [begin, isLatest]);
 }

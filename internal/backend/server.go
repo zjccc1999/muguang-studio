@@ -61,8 +61,8 @@ type App struct {
 	wg        sync.WaitGroup
 	cancel    context.CancelFunc
 
-	assetThumbMu   sync.Mutex
-	assetThumbOnce sync.Once
+	assetThumbStripes [64]sync.Mutex
+	assetThumbOnce    sync.Once
 }
 
 // Row is a decoded SQLite row with JSON-friendly values.
@@ -319,13 +319,36 @@ func (a *App) migrate() error {
 		}
 	}
 	_, err = a.DB.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_uuid ON users(uuid)")
-	return err
+	if err != nil {
+		return err
+	}
+	// Idempotent hot-path indexes for existing databases (schema.sql covers new
+	// installs); verified with EXPLAIN QUERY PLAN to remove TEMP B-TREE sorts on
+	// task lists, worker dispatch, asset browsing and script-run queues.
+	indexes := []string{
+		"CREATE INDEX IF NOT EXISTS idx_generations_shot_created ON generations(shot_id, created_at)",
+		"CREATE INDEX IF NOT EXISTS idx_generations_status_created ON generations(status, created_at)",
+		"CREATE INDEX IF NOT EXISTS idx_generations_status_updated ON generations(status, updated_at)",
+		"CREATE INDEX IF NOT EXISTS idx_image_generations_status_created ON image_generations(status, created_at)",
+		"CREATE INDEX IF NOT EXISTS idx_image_generations_status_updated ON image_generations(status, updated_at)",
+		"CREATE INDEX IF NOT EXISTS idx_assets_project_order ON assets(project_id, is_system DESC, created_at DESC)",
+		"CREATE INDEX IF NOT EXISTS idx_assets_order ON assets(is_system DESC, created_at DESC)",
+		"CREATE INDEX IF NOT EXISTS idx_assets_category ON assets(category)",
+		"CREATE INDEX IF NOT EXISTS idx_script_runs_status_created ON script_runs(status, created_at)",
+	}
+	for _, stmt := range indexes {
+		if _, err := a.DB.Exec(stmt); err != nil {
+			return fmt.Errorf("apply index: %w", err)
+		}
+	}
+	return nil
 }
 
 func (a *App) Close() error {
 	a.mu.Lock()
 	a.closing = true
 	a.mu.Unlock()
+	wkDropState(a)
 	if a.cancel != nil {
 		a.cancel()
 	}

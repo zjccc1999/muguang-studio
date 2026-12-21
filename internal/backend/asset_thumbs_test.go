@@ -20,6 +20,69 @@ import (
 	"time"
 )
 
+func thumbsLargestUpload(b *testing.B) []byte {
+	b.Helper()
+	dir := filepath.Join("..", "..", "runtime", "storage", "uploads")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		b.Skipf("runtime uploads not readable: %v", err)
+	}
+	var best string
+	var bestSize int64
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		switch strings.ToLower(filepath.Ext(entry.Name())) {
+		case ".png", ".jpg", ".jpeg":
+		default:
+			continue
+		}
+		info, err := entry.Info()
+		if err == nil && info.Size() > bestSize {
+			best, bestSize = filepath.Join(dir, entry.Name()), info.Size()
+		}
+	}
+	if best == "" {
+		b.Skip("no large image uploads available")
+	}
+	data, err := os.ReadFile(best)
+	if err != nil {
+		b.Fatalf("read upload: %v", err)
+	}
+	return data
+}
+
+// BenchmarkMediaWriteThumbRealUpload measures the asset thumbnail pipeline on
+// the largest real upload available (read-only). Skipped when runtime data is absent.
+func BenchmarkMediaWriteThumbRealUpload(b *testing.B) {
+	data := thumbsLargestUpload(b)
+	dst := filepath.Join(b.TempDir(), "thumb.jpg")
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = os.Remove(dst)
+		if !mediaWriteThumb(data, dst) {
+			b.Fatal("mediaWriteThumb failed on real upload")
+		}
+	}
+}
+
+// BenchmarkProvScaleDownRealUpload measures the generated-image thumbnail
+// scaler (provScaleDown) on the largest real upload available (read-only).
+func BenchmarkProvScaleDownRealUpload(b *testing.B) {
+	data := thumbsLargestUpload(b)
+	img, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		b.Fatalf("decode upload: %v", err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = provScaleDown(img, 512)
+	}
+}
+
 func thumbsTestPNG(t *testing.T, w, h int) []byte {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))

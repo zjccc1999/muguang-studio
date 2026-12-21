@@ -582,7 +582,7 @@ func TestModelCatalogSeedanceSubmitRouting(t *testing.T) {
 		}
 	})
 
-	t.Run("muse auto size and default duration ten", func(t *testing.T) {
+	t.Run("muse2 uses its own v2 contract instead of v1 prefix match", func(t *testing.T) {
 		var captured []catalogCapturedRequest
 		ts := catalogStubSubmitServer(t, `{"data":{"task_id":"muse_task_2"}}`, &captured)
 		channel := Row{"provider": "seedance", "base_url": ts.URL}
@@ -602,14 +602,125 @@ func TestModelCatalogSeedanceSubmitRouting(t *testing.T) {
 			t.Fatalf("muse2 request wrong: %+v", captured)
 		}
 		body := captured[0].Body
-		if body["size"] != "auto" {
-			t.Fatalf("muse2 size = %v, want auto", body["size"])
+		if body["model"] != "zhenzhen-video-muse2" || body["prompt"] != "gentle pan" {
+			t.Fatalf("muse2 model/prompt wrong: %v", body)
+		}
+		if body["size"] != "auto" || body["resolution"] != "720p" || body["audio"] != true || toFloat(body["n"], 0) != 1 {
+			t.Fatalf("muse2 size/resolution/audio/n wrong: %v", body)
 		}
 		if toFloat(body["duration"], 0) != 10 {
 			t.Fatalf("muse2 default duration = %v, want 10", body["duration"])
 		}
-		if body["model"] != "zhenzhen-video-muse2" {
-			t.Fatalf("muse2 model = %v", body["model"])
+		if body["generation_type"] != "reference" {
+			t.Fatalf("muse2 generation_type = %v, want reference", body["generation_type"])
+		}
+		imgs, _ := body["images"].([]any)
+		if len(imgs) != 1 || imgs[0] != "https://example.com/a.png" {
+			t.Fatalf("muse2 images = %v", body["images"])
+		}
+		if _, has := body["metadata"]; has {
+			t.Fatalf("muse2 body must not contain metadata: %v", body)
+		}
+	})
+
+	t.Run("muse2 duration range 4-30 and 21:9 ratio", func(t *testing.T) {
+		for _, tc := range []struct {
+			duration any
+			want     float64
+		}{{2, 4}, {4, 4}, {20, 20}, {30, 30}, {45, 30}, {nil, 10}} {
+			var captured []catalogCapturedRequest
+			ts := catalogStubSubmitServer(t, `{"task_id":"muse2_dur"}`, &captured)
+			channel := Row{"provider": "seedance", "base_url": ts.URL}
+			model := map[string]any{"id": "zhenzhen-video-muse2"}
+			extra := map[string]any{"ratio": "21:9"}
+			if tc.duration != nil {
+				extra["duration"] = tc.duration
+			}
+			payload := map[string]any{"mode": "text", "prompt": "waves", "ratio": extra["ratio"]}
+			if tc.duration != nil {
+				payload["duration"] = tc.duration
+			}
+			if _, err := provSubmitSeedance(ctx, client, app, channel, "sk-test", model, payload); err != nil {
+				t.Fatalf("submit muse2 duration=%v: %v", tc.duration, err)
+			}
+			if len(captured) != 1 {
+				t.Fatalf("duration=%v requests = %d, want 1", tc.duration, len(captured))
+			}
+			body := captured[0].Body
+			if got := toFloat(body["duration"], 0); got != tc.want {
+				t.Fatalf("duration=%v -> body duration=%v, want %v", tc.duration, body["duration"], tc.want)
+			}
+			if body["size"] != "21:9" {
+				t.Fatalf("muse2 size = %v, want 21:9", body["size"])
+			}
+			if _, has := body["images"]; has || body["generation_type"] != nil {
+				t.Fatalf("muse2 text mode must omit images/generation_type: %v", body)
+			}
+		}
+	})
+
+	t.Run("muse2 unsupported ratio degrades to auto", func(t *testing.T) {
+		var captured []catalogCapturedRequest
+		ts := catalogStubSubmitServer(t, `{"task_id":"muse2_ratio"}`, &captured)
+		channel := Row{"provider": "seedance", "base_url": ts.URL}
+		payload := map[string]any{"mode": "text", "prompt": "waves", "ratio": "5:4"}
+		if _, err := provSubmitSeedance(ctx, client, app, channel, "sk-test", map[string]any{"id": "zhenzhen-video-muse2"}, payload); err != nil {
+			t.Fatalf("submit muse2 odd ratio: %v", err)
+		}
+		if len(captured) != 1 || captured[0].Body["size"] != "auto" {
+			t.Fatalf("muse2 odd ratio body = %+v, want size auto", captured)
+		}
+	})
+
+	t.Run("muse2 rejects 11 references, video/audio refs, first_last and empty prompt", func(t *testing.T) {
+		var captured []catalogCapturedRequest
+		ts := catalogStubSubmitServer(t, `{"task_id":"never"}`, &captured)
+		channel := Row{"provider": "seedance", "base_url": ts.URL}
+		model := map[string]any{"id": "zhenzhen-video-muse2"}
+		refs := make([]map[string]any, 11)
+		for i := range refs {
+			refs[i] = map[string]any{"name": fmt.Sprintf("%d.png", i), "mediaType": "image", "url": fmt.Sprintf("https://example.com/%d.png", i)}
+		}
+		_, err := provSubmitSeedance(ctx, client, app, channel, "sk-test", model, catalogSubmitPayload("omniref", "x", nil, refs...))
+		catalogWantProviderErr(t, err, 400, "Muse Video 2 最多支持 10 张参考图")
+		_, err = provSubmitSeedance(ctx, client, app, channel, "sk-test", model,
+			catalogSubmitPayload("omniref", "x", nil, map[string]any{"name": "clip.mp4", "mediaType": "video", "url": "https://example.com/clip.mp4"}))
+		catalogWantProviderErr(t, err, 400, "Muse Video 2 仅支持图片参考")
+		_, err = provSubmitSeedance(ctx, client, app, channel, "sk-test", model,
+			catalogSubmitPayload("first_last", "x", nil, map[string]any{"name": "a.png", "mediaType": "image", "url": "https://example.com/a.png"}))
+		catalogWantProviderErr(t, err, 400, "Muse Video 2 不支持首尾帧模式")
+		_, err = provSubmitSeedance(ctx, client, app, channel, "sk-test", model, map[string]any{"mode": "text", "prompt": "   "})
+		catalogWantProviderErr(t, err, 400, "Muse Video 2 提示词不能为空")
+		if len(captured) != 0 {
+			t.Fatalf("invalid muse2 requests must not hit the server, got %d", len(captured))
+		}
+	})
+
+	t.Run("muse2 accepts ten references and maps queued status", func(t *testing.T) {
+		var captured []catalogCapturedRequest
+		ts := catalogStubSubmitServer(t, `{"id":"muse2_ok","status":"QUEUED"}`, &captured)
+		channel := Row{"provider": "seedance", "base_url": ts.URL}
+		model := map[string]any{"id": "zhenzhen-video-muse2"}
+		refs := make([]map[string]any, 10)
+		for i := range refs {
+			refs[i] = map[string]any{"name": fmt.Sprintf("%d.png", i), "mediaType": "image", "url": fmt.Sprintf("https://example.com/%d.png", i)}
+		}
+		res, err := provSubmitSeedance(ctx, client, app, channel, "sk-test", model, catalogSubmitPayload("omniref", "x", map[string]any{"duration": 30, "ratio": "16:9"}, refs...))
+		if err != nil {
+			t.Fatalf("submit muse2 ten refs: %v", err)
+		}
+		if res.ProviderTaskID != "muse2_ok" || res.Status != "queued" {
+			t.Fatalf("muse2 result = %+v, want task muse2_ok queued", res)
+		}
+		if len(captured) != 1 {
+			t.Fatalf("muse2 ten refs requests = %d, want 1", len(captured))
+		}
+		body := captured[0].Body
+		if imgs, _ := body["images"].([]any); len(imgs) != 10 {
+			t.Fatalf("muse2 images len = %d, want 10", len(imgs))
+		}
+		if body["generation_type"] != "reference" || body["size"] != "16:9" || toFloat(body["duration"], 0) != 30 {
+			t.Fatalf("muse2 ten-ref body wrong: %v", body)
 		}
 	})
 

@@ -2,12 +2,12 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
-  AlertCircle, ArrowLeft, ArrowRight, AtSign, AudioLines, Check, ChevronRight, CirclePlus, Clock3, Copy,
-  Download, FileText, Film, FolderOpen, Image as ImageIcon, Images, Info, Layers3, LoaderCircle,
-  Maximize2, Pencil, Play, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, Sparkles, SquarePen, Trash2,
+  AlertCircle, ArrowLeft, ArrowRight, AtSign, AudioLines, Check, ChevronRight, Clock3, Copy,
+  Download, FileText, Film, FolderOpen, Image as ImageIcon, Images, Info, Layers3,
+  Maximize2, Play, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, Sparkles, Trash2,
   UploadCloud, Video, WandSparkles, X
 } from 'lucide-react';
-import { api, del, patch, post } from '../api';
+import { api, patch, post } from '../api';
 import { useApp } from '../context';
 import { usePolling } from '../hooks';
 import {
@@ -15,15 +15,16 @@ import {
 } from '../constants';
 import type { Asset, AssetRef, Channel, Episode, Generation, ProjectDetail, PromptTemplate, Shot, VideoModel } from '../types';
 import {
-  aspectCss, categoryLabel, copyText, creditsToYuan, formatCredits, formatDateTime, formatDuration,
-  isActiveStatus, previewWidth, shortPrompt, statusLabel, timeAgo
+  aspectCss, categoryLabel, copyText, creditsToYuan, formatDateTime, isActiveStatus, previewWidth, statusLabel, timeAgo
 } from '../utils';
 import { AssetThumb, Waveform } from '../components/AssetThumb';
 import {
-  Avatar, ConfirmDialog, EmptyState, Modal, ProgressRing, SelectMenu, Spinner, StatusPill
+  ConfirmDialog, EmptyState, Modal, ProgressRing, SelectMenu, Spinner
 } from '../components/ui';
 import { StylePickerModal, applyPresetToPrompt } from '../components/StylePicker';
 import { ReferenceLightbox, type LightboxItem } from '../components/ReferenceLightbox';
+import { MAX_STUDIO_REFS, RefMedia, assetToRef, mergeRefs, normalizeRef, refOriginalSrc, refThumbSrc } from '../components/studio/refMedia';
+import { useAdminDelete } from '../components/useAdminDelete';
 import { STYLE_PRESETS, type StylePreset } from '../stylePresets';
 import '../styles/studio-refs.css';
 
@@ -58,30 +59,6 @@ interface FormState {
   lastRef: AssetRef | null;
 }
 
-function normalizeRef(ref: AssetRef | null | undefined): AssetRef | null {
-  if (!ref || typeof ref !== 'object') return null;
-  const filePath = ref.filePath || ref.url || '';
-  return { ...ref, filePath, url: ref.url || filePath };
-}
-
-function assetToRef(asset: Asset): AssetRef {
-  return {
-    assetId: asset.id, name: asset.name, mediaType: asset.type, category: asset.category,
-    filePath: asset.filePath, url: asset.filePath, thumbPath: asset.thumbPath || '', mime: asset.mime, size: asset.size
-  };
-}
-
-// 网格/缩略图优先走 512px JPEG；老素材在补图完成前按 assetId 推导，404 时由 RefMedia 回退到原图。
-function refThumbSrc(ref: AssetRef): string {
-  if (ref.thumbPath) return ref.thumbPath;
-  if (ref.assetId && ref.mediaType !== 'audio') return `/media/thumbs/asset_${ref.assetId}.jpg`;
-  return ref.url || ref.filePath || '';
-}
-
-function refOriginalSrc(ref: AssetRef): string {
-  return ref.url || ref.filePath || '';
-}
-
 // 参与预览区/历史/提交按钮渲染的字段指纹：轮询结果指纹相同就跳过 setState，避免整页每 2.5s 重渲染。
 function generationListSignature(list: Generation[]): string {
   let sig = '';
@@ -91,37 +68,6 @@ function generationListSignature(list: Generation[]): string {
     sig += `${g.id}~${g.status}~${g.progress}~${g.stage}~${g.updatedAt}~${g.completedAt || ''}~${g.thumbUrl || ''}~${g.videoUrl || ''}~${g.errorMessage || ''}~${g.elapsedMs ?? ''}~${logs.length}~${last ? `${last.at}:${last.message}` : ''}||`;
   }
   return sig;
-}
-
-// 引用素材/首尾帧的媒体缩略图：先缩略图，失败一次后回退原图，再失败显示类型图标，永不出现裂图。
-function RefMediaInner({ item, iconSize = 16, loading = 'lazy', alt = '' }: { item: AssetRef; iconSize?: number; loading?: 'lazy' | 'eager'; alt?: string }) {
-  const isImage = item.mediaType !== 'video' && item.mediaType !== 'audio';
-  const original = refOriginalSrc(item);
-  const initialSrc = isImage
-    ? refThumbSrc(item)
-    : (item.mediaType === 'video' && item.thumbPath ? item.thumbPath : '');
-  const [src, setSrc] = useState(initialSrc);
-  if (!src) {
-    return isImage ? <ImageIcon size={iconSize}/> : item.mediaType === 'video' ? <Film size={iconSize}/> : <AudioLines size={iconSize}/>;
-  }
-  return (
-    <img
-      src={src}
-      alt={alt}
-      loading={loading}
-      decoding="async"
-      draggable={false}
-      onError={() => {
-        if (isImage && original && src !== original) { setSrc(original); return; }
-        setSrc('');
-      }}
-    />
-  );
-}
-
-function RefMedia({ item, iconSize = 16, loading = 'lazy', alt = '' }: { item: AssetRef; iconSize?: number; loading?: 'lazy' | 'eager'; alt?: string }) {
-  const mediaKey = `${item.assetId || ''}|${item.mediaType || ''}|${item.thumbPath || ''}|${item.url || ''}|${item.filePath || ''}`;
-  return <RefMediaInner key={mediaKey} item={item} iconSize={iconSize} loading={loading} alt={alt}/>;
 }
 
 function buildForm(shot: Shot, channels: Channel[], cfg: typeof FALLBACK_CFG): FormState {
@@ -151,7 +97,7 @@ function buildForm(shot: Shot, channels: Channel[], cfg: typeof FALLBACK_CFG): F
     prompt: shot.prompt || '',
     negativePrompt: shot.negativePrompt || '',
     voice: '',
-    references: (shot.references || []).map(normalizeRef).filter(Boolean) as AssetRef[],
+    references: ((shot.references || []).map(normalizeRef).filter(Boolean) as AssetRef[]).slice(0, MAX_STUDIO_REFS),
     firstRef: normalizeRef(shot.firstRef),
     lastRef: normalizeRef(shot.lastRef)
   };
@@ -187,12 +133,15 @@ function clampDuration(value: number, model: VideoModel | null, fallback = 5): n
 
 function shotPatchFromForm(f: FormState) {
   return {
-    title: f.title, prompt: f.prompt, negativePrompt: f.negativePrompt, mode: f.mode, ratio: f.ratio,
+    // Empty titles are rejected by the API; keep autosave alive while the field is being cleared.
+    title: f.title.trim().slice(0, 50) || '未命名片段',
+    prompt: f.prompt, negativePrompt: f.negativePrompt, mode: f.mode, ratio: f.ratio,
     duration: f.duration, resolution: f.resolution, channelId: f.channelId, modelKey: f.modelKey,
     voice: '',
-    references: f.mode === 'first_last' ? [] : f.references,
-    firstRef: f.mode === 'first_last' ? f.firstRef : null,
-    lastRef: f.mode === 'first_last' ? f.lastRef : null
+    // Persist all three buckets regardless of the active mode, so switching modes never wipes saved refs/frames.
+    references: f.references,
+    firstRef: f.firstRef,
+    lastRef: f.lastRef
   };
 }
 
@@ -200,7 +149,7 @@ const MODE_ICONS: Record<string, any> = { omniref: Layers3, first_last: Images, 
 
 const PickerItemCard = memo(function PickerItemCard({ asset, selected, onToggle }: { asset: Asset; selected: boolean; onToggle: (asset: Asset) => void }) {
   return (
-    <button type="button" className={`picker-item ${selected ? 'is-selected' : ''}`} onClick={() => onToggle(asset)}>
+    <button type="button" className={`picker-item ${selected ? 'is-selected' : ''}`} aria-pressed={selected} onClick={() => onToggle(asset)}>
       <AssetThumb asset={asset} showType={false}/>
       <span className="picker-check">{selected && <Check size={14}/>}</span>
       <div className="picker-item-info"><strong>{asset.name}</strong><span>{categoryLabel(asset.category)} · {asset.type === 'image' ? '图片' : asset.type === 'video' ? '视频' : '音频'}</span></div>
@@ -257,16 +206,13 @@ export default function StudioPage() {
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [templateSearch, setTemplateSearch] = useState('');
   const [templateCategory, setTemplateCategory] = useState('全部');
-  const [episodeModal, setEpisodeModal] = useState<null | { type: 'add' | 'rename' | 'delete'; episode?: Episode }>(null);
-  const [episodeTitle, setEpisodeTitle] = useState('');
-  const [episodeBusy, setEpisodeBusy] = useState(false);
-  const [shotDelete, setShotDelete] = useState<Shot | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [addingShot, setAddingShot] = useState(false);
   const [uploadingRef, setUploadingRef] = useState(false);
 
   const dirtyRef = useRef(false);
   const generationBusyRef = useRef(false);
   const duplicateBusyRef = useRef(false);
+  const addShotBusyRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
   const saveFlightsRef = useRef(new Map<number, Promise<void>>());
   const draftVersionsRef = useRef<Record<number, number>>({});
@@ -281,10 +227,27 @@ export default function StudioPage() {
   const gensRefreshBusyRef = useRef(false);
   const lastGenerationSigRef = useRef('');
   const completionRefreshedRef = useRef(true);
+  const pendingGensRef = useRef(new Map<string, Generation>());
+  const pickerReqRef = useRef(0);
+
+  // Admin-only deletions share the app-wide contract: hidden for creators, role re-checked on confirm, synchronous busy guard.
+  const shotDeletion = useAdminDelete<Shot>({
+    path: (shot) => `/shots/${shot.id}`,
+    successMessage: () => '片段已删除',
+    onDeleted: async (shot) => {
+      delete shotDraftsRef.current[shot.id];
+      const d = await api<ProjectDetail>(`/projects/${projectId}`);
+      // If the shot being edited survived, stay on it instead of jumping to the first shot of the episode.
+      const activeStillExists = d.episodes.some((e) => e.shots.some((s) => s.id === activeShotIdRef.current));
+      const firstRemaining = d.episodes.find((e) => e.id === shot.episodeId)?.shots[0];
+      applyLoadedDetail(d, channels, activeStillExists ? activeShotIdRef.current ?? undefined : firstRemaining?.id, shot.episodeId);
+    },
+  });
 
   useEffect(() => { activeShotIdRef.current = activeShotId; }, [activeShotId]);
   useEffect(() => { activeEpisodeIdRef.current = activeEpisodeId; }, [activeEpisodeId]);
   useEffect(() => { setLightbox(null); }, [activeShotId]);
+  useEffect(() => { setMentionQuery(null); }, [form.mode, activeShotId]);
   useEffect(() => {
     setLightbox((prev) => (prev && ((prev.kind === 'refs' && form.mode !== 'omniref') || (prev.kind === 'frames' && form.mode !== 'first_last')) ? null : prev));
   }, [form.mode]);
@@ -330,31 +293,51 @@ export default function StudioPage() {
     });
   }, [durationSyncKey, form.duration]);
 
-  function applyLoadedDetail(d: ProjectDetail, chs: Channel[], preferredShotId?: number, preferredEpisodeId?: number) {
+  function applyLoadedDetail(d: ProjectDetail, chs: Channel[], preferredShotId?: number, preferredEpisodeId?: number, cfgOverride: typeof FALLBACK_CFG = cfg) {
+    if (saveTimerRef.current !== null) { window.clearTimeout(saveTimerRef.current); saveTimerRef.current = null; }
     setDetail(d);
     let ep: Episode | undefined;
     if (preferredShotId) {
       ep = d.episodes.find((e) => e.shots.some((s) => s.id === preferredShotId));
     }
     if (!ep && preferredEpisodeId) ep = d.episodes.find((e) => e.id === preferredEpisodeId);
-    if (!ep) ep = d.episodes.find((e) => e.shots.some((s) => s.status === 'generating')) || d.episodes[0];
-    if (!ep) return;
-    const shot = (preferredShotId ? ep.shots.find((s) => s.id === preferredShotId) : null) || ep.shots[0];
-    if (!shot) return;
-    const merged = { ...shot, ...(shotDraftsRef.current[shot.id] || {}) };
+    if (!ep) {
+      ep = d.episodes.find((e) => e.shots.some((s) => s.status === 'generating'))
+        || d.episodes.find((e) => e.shots.length > 0)
+        || d.episodes[0];
+    }
+    if (!ep) {
+      setActiveEpisodeId(null);
+      setActiveShotId(null);
+      activeShotIdRef.current = null;
+      activeEpisodeIdRef.current = null;
+      return;
+    }
     setActiveEpisodeId(ep.id);
+    activeEpisodeIdRef.current = ep.id;
+    const shot = (preferredShotId ? ep.shots.find((s) => s.id === preferredShotId) : null) || ep.shots[0];
+    if (!shot) {
+      setActiveShotId(null);
+      activeShotIdRef.current = null;
+      return;
+    }
+    const draft = shotDraftsRef.current[shot.id];
+    const merged = { ...shot, ...(draft || {}) };
     setActiveShotId(shot.id);
     activeShotIdRef.current = shot.id;
-    activeEpisodeIdRef.current = ep.id;
-    setForm(buildForm(merged, chs, cfg));
-    dirtyRef.current = false;
-    setSaveState('saved');
+    setForm(buildForm(merged, chs, cfgOverride));
+    // A leftover draft means an earlier save failed or was interrupted; keep it dirty so autosave retries it.
+    dirtyRef.current = Boolean(draft);
+    setSaveState(draft ? 'saving' : 'saved');
     setPromptError(false);
+    setLightbox(null);
+    setAppliedStyleId(null);
   }
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
+    setNotFound(false);
     Promise.all([
       api<ProjectDetail>(`/projects/${projectId}`),
       api<{ channels: Channel[]; defaultChannelId: number | null }>('/channels')
@@ -363,7 +346,8 @@ export default function StudioPage() {
       const videoChannels = ch.channels.map((c) => ({ ...c, models: c.models.filter((m) => (m.kind || 'video') === 'video') })).filter((c) => c.models.length > 0);
       setChannels(videoChannels);
       setDefaultChannelId(ch.defaultChannelId);
-      applyLoadedDetail(d, videoChannels, undefined, routeEpisodeId || undefined);
+      // The /channels response is the server's current default channel; prefer it over a possibly stale config snapshot.
+      applyLoadedDetail(d, videoChannels, undefined, routeEpisodeId || undefined, { ...cfg, defaultChannelId: ch.defaultChannelId ?? cfg.defaultChannelId });
     }).catch((e) => {
       if (!alive) return;
       if (e.status === 404) setNotFound(true); else notify(e.message, 'error');
@@ -371,36 +355,44 @@ export default function StudioPage() {
     return () => { alive = false; };
   }, [projectId, routeEpisodeId]);
 
-  async function refreshDetail() {
+  const refreshDetail = useCallback(async () => {
     try {
       const d = await api<ProjectDetail>(`/projects/${projectId}`);
       setDetail(d);
     } catch {}
-  }
+  }, [projectId]);
 
-  // 只有指纹变化才真正 setGenerations；返回值表示是否写入了新列表。
-  function applyGenerations(next: Generation[], force = false): boolean {
-    const sig = generationListSignature(next);
-    if (!force && sig === lastGenerationSigRef.current) return false;
-    lastGenerationSigRef.current = sig;
-    setGenerations(next);
-    return true;
-  }
+  // 合并「刚提交、尚未出现在列表响应里」的本地任务；只有指纹变化才真正 setGenerations。始终返回当前有效列表。
+  const applyGenerations = useCallback((next: Generation[], force = false): Generation[] => {
+    const fetched = next || [];
+    const seen = new Set(fetched.map((g) => g.id));
+    const pending = pendingGensRef.current;
+    for (const id of Array.from(pending.keys())) if (seen.has(id)) pending.delete(id);
+    const extra = Array.from(pending.values()).filter((g) => !seen.has(g.id));
+    const merged = extra.length ? [...extra, ...fetched] : fetched;
+    const sig = generationListSignature(merged);
+    if (force || sig !== lastGenerationSigRef.current) {
+      lastGenerationSigRef.current = sig;
+      setGenerations(merged);
+    }
+    return merged;
+  }, []);
 
   // load generations on shot change
   useEffect(() => {
     if (!activeShotId) return;
     let alive = true;
     setGenerations([]);
+    pendingGensRef.current.clear();
     lastGenerationSigRef.current = '';
     completionRefreshedRef.current = true;
     setPreviewId(null);
     setGensLoading(true);
     api<{ generations: Generation[] }>(`/shots/${activeShotId}/generations`).then((res) => {
       if (!alive) return;
-      applyGenerations(res.generations, true);
-      completionRefreshedRef.current = !res.generations.some((g) => isActiveStatus(g.status));
-      setPreviewId(res.generations[0]?.id || null);
+      const list = applyGenerations(res.generations, true);
+      completionRefreshedRef.current = !list.some((g) => isActiveStatus(g.status));
+      setPreviewId(list[0]?.id || null);
     }).catch(() => {}).finally(() => { if (alive) setGensLoading(false); });
     return () => { alive = false; };
   }, [activeShotId]);
@@ -411,8 +403,8 @@ export default function StudioPage() {
     if (!shotId) return;
     const res = await api<{ generations: Generation[] }>(`/shots/${shotId}/generations`, { signal });
     if (signal.aborted || activeShotIdRef.current !== shotId) return;
-    applyGenerations(res.generations);
-    const hasActive = res.generations.some((g) => isActiveStatus(g.status));
+    const list = applyGenerations(res.generations);
+    const hasActive = list.some((g) => isActiveStatus(g.status));
     if (hasActive) completionRefreshedRef.current = false;
     else if (!completionRefreshedRef.current) {
       completionRefreshedRef.current = true;
@@ -422,7 +414,7 @@ export default function StudioPage() {
   }, activeShotId && anyActive ? 2500 : null, [activeShotId]);
 
   // 手动刷新：只重新读取生成状态，不打断正在跑的任务。
-  async function refreshGenerations() {
+  const refreshGenerations = useCallback(async () => {
     const shotId = activeShotIdRef.current;
     if (!shotId || gensRefreshBusyRef.current) return;
     gensRefreshBusyRef.current = true;
@@ -430,10 +422,9 @@ export default function StudioPage() {
     try {
       const res = await api<{ generations: Generation[] }>(`/shots/${shotId}/generations`);
       if (activeShotIdRef.current !== shotId) return;
-      const next = res.generations || [];
-      applyGenerations(next);
-      setPreviewId((prev) => next.some((g) => g.id === prev) ? prev : (next[0]?.id || null));
-      const hasActive = next.some((g) => isActiveStatus(g.status));
+      const list = applyGenerations(res.generations || []);
+      setPreviewId((prev) => list.some((g) => g.id === prev) ? prev : (list[0]?.id || null));
+      const hasActive = list.some((g) => isActiveStatus(g.status));
       completionRefreshedRef.current = hasActive;
       if (!hasActive) { refreshDetail(); refreshUser(); }
     } catch (e: any) {
@@ -442,7 +433,7 @@ export default function StudioPage() {
       gensRefreshBusyRef.current = false;
       setRefreshingGens(false);
     }
-  }
+  }, [applyGenerations, notify, refreshDetail, refreshUser]);
 
   function saveShotDraft(shotId: number, snapshot: any, version: number): Promise<void> {
     const previous = saveFlightsRef.current.get(shotId) || Promise.resolve();
@@ -482,7 +473,20 @@ export default function StudioPage() {
     return () => { if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current); saveTimerRef.current = null; };
   }, [form, activeShotId]);
 
-  function updateForm(patchFields: Partial<FormState>) {
+  // Flush a pending debounce when leaving the page through a plain link/browser back (unmount) so edits are not lost.
+  useEffect(() => () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const shotId = activeShotIdRef.current;
+    if (!shotId || (!dirtyRef.current && !shotDraftsRef.current[shotId])) return;
+    const snapshot = shotDraftsRef.current[shotId] || shotPatchFromForm(formRef.current);
+    const version = draftVersionsRef.current[shotId] || 0;
+    saveShotDraft(shotId, snapshot, version).catch(() => {});
+  }, []);
+
+  const updateForm = useCallback((patchFields: Partial<FormState>) => {
     const shotId = activeShotIdRef.current;
     if (shotId) draftVersionsRef.current[shotId] = (draftVersionsRef.current[shotId] || 0) + 1;
     setForm((prev) => {
@@ -491,7 +495,26 @@ export default function StudioPage() {
       return next;
     });
     dirtyRef.current = true;
-  }
+  }, []);
+
+  const copyPromptToClipboard = useCallback(async (text: string) => {
+    try { await copyText(text); notify('画面描述已复制'); }
+    catch { notify('复制失败，请检查浏览器权限', 'error'); }
+  }, [notify]);
+  const loadGenerationSettings = useCallback((gen: Generation) => {
+    const ch = channels.find((c) => c.id === gen.channelId);
+    const m = ch?.models.find((x) => x.key === gen.modelKey);
+    if (ch && m) {
+      const next = constrainToModel({
+        ...formRef.current, prompt: gen.prompt, negativePrompt: gen.negativePrompt, channelId: ch.id, modelKey: m.key,
+        mode: gen.mode, duration: gen.duration, resolution: gen.resolution, ratio: gen.ratio, voice: ''
+      }, ch, m, cfg);
+      updateForm(next);
+      setAppliedStyleId(null);
+      setMentionQuery(null);
+      notify('已载入该版本的参数与提示词');
+    } else notify('原渠道或模型已不可用，无法载入该版本参数', 'info');
+  }, [channels, cfg, notify, updateForm]);
 
   async function persistNow(): Promise<boolean> {
     const shotId = activeShotIdRef.current;
@@ -511,16 +534,19 @@ export default function StudioPage() {
   function chooseShot(shot: Shot, episodeId = shot.episodeId, fromList?: Channel[]) {
     if (shot.id === activeShotIdRef.current) return;
     persistNow();
-    const merged = { ...shot, ...(shotDraftsRef.current[shot.id] || {}) };
+    const draft = shotDraftsRef.current[shot.id];
+    const merged = { ...shot, ...(draft || {}) };
     setActiveEpisodeId(episodeId);
     setActiveShotId(shot.id);
     activeShotIdRef.current = shot.id;
     activeEpisodeIdRef.current = episodeId;
     const next = buildForm(merged, fromList || channels, cfg);
     setForm(next);
-    dirtyRef.current = false;
-    setSaveState('saved');
+    // Leftover draft on the target shot: keep it dirty so the debounced save retries it.
+    dirtyRef.current = Boolean(draft);
+    setSaveState(draft ? 'saving' : 'saved');
     setPromptError(false);
+    setAppliedStyleId(null);
   }
 
   function handleChannelChange(channelId: number) {
@@ -575,13 +601,18 @@ export default function StudioPage() {
   const submitRefs = (): AssetRef[] => {
     if (form.mode === 'text') return [];
     if (form.mode === 'first_last') {
-      return [form.firstRef, form.lastRef].filter(Boolean).map((r, i) => ({ ...(r as AssetRef), slot: i === 0 ? 'first' : 'last' as 'first' | 'last' }));
+      const refs: AssetRef[] = [];
+      if (form.firstRef) refs.push({ ...form.firstRef, slot: 'first' });
+      if (form.lastRef) refs.push({ ...form.lastRef, slot: 'last' });
+      return refs;
     }
     return form.references;
   };
 
   async function handleGenerate() {
     if (generationBusyRef.current || submitting) return;
+    const shotId = activeShotIdRef.current;
+    if (!shotId) return;
     if (activeShot?.status === 'failed') {
       if (gensLoading) return;
       if (failedGeneration) return handleRetryGeneration(failedGeneration);
@@ -595,6 +626,7 @@ export default function StudioPage() {
       promptRef.current?.focus();
       return;
     }
+    if (form.prompt.trim().length > 8000) { notify('画面描述不能超过 8000 个字符', 'error'); return; }
     if (form.mode === 'omniref' && form.references.length === 0) { notify('全能参考模式至少需要选择一个参考素材', 'error'); return; }
     if (form.mode === 'first_last' && !form.firstRef) { notify('首尾帧模式需要先设置一张首帧图片', 'error'); return; }
     // 以输入框当前文本为准，避免失焦提交与点击生成的时序差导致提交未 clamp 的值。
@@ -602,28 +634,34 @@ export default function StudioPage() {
       durationText.trim() === '' ? Number.NaN : Number(durationText.trim()),
       model, form.duration
     );
+    // Ctrl+Enter skips the input's blur-commit; normalize the field and saved value to what is actually submitted.
+    if (submitDuration !== form.duration) updateForm({ duration: submitDuration });
+    if (durationText !== String(submitDuration)) setDurationText(String(submitDuration));
     setPromptError(false);
     generationBusyRef.current = true;
     setSubmitting(true);
     try {
       const body = {
-        shotId: activeShotId, channelId: channel.id, modelKey: model.key, mode: form.mode,
+        shotId, channelId: channel.id, modelKey: model.key, mode: form.mode,
         prompt: form.prompt.trim(), negativePrompt: form.negativePrompt.trim(),
         duration: submitDuration, resolution: form.resolution, ratio: form.ratio,
         references: submitRefs(), voice: '', options: { generateAudio: true }
       };
       const res = await post<{ generation: Generation }>('/generations', body);
-      completionRefreshedRef.current = false;
-      setGenerations((prev) => {
-        const next = [res.generation, ...prev];
-        lastGenerationSigRef.current = generationListSignature(next);
-        return next;
-      });
-      setPreviewId(res.generation.id);
-      dirtyRef.current = false;
+      // The user may have switched shots while the request was in flight; never prepend into another shot's history.
+      if (activeShotIdRef.current === shotId) {
+        completionRefreshedRef.current = false;
+        pendingGensRef.current.set(res.generation.id, res.generation);
+        setGenerations((prev) => {
+          const next = [res.generation, ...prev.filter((g) => g.id !== res.generation.id)];
+          lastGenerationSigRef.current = generationListSignature(next);
+          return next;
+        });
+        setPreviewId(res.generation.id);
+      }
       setDetail((prev) => prev ? {
         ...prev,
-        episodes: prev.episodes.map((ep) => ({ ...ep, shots: ep.shots.map((s) => s.id === activeShotId ? { ...s, status: 'generating' } : s) }))
+        episodes: prev.episodes.map((ep) => ({ ...ep, shots: ep.shots.map((s) => s.id === shotId ? { ...s, status: 'generating' } : s) }))
       } : prev);
       notify(channel.provider === 'demo' ? '演示渲染已开始，几秒后即可在右侧预览' : `已提交到「${channel.name}」，生成过程会实时同步`);
       refreshUser();
@@ -636,41 +674,47 @@ export default function StudioPage() {
     }
   }
 
-  async function handleRetryGeneration(gen: Generation) {
+  const submitGenerationRetry = useCallback(async (gen: Generation) => {
+    const res = await post<{ generation: Generation }>(`/generations/${gen.id}/retry`);
+    if (activeShotIdRef.current === gen.shotId) {
+      completionRefreshedRef.current = false;
+      pendingGensRef.current.set(res.generation.id, res.generation);
+      setGenerations((prev) => {
+        const next = [res.generation, ...prev.filter((g) => g.id !== res.generation.id)];
+        lastGenerationSigRef.current = generationListSignature(next);
+        return next;
+      });
+      setPreviewId(res.generation.id);
+    }
+    notify('已按相同参数重新提交任务');
+    refreshUser();
+    setDetail((prev) => prev ? { ...prev, episodes: prev.episodes.map((ep) => ({ ...ep, shots: ep.shots.map((s) => s.id === gen.shotId ? { ...s, status: 'generating' } : s) })) } : prev);
+  }, [notify, refreshUser]);
+
+  const handleRetryGeneration = useCallback(async (gen: Generation) => {
     if (generationBusyRef.current) return;
     generationBusyRef.current = true;
     setSubmitting(true);
     try {
-      const res = await post<{ generation: Generation; user?: any }>(`/generations/${gen.id}/retry`);
-      if (activeShotIdRef.current === gen.shotId) {
-        completionRefreshedRef.current = false;
-        setGenerations((prev) => {
-          const next = [res.generation, ...prev];
-          lastGenerationSigRef.current = generationListSignature(next);
-          return next;
-        });
-        setPreviewId(res.generation.id);
-      }
-      notify('已按相同参数重新提交任务');
-      refreshUser();
-      setDetail((prev) => prev ? { ...prev, episodes: prev.episodes.map((ep) => ({ ...ep, shots: ep.shots.map((s) => s.id === gen.shotId ? { ...s, status: 'generating' } : s) })) } : prev);
+      await submitGenerationRetry(gen);
     } catch (e: any) { notify(e.message, 'error'); if (e.status === 402) refreshUser(); }
     finally { generationBusyRef.current = false; setSubmitting(false); }
-  }
+  }, [notify, refreshUser, submitGenerationRetry]);
 
   async function retryFailedShot(shot: Shot) {
     if (generationBusyRef.current) return;
     if (shot.id === activeShotIdRef.current && failedGeneration) { await handleRetryGeneration(failedGeneration); return; }
     generationBusyRef.current = true;
     setSubmitting(true);
-    let failed: Generation | undefined;
     try {
       const res = await api<{ generations: Generation[] }>(`/shots/${shot.id}/generations`);
-      failed = res.generations.find((g) => g.status === 'failed');
-      if (!failed) notify('没有找到可再次生成的失败任务，请进入片段检查', 'info');
-    } catch (error: any) { notify(error.message, 'error'); }
-    finally { generationBusyRef.current = false; setSubmitting(false); }
-    if (failed) await handleRetryGeneration(failed);
+      const failed = res.generations.find((g) => g.status === 'failed');
+      if (!failed) { notify('没有找到可再次生成的失败任务，请进入片段检查', 'info'); return; }
+      await submitGenerationRetry(failed);
+    } catch (error: any) {
+      notify(error.message, 'error');
+      if (error.status === 402) refreshUser();
+    } finally { generationBusyRef.current = false; setSubmitting(false); }
   }
 
   function appendPrompt(text: string) {
@@ -680,20 +724,17 @@ export default function StudioPage() {
   }
 
   // ----- reference handling -----
-  function addRefs(refs: AssetRef[], target: 'refs' | 'first' | 'last' = 'refs') {
-    if (target === 'first') updateForm({ firstRef: refs[0] || null });
-    else if (target === 'last') updateForm({ lastRef: refs[0] || null });
-    else {
-      const existing = new Set(form.references.map((r) => r.assetId || r.url));
-      const merged = [...form.references];
-      for (const r of refs) if (!existing.has(r.assetId || r.url)) { merged.push(r); existing.add(r.assetId || r.url); }
-      updateForm({ references: merged.slice(0, 30) });
-    }
+  function addRefs(refs: AssetRef[], target: 'refs' | 'first' | 'last' = 'refs'): { added: number; overflow: number } {
+    if (target === 'first') { updateForm({ firstRef: refs[0] || null }); return { added: refs[0] ? 1 : 0, overflow: 0 }; }
+    if (target === 'last') { updateForm({ lastRef: refs[0] || null }); return { added: refs[0] ? 1 : 0, overflow: 0 }; }
+    const result = mergeRefs(formRef.current.references, refs, MAX_STUDIO_REFS);
+    if (result.added > 0) updateForm({ references: result.refs });
+    return { added: result.added, overflow: result.overflow };
   }
   function removeRef(target: 'refs' | 'first' | 'last', index: number) {
     if (target === 'first') updateForm({ firstRef: null });
     else if (target === 'last') updateForm({ lastRef: null });
-    else updateForm({ references: form.references.filter((_, i) => i !== index) });
+    else updateForm({ references: formRef.current.references.filter((_, i) => i !== index) });
   }
   function triggerUpload(target: 'refs' | 'first' | 'last') {
     uploadTargetRef.current = target;
@@ -704,26 +745,48 @@ export default function StudioPage() {
     }
   }
   async function handleRefFiles(files: FileList | null) {
-    if (!files || !files.length) return;
+    if (!files || !files.length || uploadingRef) return;
     const target = uploadTargetRef.current;
+    const uploadShotId = activeShotIdRef.current;
+    const limit = target === 'refs' ? Math.min(8, MAX_STUDIO_REFS - formRef.current.references.length) : 1;
+    if (limit <= 0) { notify(`参考素材最多 ${MAX_STUDIO_REFS} 项，请先移除部分素材`, 'info'); return; }
+    const queue = Array.from(files).slice(0, limit);
+    if (target === 'refs' && files.length > limit) notify(`一次最多上传 ${limit} 个参考素材，超出的文件已忽略`, 'info');
     setUploadingRef(true);
-    let added = 0;
-    for (const file of Array.from(files).slice(0, target === 'refs' ? 8 : 1)) {
-      try {
-        const fd = new FormData();
-        fd.append('file', file);
-        fd.append('projectId', String(projectId));
-        fd.append('category', 'other');
-        fd.append('name', file.name.replace(/\.[^.]+$/, '').slice(0, 60));
-        const res = await api<{ asset: Asset }>('/assets', { method: 'POST', body: fd });
-        addRefs([assetToRef(res.asset)], target);
-        added++;
-      } catch (e: any) { notify(`「${file.name}」上传失败：${e.message}`, 'error'); }
+    const uploaded: AssetRef[] = [];
+    try {
+      for (const file of queue) {
+        try {
+          const fd = new FormData();
+          fd.append('file', file);
+          fd.append('projectId', String(projectId));
+          fd.append('category', 'other');
+          fd.append('name', file.name.replace(/\.[^.]+$/, '').slice(0, 60));
+          const res = await api<{ asset: Asset }>('/assets', { method: 'POST', body: fd });
+          uploaded.push(assetToRef(res.asset));
+        } catch (e: any) { notify(`「${file.name}」上传失败：${e.message}`, 'error'); }
+      }
+      if (uploaded.length) {
+        // Uploaded assets always land in the library; only attach them if the editor is still on the same shot.
+        if (activeShotIdRef.current !== uploadShotId) {
+          notify(`已上传 ${uploaded.length} 个素材到资产库，但编辑的片段已切换，未自动加入参考列表`, 'info');
+          return;
+        }
+        const { added, overflow } = addRefs(uploaded, target);
+        if (added) notify(`已添加 ${added} 个参考素材`);
+        if (overflow) notify(`参考素材最多 ${MAX_STUDIO_REFS} 项，已忽略超出的 ${overflow} 项`, 'info');
+      }
+    } finally {
+      setUploadingRef(false);
     }
-    setUploadingRef(false);
-    if (added) notify(`已添加 ${added} 个参考素材`);
+  }
+  function closePicker() {
+    pickerReqRef.current += 1;
+    setPicker((p) => ({ ...p, open: false }));
   }
   async function openPicker(target: 'refs' | 'first' | 'last') {
+    const req = pickerReqRef.current + 1;
+    pickerReqRef.current = req;
     const preselect = target === 'first' ? (form.firstRef?.assetId ? [form.firstRef.assetId] : []) : target === 'last' ? (form.lastRef?.assetId ? [form.lastRef.assetId] : []) : form.references.map((r) => r.assetId).filter(Boolean) as number[];
     const defaultFolder = projectId ? `project:${projectId}` : 'all';
     setPicker({ open: true, target, selected: preselect, category: 'all', folder: defaultFolder, assets: picker.assets, loading: picker.assets.length === 0 });
@@ -732,33 +795,44 @@ export default function StudioPage() {
         api<{ assets: Asset[] }>('/assets'),
         api<{ projects: { id: number; title: string }[] }>('/projects')
       ]);
+      if (req !== pickerReqRef.current) return;
       const filtered = target === 'refs' ? assetsRes.assets : assetsRes.assets.filter((a) => a.type === 'image');
       setPickerProjects(projectsRes.projects || []);
       setPicker((p) => ({ ...p, assets: filtered, folder: p.folder || defaultFolder, loading: false }));
-    } catch (e: any) { notify(e.message, 'error'); setPicker((p) => ({ ...p, loading: false })); }
+    } catch (e: any) {
+      if (req !== pickerReqRef.current) return;
+      notify(e.message, 'error');
+      setPicker((p) => ({ ...p, loading: false }));
+    }
   }
   const togglePick = useCallback((asset: Asset) => {
     setPicker((p) => {
       if (p.target === 'refs') {
         const has = p.selected.includes(asset.id);
-        return { ...p, selected: has ? p.selected.filter((x) => x !== asset.id) : [...p.selected, asset.id].slice(-30) };
+        if (has) return { ...p, selected: p.selected.filter((x) => x !== asset.id) };
+        if (p.selected.length >= MAX_STUDIO_REFS) return p;
+        return { ...p, selected: [...p.selected, asset.id] };
       }
       return { ...p, selected: p.selected.includes(asset.id) ? [] : [asset.id] };
     });
   }, []);
   function confirmPicker() {
-    const refs = picker.selected.map((aid) => picker.assets.find((a) => a.id === aid)).filter(Boolean).map((a) => assetToRef(a as Asset));
+    const currentRefs = formRef.current.references;
+    const existing = new Map<number, AssetRef>();
+    for (const r of currentRefs) if (r.assetId) existing.set(r.assetId, r);
+    const refs: AssetRef[] = [];
+    for (const aid of picker.selected) {
+      const asset = picker.assets.find((a) => a.id === aid);
+      const ref = existing.get(aid) || (asset ? assetToRef(asset) : null);
+      if (ref) refs.push(ref);
+    }
     if (picker.target === 'refs') {
-      const keep = form.references.filter((r) => !r.assetId || picker.assets.some((a) => a.id === r.assetId));
-      const merged = [...refs];
-      const seen = new Set<any>(refs.map((r) => r.assetId));
-      for (const r of keep) {
-        if (r.assetId && !seen.has(r.assetId) && !picker.selected.includes(r.assetId)) continue;
-        if (!seen.has(r.assetId || r.url)) { merged.push(r); seen.add(r.assetId || r.url); }
-      }
-      updateForm({ references: merged });
+      // Selected assets replace the asset-backed list; local refs without an assetId are preserved after it.
+      const localOnly = currentRefs.filter((r) => !r.assetId);
+      updateForm({ references: mergeRefs(refs, localOnly, MAX_STUDIO_REFS).refs });
     } else if (picker.target === 'first') updateForm({ firstRef: refs[0] || null });
     else updateForm({ lastRef: refs[0] || null });
+    pickerReqRef.current += 1;
     setPicker((p) => ({ ...p, open: false }));
   }
   async function autoMatchAssets() {
@@ -774,8 +848,10 @@ export default function StudioPage() {
         notify('没有匹配到素材：在描述里写清「林晚」「雨夜老港口」等资产名称后再试', 'info');
         return;
       }
-      addRefs(matched.slice(0, 9).map(assetToRef));
-      notify(`已根据画面描述匹配 ${Math.min(9, matched.length)} 个资产`);
+      const { added, overflow } = addRefs(matched.slice(0, 9).map(assetToRef));
+      if (added) notify(`已根据画面描述匹配并添加 ${added} 个资产`);
+      else if (overflow) notify(`参考素材已达 ${MAX_STUDIO_REFS} 项上限，请先移除部分素材`, 'info');
+      else notify('匹配到的资产都已在参考列表中', 'info');
     } catch (e: any) { notify(e.message, 'error'); }
   }
 
@@ -790,52 +866,17 @@ export default function StudioPage() {
     updateForm({ prompt: t.content });
     setPromptError(false);
     setTemplateOpen(false);
+    setAppliedStyleId(null);
+    setMentionQuery(null);
     notify(`已应用提示词模板「${t.title}」`);
     post(`/prompt-templates/${t.id}/use`).catch(() => {});
   }
 
-  // ----- episode / shot management -----
-  function openEpisodeModal(ep?: Episode) {
-    if (!detail) return;
-    if (ep) { setEpisodeModal({ type: 'rename', episode: ep }); setEpisodeTitle(ep.title); }
-    else { setEpisodeModal({ type: 'add' }); setEpisodeTitle(`第${detail.episodes.length + 1}集 · 新篇章`); }
-  }
-  async function submitEpisodeModal() {
-    if (!episodeModal || !detail) return;
-    setEpisodeBusy(true);
-    try {
-      persistNow();
-      if (episodeModal.type === 'add') {
-        const d = await post<ProjectDetail>(`/projects/${projectId}/episodes`, { title: episodeTitle });
-        const newEp = d.episodes[d.episodes.length - 1];
-        applyLoadedDetail(d, channels, newEp?.shots[0]?.id, newEp?.id);
-        if (newEp) navigate(`/studio/${projectId}/episodes/${newEp.id}`);
-        notify('已新增分集，并创建首个片段');
-      } else if (episodeModal.type === 'rename' && episodeModal.episode) {
-        await patch(`/episodes/${episodeModal.episode.id}`, { title: episodeTitle });
-        await refreshDetail();
-        notify('分集标题已更新');
-      }
-      setEpisodeModal(null);
-    } catch (e: any) { notify(e.message, 'error'); }
-    finally { setEpisodeBusy(false); }
-  }
-  async function confirmDeleteEpisode() {
-    const ep = episodeModal?.episode;
-    if (!ep) return;
-    setEpisodeBusy(true);
-    try {
-      const res = await del<{ ok: boolean; project: ProjectDetail }>(`/episodes/${ep.id}`);
-      applyLoadedDetail(res.project, channels);
-      const nextEp = res.project.episodes[0];
-      navigate(nextEp ? `/studio/${projectId}/episodes/${nextEp.id}` : `/studio/${projectId}`);
-      notify('分集已删除');
-      setEpisodeModal(null);
-    } catch (e: any) { notify(e.message, 'error'); }
-    finally { setEpisodeBusy(false); }
-  }
+  // ----- shot management (episode create/rename/delete live on the project folder page) -----
   async function addShot() {
-    if (!activeEpisodeId) return;
+    if (!activeEpisodeId || addShotBusyRef.current) return;
+    addShotBusyRef.current = true;
+    setAddingShot(true);
     try {
       persistNow();
       const res = await post<{ shot: Shot }>(`/episodes/${activeEpisodeId}/shots`, { title: '新片段' });
@@ -846,6 +887,7 @@ export default function StudioPage() {
       chooseShot(shot, shot.episodeId, channels);
       notify('已添加新片段');
     } catch (e: any) { notify(e.message, 'error'); }
+    finally { addShotBusyRef.current = false; setAddingShot(false); }
   }
   async function duplicateShot(shot: Shot) {
     if (duplicateBusyRef.current) return;
@@ -863,24 +905,11 @@ export default function StudioPage() {
       chooseShot(next, next.episodeId, channels);
       notify('片段副本已创建');
     } catch (e: any) { notify(e.message, 'error'); }
-    finally { duplicateBusyRef.current = false; setDuplicatingId(null); }
+      finally { duplicateBusyRef.current = false; setDuplicatingId(null); }
   }
-  async function confirmDeleteShot() {
-    if (!shotDelete) return;
-    setDeleteBusy(true);
-    try {
-      const epId = shotDelete.episodeId;
-      await del(`/shots/${shotDelete.id}`);
-      delete shotDraftsRef.current[shotDelete.id];
-      const d = await api<ProjectDetail>(`/projects/${projectId}`);
-      const firstRemaining = d.episodes.find((e) => e.id === epId)?.shots[0];
-      setActiveShotId(null);
-      activeShotIdRef.current = null;
-      applyLoadedDetail(d, channels, firstRemaining?.id, epId);
-      notify('片段已删除');
-      setShotDelete(null);
-    } catch (e: any) { notify(e.message, 'error'); }
-    finally { setDeleteBusy(false); }
+  function openDeleteShot(shot: Shot) {
+    if (shot.id !== activeShotIdRef.current) persistNow();
+    shotDeletion.requestDelete(shot);
   }
 
   function copyEpisodePrompts() {
@@ -894,10 +923,15 @@ export default function StudioPage() {
     return <div className="page-container"><div className="panel"><EmptyState icon={<FolderOpen size={26}/>} title="项目不存在或已被删除" description="回到项目列表，重新选择一个短剧项目。" action={<Link to="/projects" className="btn btn-primary">返回项目列表</Link>}/></div></div>;
   }
   if (!activeEpisode || !activeShot) {
-    return <div className="page-container"><div className="panel"><EmptyState icon={<Film size={26}/>} title="这个项目还没有片段" description="添加分集与片段后即可开始生成。" /></div></div>;
+    return (
+      <div className="page-container"><div className="panel">
+        {activeEpisode
+          ? <EmptyState icon={<Film size={26}/>} title="这个分集还没有片段" description="新增分集不再自动创建片段；点击下方按钮添加一个片段即可开始创作。" action={<button type="button" className="btn btn-primary" onClick={addShot} disabled={addingShot}>{addingShot ? <Spinner size={15}/> : <Plus size={15}/>}添加片段</button>}/>
+          : <EmptyState icon={<FolderOpen size={26}/>} title="这个项目还没有分集" description="先回到项目文件夹页新增分集，再进入分集按需添加片段。" action={<Link to={`/studio/${projectId}`} className="btn btn-primary">返回项目文件夹</Link>}/>}
+      </div></div>
+    );
   }
 
-  const ratioForCost = form.ratio;
   const cost = (model?.pricePerSecond || 0) * form.duration;
   const creditsCost = Math.ceil(cost * 100);
   const fallbackRatio = detail.project.aspectRatio || '9:16';
@@ -977,9 +1011,14 @@ export default function StudioPage() {
   function addMention(item: { token: string; short: string; name: string }) {
     const el = promptRef.current;
     const value = form.prompt;
-    const caret = el?.selectionStart ?? value.length;
-    const start = mentionQuery !== null ? mentionStart : caret;
-    const end = caret;
+    const focused = Boolean(el && document.activeElement === el);
+    const selStart = focused && el ? (el.selectionStart ?? value.length) : value.length;
+    const selEnd = focused && el ? Math.max(selStart, el.selectionEnd ?? selStart) : selStart;
+    // Only replace the "@query" span when the caret is still inside the query that opened the suggestion list.
+    const querySpanValid = focused && mentionQuery !== null && mentionStart >= 0 && mentionStart <= selStart
+      && /^@[^\s@]{0,12}$/.test(value.slice(mentionStart, selStart));
+    const start = querySpanValid ? mentionStart : selStart;
+    const end = Math.max(start, selEnd);
     const before = value.slice(0, start);
     const after = value.slice(end);
     const needSpace = before && !/[\s，。；：、,.!?！？]$/.test(before) ? ' ' : '';
@@ -988,21 +1027,25 @@ export default function StudioPage() {
     updateForm({ prompt: next });
     setMentionQuery(null);
     setPromptError(false);
+    const pos = (before + inserted).length;
     requestAnimationFrame(() => {
-      const pos = (before + inserted).length;
-      el?.focus();
-      el?.setSelectionRange(pos, pos);
+      const node = promptRef.current;
+      node?.focus();
+      node?.setSelectionRange(pos, pos);
     });
+  }
+  function syncMention(value: string, caret: number) {
+    const before = value.slice(0, caret);
+    const m = mentionItems.length ? before.match(/@([^\s@]{0,12})$/) : null;
+    if (m) {
+      setMentionQuery(m[1]);
+      setMentionStart(caret - m[0].length);
+    } else if (mentionQuery !== null) setMentionQuery(null);
   }
   function handlePromptChange(value: string, caret: number) {
     updateForm({ prompt: value });
     if (promptError && value.trim().length >= 2) setPromptError(false);
-    const before = value.slice(0, caret);
-    const m = before.match(/@([^\s@]{0,12})$/);
-    if (m && mentionItems.length) {
-      setMentionQuery(m[1]);
-      setMentionStart(caret - m[0].length);
-    } else setMentionQuery(null);
+    syncMention(value, caret);
   }
   function applyStyle(style: StylePreset | null) {
     updateForm({ prompt: applyPresetToPrompt(form.prompt, appliedStyle, style, '。') });
@@ -1010,7 +1053,6 @@ export default function StudioPage() {
     setPromptError(false);
     notify(style ? `已套用「${style.name}」预设风格` : '已清除预设风格', 'info');
   }
-
   return (
     <div className="studio-page">
       <input ref={fileInputRef} type="file" hidden onChange={(e) => { handleRefFiles(e.target.files); e.target.value = ''; }}/>
@@ -1042,12 +1084,6 @@ export default function StudioPage() {
               <span className="episode-locked-icon"><FolderOpen size={15}/></span>
               <div><strong>{activeEpisode.title}</strong><small>第 {activeEpisode.number} 集 · {activeEpisode.shots.length} 个片段</small></div>
             </div>
-            <div className="episode-actions">
-              <button type="button" className="icon-btn soft" title="返回分集文件夹" onClick={() => { persistNow(); navigate(`/studio/${projectId}`); }}><FolderOpen size={14}/></button>
-              <button type="button" className="icon-btn soft" title="重命名分集" onClick={() => openEpisodeModal(activeEpisode)}><SquarePen size={14}/></button>
-              <button type="button" className="icon-btn soft" title="新增分集" onClick={() => openEpisodeModal()}><CirclePlus size={15}/></button>
-              {isAdmin && <button type="button" className="icon-btn soft danger-hover" title="删除当前分集（仅管理员）" onClick={() => setEpisodeModal({ type: 'delete', episode: activeEpisode })} disabled={detail.episodes.length <= 1}><Trash2 size={14}/></button>}
-            </div>
           </div>
           <div className="shot-list">
             {activeEpisode.shots.map((shot, index) => (
@@ -1068,15 +1104,15 @@ export default function StudioPage() {
                   <span>{MODE_LABELS[shot.mode] || shot.mode}</span><i/>
                   <span>{shot.duration}s · {shot.resolution}</span>
                   <div className="shot-hover-actions">
-                    <button type="button" title="复制片段" disabled={duplicatingId !== null} onClick={(e) => { e.stopPropagation(); duplicateShot(shot); }}>{duplicatingId === shot.id ? <Spinner size={12}/> : <Copy size={12}/>}</button>
-                    {isAdmin && <button type="button" title="删除片段（仅管理员）" onClick={(e) => { e.stopPropagation(); setShotDelete(shot); }}><Trash2 size={12}/></button>}
+                    <button type="button" title="复制片段" aria-label={`复制片段 ${shot.title}`} disabled={duplicatingId !== null} onClick={(e) => { e.stopPropagation(); duplicateShot(shot); }}>{duplicatingId === shot.id ? <Spinner size={12}/> : <Copy size={12}/>}</button>
+                    {isAdmin && <button type="button" className="danger" title="删除片段（仅管理员）" aria-label={`删除片段 ${shot.title}（仅管理员）`} onClick={(e) => { e.stopPropagation(); openDeleteShot(shot); }}><Trash2 size={12}/></button>}
                   </div>
                 </div>
                 {shot.status === 'failed' && <div className="shot-failed-actions"><span><AlertCircle size={12}/>失败 · 点击再次生成</span><button type="button" className="btn btn-soft btn-xs" disabled={submitting} onClick={(e) => { e.stopPropagation(); retryFailedShot(shot); }}>{submitting ? <Spinner size={12}/> : <RotateCcw size={12}/>}再次生成</button></div>}
               </div>
             ))}
           </div>
-          <button type="button" className="add-shot-btn" onClick={addShot}><Plus size={16}/>添加片段</button>
+          <button type="button" className="add-shot-btn" onClick={addShot} disabled={addingShot} aria-label="添加片段">{addingShot ? <Spinner size={16}/> : <Plus size={16}/>}添加片段</button>
           <div className="studio-side-foot"><Info size={13}/><span>修改会自动保存到当前片段</span></div>
         </aside>
 
@@ -1222,7 +1258,7 @@ export default function StudioPage() {
                           <div className="frame-slot-empty"><ImageIcon size={24}/><span>选择一张图片作为{slot === 'first' ? '首帧' : '尾帧'}</span></div>
                         )}
                         <div className="frame-slot-actions">
-                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => triggerUpload(slot)}><UploadCloud size={14}/>上传图片</button>
+                          <button type="button" className="btn btn-secondary btn-sm" onClick={() => triggerUpload(slot)} disabled={uploadingRef}><UploadCloud size={14}/>{uploadingRef ? '上传中…' : '上传图片'}</button>
                           <button type="button" className="btn btn-secondary btn-sm" onClick={() => openPicker(slot)}><Images size={14}/>资产库选择</button>
                         </div>
                       </div>
@@ -1271,10 +1307,14 @@ export default function StudioPage() {
                 ref={promptRef}
                 className={`prompt-textarea ${promptError ? 'has-error' : ''}`}
                 rows={7}
+                maxLength={8000}
                 value={form.prompt}
                 onChange={(e) => handlePromptChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
+                onSelect={(e) => syncMention(e.currentTarget.value, e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+                onBlur={() => setMentionQuery(null)}
                 onKeyDown={(e) => {
-                  if (mentionQuery !== null && mentionOptions.length && (e.key === 'Enter' || e.key === 'Tab')) { e.preventDefault(); addMention(mentionOptions[0]); return; }
+                  if (e.nativeEvent.isComposing) return;
+                  if (mentionQuery !== null && mentionOptions.length && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey))) { e.preventDefault(); addMention(mentionOptions[0]); return; }
                   if (mentionQuery !== null && e.key === 'Escape') { setMentionQuery(null); return; }
                   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') handleGenerate();
                 }}
@@ -1288,7 +1328,7 @@ export default function StudioPage() {
                 </div>
               </div>
               {showNegative && (
-                <textarea className="input textarea negative-input" rows={2} value={form.negativePrompt} onChange={(e) => updateForm({ negativePrompt: e.target.value })} placeholder="不希望出现在画面中的内容，例如：水印、字幕、多余手指、过度曝光……"/>
+                <textarea className="input textarea negative-input" rows={2} maxLength={2000} aria-label="负面提示词" value={form.negativePrompt} onChange={(e) => updateForm({ negativePrompt: e.target.value })} placeholder="不希望出现在画面中的内容，例如：水印、字幕、多余手指、过度曝光……"/>
               )}
             </div>
           </div>
@@ -1319,29 +1359,21 @@ export default function StudioPage() {
         {/* right preview */}
         <aside className="studio-preview panel">
           <PreviewPane
-            generations={generations} preview={preview} previewId={previewId} setPreviewId={setPreviewId}
+            generations={generations} preview={preview} previewId={preview?.id ?? null} setPreviewId={setPreviewId}
             loading={gensLoading} fallbackRatio={fallbackRatio} onRetry={handleRetryGeneration} retrying={submitting}
             onRefresh={refreshGenerations} refreshing={refreshingGens}
-            onCopyPrompt={async (text) => { await copyText(text); notify('画面描述已复制'); }}
-            onUseSettings={(gen) => {
-              const ch = channels.find((c) => c.id === gen.channelId);
-              const m = ch?.models.find((x) => x.key === gen.modelKey);
-              if (ch && m) {
-                const next = constrainToModel({ ...form, prompt: gen.prompt, negativePrompt: gen.negativePrompt, channelId: ch.id, modelKey: m.key, mode: gen.mode, duration: gen.duration, resolution: gen.resolution, ratio: gen.ratio, voice: '' }, ch, m, cfg);
-                updateForm(next);
-                notify('已载入该版本的参数与提示词');
-              } else notify('原渠道或模型已不可用，无法载入该版本参数', 'info');
-            }}
+            onCopyPrompt={copyPromptToClipboard}
+            onUseSettings={loadGenerationSettings}
           />
         </aside>
       </div>
 
       {/* asset picker */}
-      <Modal
-        open={picker.open} onClose={() => setPicker((p) => ({ ...p, open: false }))} size="xl"
+      {picker.open && <Modal
+        open={picker.open} onClose={closePicker} size="xl"
         title={picker.target === 'refs' ? '从资产库选择参考素材' : picker.target === 'first' ? '选择首帧图片' : '选择尾帧图片'}
-        subtitle={picker.target === 'refs' ? '按项目文件夹选择参考素材，默认显示当前项目；可多选角色、场景、道具、视频与音频。' : '按项目文件夹选择首尾帧图片，默认显示当前项目；只能选择一张图片。'}
-        footer={<><span className="picker-count">已选择 <strong>{picker.selected.length}</strong> 项</span><button type="button" className="btn btn-secondary" onClick={() => setPicker((p) => ({ ...p, open: false }))}>取消</button><button type="button" className="btn btn-primary" onClick={confirmPicker} disabled={picker.target !== 'refs' && picker.selected.length === 0}><Check size={15}/>确认选择</button></>}
+        subtitle={picker.target === 'refs' ? `按项目文件夹选择参考素材，默认显示当前项目；可多选角色、场景、道具、视频与音频，最多 ${MAX_STUDIO_REFS} 项。` : '按项目文件夹选择首尾帧图片，默认显示当前项目；只能选择一张图片。'}
+        footer={<><span className="picker-count">已选择 <strong>{picker.selected.length}</strong>{picker.target === 'refs' ? ` / ${MAX_STUDIO_REFS}` : ''} 项</span><button type="button" className="btn btn-secondary" onClick={closePicker}>取消</button><button type="button" className="btn btn-primary" onClick={confirmPicker} disabled={picker.loading || (picker.target !== 'refs' && picker.selected.length === 0)}><Check size={15}/>确认选择</button></>}
       >
         <div className="picker-folder-bar">
           {pickerFolders.map((folder) => (
@@ -1354,7 +1386,7 @@ export default function StudioPage() {
           <div className="filter-tabs small">
             {pickerCategories.map((c) => <button key={c} type="button" className={`filter-tab ${picker.category === c ? 'is-active' : ''}`} onClick={() => setPicker((p) => ({ ...p, category: c }))}>{CATEGORY_LABELS[c] || c}</button>)}
           </div>
-          <span className="muted small">{picker.selected.length > 0 ? `已选 ${picker.selected.length} 项` : '点击素材进行选择'}</span>
+          <span className="muted small">{picker.target === 'refs' && picker.selected.length >= MAX_STUDIO_REFS ? `已选 ${MAX_STUDIO_REFS} 项，已达上限，取消勾选后可更换` : picker.selected.length > 0 ? `已选 ${picker.selected.length} 项` : '点击素材进行选择'}</span>
         </div>
         {picker.loading ? <div className="page-loading inner"><Spinner size={22}/><span>正在加载资产库…</span></div> : pickerAssets.length === 0 ? <EmptyState compact icon={<Images size={24}/>} title="这个项目文件夹里还没有匹配素材" description="可以切换其他项目文件夹或通用素材，也可以在资产库上传，或关闭窗口后从本地上传参考。"/> : (
           <div className="picker-grid">
@@ -1363,10 +1395,10 @@ export default function StudioPage() {
             ))}
           </div>
         )}
-      </Modal>
+      </Modal>}
 
       {/* templates */}
-      <Modal open={templateOpen} onClose={() => setTemplateOpen(false)} size="xl" title="提示词模板库" subtitle="从团队沉淀的镜头模板开始，再改成这个故事里的画面。">
+      {templateOpen && <Modal open onClose={() => setTemplateOpen(false)} size="xl" title="提示词模板库" subtitle="从团队沉淀的镜头模板开始，再改成这个故事里的画面。">
         <div className="template-toolbar">
           <div className="search-box"><Search size={16}/><input value={templateSearch} onChange={(e) => setTemplateSearch(e.target.value)} placeholder="搜索模板标题或内容"/></div>
           <div className="filter-tabs small">{templateCategories.map((c) => <button key={c} type="button" className={`filter-tab ${templateCategory === c ? 'is-active' : ''}`} onClick={() => setTemplateCategory(c)}>{c}</button>)}</div>
@@ -1381,41 +1413,29 @@ export default function StudioPage() {
               <div className="template-card-foot"><span>已使用 {t.usageCount} 次</span><button type="button" className="btn btn-soft btn-sm" onClick={() => useTemplate(t)}>使用模板<ArrowRight size={14}/></button></div>
             </div>
           ))}
-          {filteredTemplates.length === 0 && <div className="template-empty"><EmptyState compact icon={<Search size={22}/>} title="没有找到匹配的示词模板"/></div>}
+          {filteredTemplates.length === 0 && <div className="template-empty"><EmptyState compact icon={<Search size={22}/>} title="没有找到匹配的提示词模板"/></div>}
         </div>
-      </Modal>
+      </Modal>}
 
-      {/* episode add / rename */}
-      <Modal
-        open={Boolean(episodeModal && episodeModal.type !== 'delete')} onClose={() => !episodeBusy && setEpisodeModal(null)} size="sm"
-        title={episodeModal?.type === 'add' ? '新增分集' : '重命名分集'} subtitle={episodeModal?.type === 'add' ? '新分集会同时创建一个空白片段。' : '只修改分集标题，不影响其中的片段。'}
-        footer={<><button type="button" className="btn btn-secondary" onClick={() => setEpisodeModal(null)} disabled={episodeBusy}>取消</button><button type="button" className="btn btn-primary" onClick={submitEpisodeModal} disabled={episodeBusy || !episodeTitle.trim()}>{episodeBusy && <Spinner size={15}/>}{episodeModal?.type === 'add' ? '创建分集' : '保存标题'}</button></>}
-      >
-        <label className="form-field"><span className="form-label">分集标题</span><input className="input" autoFocus value={episodeTitle} onChange={(e) => setEpisodeTitle(e.target.value)} maxLength={50} onKeyDown={(e) => { if (e.key === 'Enter') submitEpisodeModal(); }}/></label>
-      </Modal>
       <ConfirmDialog
-        open={Boolean(episodeModal && episodeModal.type === 'delete')} title="删除分集"
-        description={<>确定删除「{episodeModal?.episode?.title}」吗？分集内的片段会一并删除，已有生成成片仍保留在任务中心。</>}
-        confirmText="删除分集" loading={episodeBusy} onClose={() => setEpisodeModal(null)} onConfirm={confirmDeleteEpisode}
+        open={isAdmin && Boolean(shotDeletion.target)} title="删除片段"
+        description={<>确定删除「{shotDeletion.target?.code} · {shotDeletion.target?.title}」吗？该片段的历史生成记录会保留在任务中心，但不会再显示在当前分集里。</>}
+        confirmText="删除片段" loading={shotDeletion.busy} onClose={shotDeletion.cancelDelete} onConfirm={shotDeletion.confirmDelete}
       />
-      <ConfirmDialog
-        open={Boolean(shotDelete)} title="删除片段"
-        description={<>确定删除「{shotDelete?.code} · {shotDelete?.title}」吗？该片段的历史生成记录会保留在任务中心，但不会再显示在当前分集里。</>}
-        confirmText="删除片段" loading={deleteBusy} onClose={() => setShotDelete(null)} onConfirm={confirmDeleteShot}
-      />
-      <StylePickerModal open={stylePickerOpen} onClose={() => setStylePickerOpen(false)} onApply={applyStyle} currentStyleId={appliedStyleId} targetLabel="画面描述"/>
-      <ReferenceLightbox
+      {stylePickerOpen && <StylePickerModal open onClose={() => setStylePickerOpen(false)} onApply={applyStyle} currentStyleId={appliedStyleId} targetLabel="画面描述"/>}
+      {lightbox && lightboxItems.length > 0 && <ReferenceLightbox
         items={lightboxItems}
         index={lightbox && lightboxItems.length ? Math.min(lightbox.index, lightboxItems.length - 1) : null}
         onIndexChange={(i) => setLightbox((prev) => (prev ? { ...prev, index: i } : prev))}
         onClose={() => setLightbox(null)}
-      />
+      />}
     </div>
   );
 }
 
 // ---------- preview pane ----------
-function PreviewPane({
+// Memoized: typing in the editor, opening pickers/templates or settling autosave no longer re-renders the preview column.
+const PreviewPane = memo(function PreviewPane({
   generations, preview, previewId, setPreviewId, loading, fallbackRatio, onRetry, retrying, onRefresh, refreshing, onCopyPrompt, onUseSettings
 }: {
   generations: Generation[]; preview: Generation | null; previewId: string | null; setPreviewId: (id: string) => void;
@@ -1507,7 +1527,7 @@ function PreviewPane({
             <span><b>{preview.ratio}</b>画幅</span>
             <span><b>{MODE_LABELS[preview.mode] || preview.mode}</b>模式</span>
           </div>
-          {preview.status === 'succeeded' && preview.logs.length > 0 && (
+          {preview.status === 'succeeded' && (preview.logs?.length || 0) > 0 && (
             <div className="preview-note"><Check size={13}/><span>成片已保存在本机 · {preview.elapsedMs ? `耗时约 ${Math.max(1, Math.round(preview.elapsedMs / 1000))} 秒` : '可随时下载'}</span></div>
           )}
         </div>
@@ -1539,4 +1559,4 @@ function PreviewPane({
       </div>
     </>
   );
-}
+});

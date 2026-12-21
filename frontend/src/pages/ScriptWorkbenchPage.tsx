@@ -1,19 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle, ArrowLeft, ArrowRight, BookOpenText, Check, CheckCircle2, ChevronRight, Clapperboard,
-  Copy, FileText, ImagePlus, Info, Layers3, LoaderCircle, Plus, RefreshCw, RotateCcw, Save,
-  Scissors, Shirt, Sparkles, Trash2, UploadCloud, WandSparkles, X
+  Copy, FileText, ImagePlus, Info, Layers3, RefreshCw, RotateCcw, Save,
+  Shirt, Sparkles, Trash2, UploadCloud, WandSparkles, X
 } from 'lucide-react';
-import { api, del, post, put } from '../api';
+import { api, post, put } from '../api';
 import { useApp } from '../context';
-import { usePolling } from '../hooks';
+import { usePolling, useRequestSeq } from '../hooks';
 import { CoverArt } from '../components/CoverArt';
-import { AssetThumb } from '../components/AssetThumb';
 import { ConfirmDialog, EmptyState, SelectMenu, Spinner, StatusPill } from '../components/ui';
-import type { GenerationLog, ProjectDetail, PromptTemplate } from '../types';
-import { copyText, formatDateTime, formatFullDate, isActiveStatus, shortPrompt, timeAgo } from '../utils';
-import { MODE_LABELS } from '../constants';
+import { useAdminDelete } from '../components/useAdminDelete';
+import type { GenerationLog, ProjectDetail } from '../types';
+import { formatDateTime, formatFullDate, mergeById, timeAgo } from '../utils';
 
 interface SkillFieldOption { value: string; label: string }
 interface SkillField { key: string; label: string; type: 'select' | 'text'; defaultValue?: string; placeholder?: string; options?: SkillFieldOption[] }
@@ -32,6 +31,18 @@ interface SkillRun {
 const SKILL_ICONS: Record<string, any> = { asset_designer: Layers3, costume_designer: Shirt, flova_emotion_director: Clapperboard };
 const SKILL_TONES: Record<string, string> = { asset_designer: 'cobalt', costume_designer: 'rose', flova_emotion_director: 'violet' };
 const SKILL_SHORT: Record<string, string> = { asset_designer: '资产设计师', costume_designer: '服装设计师', flova_emotion_director: '情绪分镜' };
+const RUNS_PAGE = 40;
+const SCRIPT_EXTENSIONS = new Set(['.txt', '.md', '.markdown', '.fountain', '.docx']);
+const SCRIPT_MAX_BYTES = 8 * 1024 * 1024;
+
+function validateScriptFile(file: File): string | null {
+  if (!file.size) return '剧本文件内容为空，请重新选择';
+  if (file.size > SCRIPT_MAX_BYTES) return '剧本文件不能超过 8MB';
+  const match = /\.([a-z0-9]+)$/i.exec(file.name || '');
+  const ext = match ? `.${match[1].toLowerCase()}` : '';
+  if (!SCRIPT_EXTENSIONS.has(ext)) return '仅支持 TXT / MD / Fountain / DOCX 剧本文件';
+  return null;
+}
 
 function extractImagePrompt(output: string, skillKey: string): string {
   let text = String(output || '').trim();
@@ -49,7 +60,7 @@ function extractImagePrompt(output: string, skillKey: string): string {
   return text.replace(/^```[a-z]*\s*/i, '').replace(/\s*```$/, '').trim();
 }
 
-function OutputContent({ text }: { text: string }) {
+const OutputContent = memo(function OutputContent({ text }: { text: string }) {
   const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
   const out: any[] = [];
   let buffer: string[] = [];
@@ -86,17 +97,20 @@ function OutputContent({ text }: { text: string }) {
   });
   flush();
   return <div className="output-content">{out}</div>;
-}
+});
 
 export default function ScriptWorkbenchPage() {
   const { id } = useParams();
   const projectId = Number(id);
+  const invalidProject = !Number.isInteger(projectId) || projectId <= 0;
   const navigate = useNavigate();
-  const { notify, user } = useApp();
-  const isAdmin = user?.role === 'admin';
+  const { notify, copy } = useApp();
+  const runsSeq = useRequestSeq();
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [reloadKey, setReloadKey] = useState(0);
   const [scriptText, setScriptText] = useState('');
   const [scriptFilename, setScriptFilename] = useState('');
   const [scriptUpdatedAt, setScriptUpdatedAt] = useState<string | null>(null);
@@ -117,128 +131,189 @@ export default function ScriptWorkbenchPage() {
   const [options, setOptions] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [deleteRun, setDeleteRun] = useState<SkillRun | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
-  const activeRunRef = useRef(false);
+  const [visibleRuns, setVisibleRuns] = useState(RUNS_PAGE);
+
+  const savingRef = useRef(false);
+  const uploadingRef = useRef(false);
+  const submittingRef = useRef(false);
+  const runActionRef = useRef(false);
+  const aliveRef = useRef(true);
+  const scriptTextRef = useRef(scriptText);
+  const scriptFilenameRef = useRef(scriptFilename);
+  scriptTextRef.current = scriptText;
+  scriptFilenameRef.current = scriptFilename;
+  useEffect(() => () => { aliveRef.current = false; }, []);
 
   const skill = skills.find((s) => s.key === selectedSkill) || null;
   const selectedRun = runs.find((r) => r.id === selectedRunId) || runs[0] || null;
   const anyActive = runs.some((r) => ['queued', 'processing'].includes(r.status));
 
-  async function loadRuns(silent = false) {
+  async function loadRuns(silent = false, signal?: AbortSignal) {
+    const ticket = runsSeq.begin();
+    if (!silent) setRunsLoading(true);
     try {
-      const res = await api<{ runs: SkillRun[] }>(`/projects/${projectId}/skill-runs`);
-      setRuns(res.runs);
-      if (activeRunRef.current && !res.runs.some((r) => ['queued', 'processing'].includes(r.status))) {
-        activeRunRef.current = false;
-      }
-      if (res.runs.some((r) => ['queued', 'processing'].includes(r.status))) activeRunRef.current = true;
-      setSelectedRunId((prev) => prev || res.runs[0]?.id || null);
-    } catch (e: any) { if (!silent) notify(e.message, 'error'); }
-    finally { setRunsLoading(false); }
+      const res = await api<{ runs: SkillRun[] }>(`/projects/${projectId}/skill-runs`, { signal });
+      if (signal?.aborted || !runsSeq.isLatest(ticket)) return;
+      const next = res.runs || [];
+      setRuns((prev) => mergeById(prev, next));
+      setSelectedRunId((prev) => (prev && next.some((r) => r.id === prev)) ? prev : (next[0]?.id ?? null));
+    } catch (e: any) {
+      if (!signal?.aborted && runsSeq.isLatest(ticket) && !silent) notify(e.message || '生成记录加载失败', 'error');
+    } finally {
+      if (!signal?.aborted && runsSeq.isLatest(ticket)) setRunsLoading(false);
+    }
   }
 
   useEffect(() => {
-    let alive = true;
+    if (invalidProject) { setLoading(false); setRunsLoading(false); setNotFound(true); return; }
+    const controller = new AbortController();
+    setLoading(true); setRunsLoading(true); setNotFound(false); setLoadError('');
+    setScriptDirty(false); setDetail(null); setRuns([]); setSelectedRunId(null);
     Promise.all([
-      api<ProjectDetail>(`/projects/${projectId}`),
-      api<{ skills: SkillMeta[]; llmReady: boolean; llmName: string; llmModel: string }>('/skills'),
-      api<{ runs: SkillRun[] }>(`/projects/${projectId}/skill-runs`)
+      api<ProjectDetail>(`/projects/${projectId}`, { signal: controller.signal }),
+      api<{ skills: SkillMeta[]; llmReady: boolean; llmName: string; llmModel: string }>('/skills', { signal: controller.signal }),
+      api<{ runs: SkillRun[] }>(`/projects/${projectId}/skill-runs`, { signal: controller.signal })
     ]).then(([d, sk, rr]) => {
-      if (!alive) return;
+      if (controller.signal.aborted) return;
+      const skillList = sk.skills || [];
+      const runList = rr.runs || [];
       setDetail(d);
       setScriptText(d.project.scriptText || '');
       setScriptFilename(d.project.scriptFilename || '');
-      setScriptUpdatedAt((d.project as any).scriptUpdatedAt || null);
-      setSkills(sk.skills); setLlmReady(sk.llmReady); setLlmName(sk.llmName); setLlmModel(sk.llmModel);
-      setRuns(rr.runs); setSelectedRunId(rr.runs[0]?.id || null);
-      if (rr.runs.some((r) => ['queued', 'processing'].includes(r.status))) activeRunRef.current = true;
-    }).catch((e) => {
-      if (!alive) return;
-      if (e.status === 404) setNotFound(true); else notify(e.message, 'error');
-    }).finally(() => { if (alive) { setLoading(false); setRunsLoading(false); } });
-    return () => { alive = false; };
-  }, [projectId]);
+      setScriptUpdatedAt(d.project.scriptUpdatedAt || null);
+      setSkills(skillList); setLlmReady(sk.llmReady); setLlmName(sk.llmName); setLlmModel(sk.llmModel);
+      setRuns(runList); setSelectedRunId(runList[0]?.id || null);
+      setSelectedSkill((prev) => skillList.some((s) => s.key === prev) ? prev : (skillList[0]?.key || prev));
+    }).catch((e: any) => {
+      if (controller.signal.aborted) return;
+      if (e.status === 404) setNotFound(true); else setLoadError(e.message || '项目加载失败，请稍后重试');
+    }).finally(() => {
+      if (!controller.signal.aborted) { setLoading(false); setRunsLoading(false); }
+    });
+    return () => controller.abort();
+  }, [projectId, invalidProject, reloadKey]);
 
-  usePolling(() => loadRuns(true), anyActive ? 2200 : null, [projectId]);
+  usePolling((signal) => loadRuns(true, signal), anyActive ? 2200 : null, [projectId]);
 
-  // reset options when skill changes
+  // Reset this skill's option inputs from its defaults when the skill definition changes.
   useEffect(() => {
-    const s = skills.find((x) => x.key === selectedSkill);
-    if (!s) return;
+    if (!skill) return;
     const defaults: Record<string, string> = {};
-    for (const f of s.fields) defaults[f.key] = f.defaultValue || '';
+    for (const f of skill.fields) defaults[f.key] = f.defaultValue || '';
     setOptions(defaults);
     setInstruction('');
-  }, [selectedSkill, skills.length]);
+  }, [selectedSkill, skill]);
 
   const validRunForSelect = selectedRun || (runs.length ? runs[0] : null);
 
-  async function saveScript() {
-    if (savingScript) return;
+  async function saveScript(): Promise<boolean> {
+    if (savingRef.current) return false;
+    const textAtSave = scriptText;
+    const nameAtSave = scriptFilename;
+    savingRef.current = true;
     setSavingScript(true);
     try {
-      const res = await put<{ scriptText: string; scriptUpdatedAt: string }>(`/projects/${projectId}/script`, { scriptText, scriptFilename });
-      setScriptText(res.scriptText); setScriptUpdatedAt(res.scriptUpdatedAt); setScriptDirty(false);
+      const res = await put<{ scriptText: string; scriptUpdatedAt: string }>(`/projects/${projectId}/script`, { scriptText: textAtSave, scriptFilename: nameAtSave });
+      if (!aliveRef.current) return false;
+      setScriptUpdatedAt(res.scriptUpdatedAt);
+      if (scriptTextRef.current !== textAtSave || scriptFilenameRef.current !== nameAtSave) {
+        notify('剧本已保存，但保存期间有新改动，请确认后再继续', 'info');
+        return false;
+      }
+      setScriptText(res.scriptText ?? textAtSave);
+      setScriptDirty(false);
       notify('剧本已保存');
-    } catch (e: any) { notify(e.message, 'error'); }
-    finally { setSavingScript(false); }
+      return true;
+    } catch (e: any) {
+      if (aliveRef.current) notify(e.message || '剧本保存失败，请重试', 'error');
+      return false;
+    } finally {
+      savingRef.current = false;
+      if (aliveRef.current) setSavingScript(false);
+    }
   }
   async function uploadScript(file: File | null | undefined) {
-    if (!file) return;
-    if (file.size > 8 * 1024 * 1024) { notify('剧本文件不能超过 8MB', 'error'); return; }
+    if (!file || uploadingRef.current) return;
+    const invalid = validateScriptFile(file);
+    if (invalid) { notify(invalid, 'error'); return; }
+    uploadingRef.current = true;
     setUploadingScript(true);
+    const textBeforeUpload = scriptTextRef.current;
+    const nameBeforeUpload = scriptFilenameRef.current;
     try {
       const fd = new FormData();
       fd.append('file', file);
       const res = await api<{ scriptText: string; scriptFilename: string; scriptUpdatedAt: string }>(`/projects/${projectId}/script/upload`, { method: 'POST', body: fd });
-      setScriptText(res.scriptText); setScriptFilename(res.scriptFilename); setScriptUpdatedAt(res.scriptUpdatedAt); setScriptDirty(false);
+      if (!aliveRef.current) return;
+      setScriptFilename(res.scriptFilename); setScriptUpdatedAt(res.scriptUpdatedAt);
+      if (scriptTextRef.current !== textBeforeUpload || scriptFilenameRef.current !== nameBeforeUpload) {
+        notify('剧本文件已读取，但读取期间有新改动，已保留当前内容，请确认后再保存', 'info');
+        return;
+      }
+      setScriptText(res.scriptText); setScriptDirty(false);
       notify(`已读取「${res.scriptFilename}」，共 ${res.scriptText.length.toLocaleString()} 字符`);
-    } catch (e: any) { notify(e.message, 'error'); }
-    finally { setUploadingScript(false); }
+    } catch (e: any) {
+      if (aliveRef.current) notify(e.message || '剧本读取失败，请重试', 'error');
+    } finally {
+      uploadingRef.current = false;
+      if (aliveRef.current) setUploadingScript(false);
+    }
   }
 
   async function runSkill() {
-    if (submitting || !skill) return;
+    if (submittingRef.current || !skill) return;
     if (!llmReady) { notify('管理员尚未配置可用的大语言 API，暂不能生成', 'error'); return; }
+    if (savingRef.current || uploadingRef.current) { notify('剧本正在保存或读取，请稍候再生成', 'info'); return; }
     if (!scriptText.trim() && instruction.trim().length < 2) { notify('请先上传或填写剧本，或至少写下本次任务说明', 'error'); return; }
-    if (scriptDirty) await saveScript();
+    if (scriptDirty) {
+      const saved = await saveScript();
+      if (!saved || !aliveRef.current) return;
+    }
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const res = await post<{ run: SkillRun }>(`/projects/${projectId}/skill-runs`, { skillKey: skill.key, instruction, options });
+      if (!aliveRef.current) return;
+      runsSeq.begin();
       setRuns((prev) => [res.run, ...prev]);
       setSelectedRunId(res.run.id);
-      activeRunRef.current = true;
       notify(`「${skill.name}」已开始运行，生成完成后会保留在右侧记录中`);
-    } catch (e: any) { notify(e.message, 'error'); }
-    finally { setSubmitting(false); }
+    } catch (e: any) { if (aliveRef.current) notify(e.message, 'error'); }
+    finally {
+      submittingRef.current = false;
+      if (aliveRef.current) setSubmitting(false);
+    }
   }
   async function cancelRun(run: SkillRun) {
+    if (runActionRef.current) return;
+    runActionRef.current = true;
     try {
       const res = await post<{ message: string }>(`/skill-runs/${run.id}/cancel`);
       notify(res.message || '任务已取消', 'info');
-      loadRuns(true);
+      await loadRuns(true);
     } catch (e: any) { notify(e.message, 'error'); }
+    finally { runActionRef.current = false; }
   }
   async function retryRun(run: SkillRun) {
+    if (runActionRef.current) return;
+    runActionRef.current = true;
     try {
       const res = await post<{ run: SkillRun }>(`/skill-runs/${run.id}/retry`);
-      setRuns((prev) => [res.run, ...prev]); setSelectedRunId(res.run.id); activeRunRef.current = true;
+      runsSeq.begin();
+      setRuns((prev) => [res.run, ...prev]); setSelectedRunId(res.run.id);
       notify('已重新提交技能任务');
     } catch (e: any) { notify(e.message, 'error'); }
+    finally { runActionRef.current = false; }
   }
-  async function confirmDeleteRun() {
-    if (!deleteRun) return;
-    setDeleteBusy(true);
-    try {
-      await del(`/skill-runs/${deleteRun.id}`);
-      notify('已删除这条生成记录');
-      if (selectedRunId === deleteRun.id) setSelectedRunId(null);
-      setDeleteRun(null);
-      loadRuns(true);
-    } catch (e: any) { notify(e.message, 'error'); }
-    finally { setDeleteBusy(false); }
-  }
+
+  const { isAdmin, target: deleteRun, busy: deleteBusy, requestDelete: requestDeleteRun, cancelDelete: cancelDeleteRun, confirmDelete: confirmDeleteRun } = useAdminDelete<SkillRun>({
+    path: (run) => `/skill-runs/${run.id}`,
+    successMessage: () => '已删除这条生成记录',
+    onDeleted: async (run) => {
+      setSelectedRunId((prev) => prev === run.id ? null : prev);
+      await loadRuns(true);
+    }
+  });
 
   function useInImage(run: SkillRun) {
     const meta = skills.find((s) => s.key === run.skillKey);
@@ -252,21 +327,21 @@ export default function ScriptWorkbenchPage() {
     navigate('/images', { state: { draftPrompt: prompt, draftTitle: run.title, fromSkill: true } });
   }
 
-  async function copyAll(text: string, label = '内容') {
-    await copyText(text);
-    notify(`${label}已复制到剪贴板`);
+  function copyAll(text: string, label = '内容') {
+    void copy(text, `${label}已复制到剪贴板`);
   }
 
-  const categories = useMemo(() => Array.from(new Set(runs.map((r) => r.skillKey))), [runs]);
   if (loading) return <div className="page-loading"><Spinner size={24}/><span>正在打开剧本工坊…</span></div>;
-  if (notFound || !detail) return <div className="page-container"><div className="panel"><EmptyState icon={<FileText size={26}/>} title="项目不存在或已被删除" action={<Link to="/projects" className="btn btn-primary">返回项目列表</Link>}/></div></div>;
+  if (invalidProject || notFound) return <div className="page-container"><div className="panel"><EmptyState icon={<FileText size={26}/>} title="项目不存在或已被删除" action={<Link to="/projects" className="btn btn-primary">返回项目列表</Link>}/></div></div>;
+  if (loadError || !detail) return <div className="page-container"><div className="panel"><EmptyState icon={<AlertCircle size={26}/>} title="项目暂时打不开" description={loadError || '没有读取到项目内容。'} action={<><button type="button" className="btn btn-primary" onClick={() => setReloadKey((key) => key + 1)}><RefreshCw size={15}/>重试</button><Link to="/projects" className="btn btn-secondary">返回项目列表</Link></>}/></div></div>;
 
   const project = detail.project;
   const selectedSkillMeta = validRunForSelect ? skills.find((s) => s.key === validRunForSelect.skillKey) : null;
   const selectedCanImage = !selectedSkillMeta || ['image', 'costume'].includes(selectedSkillMeta.outputType);
+  const visibleRunList = runs.slice(0, visibleRuns);
   return (
     <div className="page-container script-page">
-      <input ref={fileRef} type="file" hidden accept=".txt,.md,.markdown,.fountain,.docx,text/plain" onChange={(e) => { uploadScript(e.target.files?.[0]); e.target.value = ''; }}/>
+      <input ref={fileRef} type="file" hidden accept=".txt,.md,.markdown,.fountain,.docx,text/plain" aria-label="选择剧本文件" onChange={(e) => { void uploadScript(e.target.files?.[0]); e.target.value = ''; }}/>
       <div className="script-topbar">
         <div className="studio-breadcrumb">
           <Link to="/projects" className="icon-btn soft" aria-label="返回项目列表"><ArrowLeft size={16}/></Link>
@@ -301,7 +376,13 @@ export default function ScriptWorkbenchPage() {
             className={`panel script-card ${dragOver ? 'is-drag' : ''}`}
             onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
             onDragLeave={() => setDragOver(false)}
-            onDrop={(e) => { e.preventDefault(); setDragOver(false); uploadScript(e.dataTransfer.files?.[0]); }}
+            onDrop={(e) => {
+              e.preventDefault(); setDragOver(false);
+              const files = e.dataTransfer.files;
+              if (!files?.length) return;
+              if (files.length > 1) notify('一次只能读取一个剧本文件，已选择第一个', 'info');
+              void uploadScript(files[0]);
+            }}
           >
             <div className="script-card-head">
               <div><span className="script-step">STEP 01</span><h2>项目剧本</h2><p>{scriptText ? `${scriptText.length.toLocaleString()} 字符 · ${scriptUpdatedAt ? '更新于 ' + timeAgo(scriptUpdatedAt) : '未保存'}` : '上传剧本文本，后续技能都以它为创作依据'}</p></div>
@@ -318,17 +399,17 @@ export default function ScriptWorkbenchPage() {
               <div className="script-file-line">
                 <span className="script-file-icon"><FileText size={15}/></span>
                 <div><strong>{scriptFilename || '未命名剧本'}</strong><small>{scriptUpdatedAt ? `最近保存 ${formatDateTime(scriptUpdatedAt)}` : '本地草稿'}</small></div>
-                <button type="button" className="text-btn" onClick={() => fileRef.current?.click()}><UploadCloud size={13}/>替换</button>
+                <button type="button" className="text-btn" onClick={() => fileRef.current?.click()} disabled={uploadingScript}><UploadCloud size={13}/>替换</button>
               </div>
             )}
             <textarea
-              className="script-textarea" rows={scriptText ? 15 : 7} value={scriptText}
+              className="script-textarea" rows={scriptText ? 15 : 7} value={scriptText} aria-label="项目剧本"
               onChange={(e) => { setScriptText(e.target.value); setScriptDirty(true); }}
               placeholder={'在这里粘贴剧本正文……\n\n建议保留场次编号，例如：\n1-1 夜 外 老港口\n暴雨砸在潮湿的码头上……'}
             />
             <div className="script-edit-foot">
               <span>{scriptDirty ? <><i className="unsaved-dot"/>有未保存的修改</> : scriptText ? <><Check size={13}/>剧本已同步</> : '尚未添加剧本'}</span>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={saveScript} disabled={!scriptDirty || savingScript}>{savingScript ? <Spinner size={14}/> : <Save size={14}/>}保存剧本</button>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => { void saveScript(); }} disabled={!scriptDirty || savingScript}>{savingScript ? <Spinner size={14}/> : <Save size={14}/>}保存剧本</button>
             </div>
             <p className="script-upload-tip"><Info size={13}/>剧本只保存在本机；运行技能时才会发送给管理员配置的大语言模型。</p>
           </section>
@@ -336,17 +417,17 @@ export default function ScriptWorkbenchPage() {
           <section className="panel script-history-card">
             <div className="script-history-head">
               <div><h3>提示词记录</h3><span>{runs.length ? `共 ${runs.length} 条 · 自动保存` : '生成后会保留在这里'}</span></div>
-              <button type="button" className="icon-btn soft" title="刷新" onClick={() => loadRuns()}><RefreshCw size={14} className={runsLoading ? 'spin' : ''}/></button>
+              <button type="button" className="icon-btn soft" title="刷新" aria-label="刷新提示词记录" onClick={() => { void loadRuns(); }}><RefreshCw size={14} className={runsLoading ? 'spin' : ''}/></button>
             </div>
             {runs.length === 0 ? (
               <div className="script-history-empty"><span><Sparkles size={20}/></span><p>还没有生成记录</p><small>上传剧本后，在中间选择技能并点击生成。</small></div>
             ) : (
               <div className="script-history-list">
-                {runs.map((run) => {
+                {visibleRunList.map((run) => {
                   const Icon = SKILL_ICONS[run.skillKey] || Sparkles;
                   const active = ['queued', 'processing'].includes(run.status);
                   return (
-                    <div key={run.id} role="button" tabIndex={0} className={`script-history-item ${validRunForSelect?.id === run.id ? 'is-selected' : ''}`} onClick={() => setSelectedRunId(run.id)} onKeyDown={(e) => { if (e.key === 'Enter') setSelectedRunId(run.id); }}>
+                    <div key={run.id} role="button" tabIndex={0} aria-current={validRunForSelect?.id === run.id ? 'true' : undefined} className={`script-history-item ${validRunForSelect?.id === run.id ? 'is-selected' : ''}`} onClick={() => setSelectedRunId(run.id)} onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setSelectedRunId(run.id); } }}>
                       <span className={`run-skill-icon tone-${SKILL_TONES[run.skillKey] || 'cobalt'}`}><Icon size={15}/>{active && <i className="run-pulse"/>}</span>
                       <div className="script-history-text">
                         <strong>{run.title}</strong>
@@ -354,11 +435,14 @@ export default function ScriptWorkbenchPage() {
                       </div>
                       <div className="script-history-side">
                         {active ? <Spinner size={14}/> : run.status === 'succeeded' ? <CheckCircle2 size={15} className="ok"/> : <AlertCircle size={15} className="bad"/>}
-                        {isAdmin && !active && <button type="button" title="删除记录（仅管理员）" onClick={(e) => { e.stopPropagation(); setDeleteRun(run); }}><Trash2 size={12}/></button>}
+                        {isAdmin && !active && <button type="button" title="删除记录（仅管理员）" aria-label={`删除记录 ${run.title}`} onClick={(e) => { e.stopPropagation(); requestDeleteRun(run); }}><Trash2 size={12}/></button>}
                       </div>
                     </div>
                   );
                 })}
+                {runs.length > visibleRuns && (
+                  <button type="button" className="text-btn script-history-more" onClick={() => setVisibleRuns((count) => count + RUNS_PAGE)}>显示更多记录（还有 {runs.length - visibleRuns} 条）</button>
+                )}
               </div>
             )}
           </section>
@@ -373,7 +457,7 @@ export default function ScriptWorkbenchPage() {
                 const Icon = SKILL_ICONS[s.key] || Sparkles;
                 const selected = selectedSkill === s.key;
                 return (
-                  <button key={s.key} type="button" className={`skill-pick ${selected ? 'is-selected' : ''} tone-${SKILL_TONES[s.key] || 'cobalt'}`} onClick={() => setSelectedSkill(s.key)}>
+                  <button key={s.key} type="button" aria-pressed={selected} className={`skill-pick ${selected ? 'is-selected' : ''} tone-${SKILL_TONES[s.key] || 'cobalt'}`} onClick={() => setSelectedSkill(s.key)}>
                     <span className="skill-pick-icon"><Icon size={19}/></span>
                     <span className="skill-pick-text"><span className="skill-pick-title"><strong>{s.name}</strong><em>{s.badge}</em></span><small>{s.description}</small></span>
                     <span className="skill-pick-check">{selected ? <Check size={14}/> : null}</span>
@@ -395,23 +479,23 @@ export default function ScriptWorkbenchPage() {
                     <div className="image-field" key={field.key}>
                       <span>{field.label}</span>
                       {field.type === 'select' ? (
-                        <SelectMenu value={options[field.key] ?? field.defaultValue ?? ''} onChange={(v) => setOptions((prev) => ({ ...prev, [field.key]: v }))} options={(field.options || []).map((o) => ({ value: o.value, label: o.label }))}/>
+                        <SelectMenu value={options[field.key] ?? field.defaultValue ?? ''} ariaLabel={field.label} onChange={(v) => setOptions((prev) => ({ ...prev, [field.key]: v }))} options={(field.options || []).map((o) => ({ value: o.value, label: o.label }))}/>
                       ) : (
-                        <input className="input" value={options[field.key] || ''} onChange={(e) => setOptions((prev) => ({ ...prev, [field.key]: e.target.value }))} placeholder={field.placeholder || ''}/>
+                        <input className="input" aria-label={field.label} value={options[field.key] || ''} onChange={(e) => setOptions((prev) => ({ ...prev, [field.key]: e.target.value }))} placeholder={field.placeholder || ''}/>
                       )}
                     </div>
                   ))}
                 </div>
                 <div className="image-field script-instruction-field">
                   <span>{skill.taskLabel} <small>可选 · 留空则按技能默认任务执行</small></span>
-                  <textarea className="prompt-textarea script-instruction" rows={5} value={instruction} onChange={(e) => setInstruction(e.target.value)} placeholder={skill.taskPlaceholder}/>
+                  <textarea className="prompt-textarea script-instruction" rows={5} value={instruction} aria-label={`${skill.taskLabel}（可选）`} onChange={(e) => setInstruction(e.target.value)} placeholder={skill.taskPlaceholder}/>
                   <button type="button" className="text-btn" onClick={() => setInstruction(skill.defaultInstruction)}><WandSparkles size={13}/>填入推荐任务</button>
                 </div>
                 <div className="script-context-line">
                   <span><FileText size={13}/>{scriptText.trim() ? `已读取剧本 · ${scriptText.length.toLocaleString()} 字符` : '未上传剧本，将仅按任务说明生成'}</span>
                   <span><Sparkles size={13}/>{llmReady ? `${llmName}${llmModel ? ` · ${llmModel}` : ''}` : '等待管理员配置大语言 API'}</span>
                 </div>
-                <button type="button" className="btn btn-primary btn-lg script-run-btn" onClick={runSkill} disabled={submitting || !llmReady}>
+                <button type="button" className="btn btn-primary btn-lg script-run-btn" onClick={() => { void runSkill(); }} disabled={submitting || savingScript || uploadingScript || !llmReady}>
                   {submitting ? <Spinner size={17}/> : <Sparkles size={17}/>}<span>{submitting ? '正在提交任务…' : `用「${skill.shortName}」生成提示词`}</span><ArrowRight size={16}/>
                 </button>
                 <p className="script-run-note"><Info size={13}/>输出长度取决于模型；情绪分镜较长时请耐心等待，离开页面任务仍会继续运行。</p>
@@ -445,20 +529,20 @@ export default function ScriptWorkbenchPage() {
             ) : ['queued', 'processing'].includes(validRunForSelect.status) ? (
               <div className="script-output-loading">
                 <div className="llm-thinking-visual"><span/><span/><span/><i/><i/><i/></div>
-                <ProgressInfo run={validRunForSelect}/>
+                <ProgressInfo/>
                 <h3>{validRunForSelect.stage || '大语言模型正在生成提示词'}</h3>
                 <p>正在把技能规范、项目剧本与本次任务交给大语言模型。<br/>较长的分镜生成可能需要 1–3 分钟。</p>
                 <div className="run-log-mini">
                   {(validRunForSelect.logs || []).slice(-4).map((log, i) => <div key={i}><span>{formatDateTime(log.at)}</span><p>{log.message}</p></div>)}
                 </div>
-                <button type="button" className="btn btn-secondary" onClick={() => cancelRun(validRunForSelect)}><X size={14}/>取消任务</button>
+                <button type="button" className="btn btn-secondary" onClick={() => { void cancelRun(validRunForSelect); }}><X size={14}/>取消任务</button>
               </div>
             ) : validRunForSelect.status === 'failed' || validRunForSelect.status === 'canceled' ? (
               <div className="script-output-error">
                 <span><AlertCircle size={28}/></span>
                 <h3>{validRunForSelect.status === 'canceled' ? '这次生成已取消' : '生成没有成功'}</h3>
                 <p>{validRunForSelect.status === 'canceled' ? '可以调整任务说明后重新生成。' : (validRunForSelect.errorMessage || '模型调用失败，请稍后重试。')}</p>
-                <div><button type="button" className="btn btn-primary" onClick={() => retryRun(validRunForSelect)}><RotateCcw size={15}/>重试这个任务</button><button type="button" className="btn btn-secondary" onClick={() => copyAll(validRunForSelect.instruction, '任务说明')}><Copy size={15}/>复制任务说明</button></div>
+                <div><button type="button" className="btn btn-primary" onClick={() => { void retryRun(validRunForSelect); }}><RotateCcw size={15}/>重试这个任务</button><button type="button" className="btn btn-secondary" onClick={() => copyAll(validRunForSelect.instruction, '任务说明')} disabled={!validRunForSelect.instruction}><Copy size={15}/>复制任务说明</button></div>
               </div>
             ) : (
               <>
@@ -476,8 +560,8 @@ export default function ScriptWorkbenchPage() {
                     ) : (
                       <Link to={`/studio/${projectId}`} className="btn btn-primary btn-sm"><Clapperboard size={14}/>{selectedSkillMeta?.outputType === 'storyboard' ? '去视频创作台' : '去创作台'}</Link>
                     )}
-                    <button type="button" className="icon-btn soft" title="重试" onClick={() => retryRun(validRunForSelect)}><RotateCcw size={14}/></button>
-                    {isAdmin && <button type="button" className="icon-btn soft danger-hover" title="删除（仅管理员）" onClick={() => setDeleteRun(validRunForSelect)}><Trash2 size={14}/></button>}
+                    <button type="button" className="icon-btn soft" title="重试" aria-label="重试" onClick={() => { void retryRun(validRunForSelect); }}><RotateCcw size={14}/></button>
+                    {isAdmin && <button type="button" className="icon-btn soft danger-hover" title="删除（仅管理员）" aria-label="删除这条提示词记录" onClick={() => requestDeleteRun(validRunForSelect)}><Trash2 size={14}/></button>}
                   </div>
                 </div>
                 {/length|max_output|max_tokens|incomplete/i.test(validRunForSelect.finishReason || '') && (
@@ -494,12 +578,12 @@ export default function ScriptWorkbenchPage() {
         </div>
       </div>
 
-      <ConfirmDialog open={Boolean(deleteRun)} title="删除提示词记录" description={<>确定删除「{deleteRun?.title}」吗？生成内容会被移除，且不可恢复。</>} confirmText="删除记录" loading={deleteBusy} onClose={() => setDeleteRun(null)} onConfirm={confirmDeleteRun}/>
+      {isAdmin && <ConfirmDialog open={Boolean(deleteRun)} title="删除提示词记录" description={<>确定删除「{deleteRun?.title}」吗？生成内容会被移除，且不可恢复。</>} confirmText="删除记录" loading={deleteBusy} onClose={cancelDeleteRun} onConfirm={confirmDeleteRun}/>}
     </div>
   );
 }
 
-function ProgressInfo({ run }: { run: SkillRun }) {
+function ProgressInfo() {
   return (
     <div className="run-progress-steps">
       <span className="done"><Check size={12}/>读取技能规范</span><i/><span className="active"><Spinner size={12}/>模型生成中</span><i/><span>保存提示词</span>

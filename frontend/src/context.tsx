@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
 import { api, ApiError, post } from './api';
 import type { AppConfig, User } from './types';
+import { copyText } from './utils';
 
 interface ToastItem {
   id: number;
@@ -20,6 +21,7 @@ interface AppContextValue {
   refreshConfig: () => Promise<void>;
   setUser: (user: User | null) => void;
   notify: (message: string, type?: 'success' | 'error' | 'info') => void;
+  copy: (text: string, successMessage?: string, emptyMessage?: string) => Promise<boolean>;
 }
 
 const defaultConfig: AppConfig = {
@@ -64,6 +66,24 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setConfig((c) => c || defaultConfig);
     }
   }, [user]);
+
+  const copy = useCallback(async (text: string, successMessage = '已复制到剪贴板', emptyMessage = '没有可复制的内容') => {
+    if (!text) { notify(emptyMessage, 'error'); return false; }
+    try {
+      await copyText(text);
+      notify(successMessage);
+      return true;
+    } catch {
+      notify('复制失败，请手动选择内容复制', 'error');
+      return false;
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    const onExpired = () => setUser(null);
+    window.addEventListener('muguang:auth-expired', onExpired);
+    return () => window.removeEventListener('muguang:auth-expired', onExpired);
+  }, []);
 
   const refreshUser = useCallback(async () => {
     try {
@@ -122,8 +142,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<AppContextValue>(() => ({
-    user, config, loading, login, logout, refreshUser, refreshConfig, setUser, notify
-  }), [user, config, loading, login, logout, refreshUser, refreshConfig, notify]);
+    user, config, loading, login, logout, refreshUser, refreshConfig, setUser, notify, copy
+  }), [user, config, loading, login, logout, refreshUser, refreshConfig, notify, copy]);
 
   return (
     <AppContext.Provider value={value}>

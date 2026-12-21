@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { FolderOpen, Library, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Library, ShieldCheck } from 'lucide-react';
 import { api, post } from '../api';
 import { useApp } from '../context';
 import type { Asset, ImageGeneration, Project } from '../types';
@@ -14,6 +14,7 @@ export function SaveImageAssetModal({ generation, onClose }: { generation: Image
   const [tags, setTags] = useState('');
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(false);
+  const savingRef = useRef(false);
   useEffect(() => {
     if (!generation) return;
     setName((generation.prompt || '生成图片').slice(0, 40));
@@ -26,14 +27,15 @@ export function SaveImageAssetModal({ generation, onClose }: { generation: Image
     return () => controller.abort();
   }, [generation?.id]);
   async function save() {
-    if (!generation || saving || !name.trim()) return;
+    if (!generation || savingRef.current || !name.trim()) return;
+    savingRef.current = true;
     setSaving(true);
     try {
       const result = await post<{ asset: Asset; alreadySaved: boolean }>(`/image-generations/${generation.id}/save-asset`, { projectId: projectId || null, category, name: name.trim(), tags });
       notify(result.alreadySaved ? '这张图片已保存在所选文件夹与分类中' : `已保存到${projectId ? `《${projects.find((p) => p.id === projectId)?.title || ''}》` : '根目录/通用素材'}的${{ character: '角色', scene: '场景', prop: '道具', other: '其他' }[category as 'character']}分类`);
       onClose();
     } catch (error: any) { notify(error.message, 'error'); }
-    finally { setSaving(false); }
+    finally { savingRef.current = false; setSaving(false); }
   }
   return <Modal open={Boolean(generation)} onClose={saving ? () => {} : onClose} size="md" title="保存到资产库" subtitle="选择根目录的通用素材，或指定项目与资产分类。"
     footer={<><button className="btn btn-secondary" type="button" onClick={onClose} disabled={saving}>取消</button><button className="btn btn-primary" type="button" onClick={save} disabled={saving || loading || !name.trim()}>{saving ? <Spinner size={15}/> : <Library size={15}/>}保存素材</button></>}>

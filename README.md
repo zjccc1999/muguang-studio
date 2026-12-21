@@ -255,7 +255,7 @@ docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:g
 
 | 变量 | 说明 |
 | --- | --- |
-| `APP_HOST` | 监听地址，`muguang start` 默认 `127.0.0.1`，其次回退 `HOST`。容器内设为 `0.0.0.0`；桌面端可保持回环，由后台“允许局域网访问”切换。 |
+| `APP_HOST` | 监听地址，`muguang start` 依次回退 `HOST`、`127.0.0.1`。后台“允许局域网访问”默认开启并监听 `0.0.0.0`；在后台关闭（或设置 `lan_enabled=false`）后仅监听回环。 |
 | `APP_PORT` | 首选端口回退；优先级为 `--port` > `MUGUANG_PORT` > `APP_PORT` > `.env` 中的 `APP_PORT` > `8787`。 |
 | `APP_DATA_HOME` | 数据根目录；设置后数据与媒体默认位于 `<APP_DATA_HOME>/data`、`<APP_DATA_HOME>/storage`。未设置时使用 `<root>/runtime/data` 与 `<root>/runtime/storage`。 |
 | `DATA_DIR` / `STORAGE_DIR` | 分别覆盖数据目录（SQLite、`master.key`、`updates`）与媒体目录，优先于由 `APP_DATA_HOME` 推导的路径。 |
@@ -264,6 +264,7 @@ docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:g
 | `SEEDANCE_BASE_URL` | zhenzhen AI 上游地址覆盖；默认 `https://api.seedance.nz`。 |
 | `APP_ADMIN_EMAIL` / `APP_ADMIN_PASSWORD` | 首次初始化管理员的邮箱与密码（默认 `admin@zjccc` / `zjccc`），仅在首次建库时生效。 |
 | `OUTBOUND_PROXY` | 模型请求的默认 HTTP/HTTPS 代理。优先级：渠道代理 > 后台出站代理设置 > 该变量。 |
+| `MUGUANG_UPDATE_PROXY` | 版本更新检查与下载的代理回退（支持 `http://`、`https://`、`socks5://`、`socks5h://`）；优先级：后台「版本更新代理」> 后台「全局出站代理」> 该变量 > 系统环境代理。 |
 | `TRUST_PROXY` | 非空时信任 `X-Forwarded-For` 首个地址作为客户端 IP；仅在可信反向代理之后开启。 |
 | `PUBLIC_BASE_URL` | 对外访问基址，参与 Cookie 会话的同源写请求校验；反向代理或自定义域名时设置。 |
 | `MUGUANG_GITHUB_TOKEN` | 检查和下载 GitHub Release 的可选读取令牌；依次回退 `GITHUB_TOKEN`、`GH_TOKEN`、`gh auth`、`git credential`，不会打印到日志。 |
@@ -278,7 +279,7 @@ docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:g
 - **本地数据**：SQLite（WAL 模式）与媒体文件保存在本机。停止服务后同时备份数据目录、媒体目录与 `<数据目录>/master.key`（或你的 `APP_SECRET`）；丢失密钥后已保存的渠道 API Key 无法解密。Docker 部署备份持久卷 `/data`。
 - **凭据保护**：渠道 API Key 以 AES-256-GCM 在本机加密存储，只显示掩码提示；登录密码用 scrypt 加盐哈希，会话 Cookie 为 `HttpOnly`、`SameSite=Lax`。Agent API Key 只以 SHA-256 哈希入库，明文仅在创建时返回一次。
 - **Agent API 权限**：`read` 用于读取能力、项目、素材和任务；`write` 用于修改项目、剧本、分镜与素材（含批量上传）；`generate` 用于提交视频/图片/技能生成及取消、重试。生成类请求必须携带 8–128 字符的 `Idempotency-Key`；不开放删除操作；每个 Key 限流 180 次/分钟。
-- **CORS / CSRF**：服务不放开跨域资源共享；带登录 Cookie 的写请求若携带 `Origin`，只接受同源或 `PUBLIC_BASE_URL` / 后台 `publicBaseUrl` 声明的来源，否则返回 403。Bearer 方式的 Agent API 不走该 Cookie 规则。服务默认只监听回环地址，管理后台可开启局域网访问；应用不会修改系统防火墙或路由器映射。
+- **CORS / CSRF**：服务不放开跨域资源共享；带登录 Cookie 的写请求若携带 `Origin`，只接受同源或 `PUBLIC_BASE_URL` / 后台 `publicBaseUrl` 声明的来源，否则返回 403。Bearer 方式的 Agent API 不走该 Cookie 规则。局域网访问默认开启（监听 `0.0.0.0`），所有设备仍需登录；管理员可在后台关闭“允许局域网访问”切回仅本机监听。应用不会修改系统防火墙或路由器映射，首次局域网访问请放行系统防火墙端口并尽快修改默认管理员密码。
 - **敏感文件**：`.env`、`runtime/`、`data/`、`storage/`、日志、数据库、`master.key`、`initial-admin.txt` 不要提交到 Git 或放入发布包。
 
 ## 开发与测试

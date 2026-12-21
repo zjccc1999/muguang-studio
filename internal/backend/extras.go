@@ -13,7 +13,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
@@ -84,7 +83,19 @@ func (a *App) updateSettings(s map[string]string) map[string]any {
 		"latestVersion":              nullableOrEmpty(s["update_latest_version"]),
 		"lastError":                  nullableOrEmpty(s["update_last_error"]),
 		"lastDownloadPath":           nullableOrEmpty(s["update_last_download_path"]),
+		"updateProxy":                s["update_proxy"],
 	}
+}
+
+// updateProxyURL resolves the effective update proxy: the dedicated update
+// proxy wins, then the general outbound proxy, then the environment override.
+func updateProxyURL(s map[string]string) string {
+	for _, candidate := range []string{s["update_proxy"], s["outbound_proxy"], os.Getenv("MUGUANG_UPDATE_PROXY")} {
+		if v := strings.TrimSpace(candidate); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func nullableOrEmpty(v string) any {
@@ -131,6 +142,7 @@ func (a *App) adminOpenConfigDir(w http.ResponseWriter, r *http.Request) {
 func (a *App) checkUpdates(ctx context.Context, tokenOverride string) (updater.Result, error) {
 	s := a.getSettings()
 	channel := defaultStr(s["update_channel"], "stable")
+	proxy := updateProxyURL(s)
 	token := tokenOverride
 	if token == "" {
 		token = updater.ResolveToken()
@@ -143,6 +155,7 @@ func (a *App) checkUpdates(ctx context.Context, tokenOverride string) (updater.R
 		APIBase:        os.Getenv("MUGUANG_GITHUB_API"),
 		Token:          token,
 		Channel:        channel,
+		ProxyURL:       proxy,
 	})
 }
 
@@ -186,6 +199,12 @@ func redactError(err error, token string) string {
 
 func (a *App) adminDownloadUpdate(w http.ResponseWriter, r *http.Request) {
 	if _, ok := a.adminAuth(w, r); !ok {
+		return
+	}
+	proxy := updateProxyURL(a.getSettings())
+	transport, proxyErr := updater.NewProxyTransport(proxy)
+	if proxyErr != nil {
+		a.fail(w, 400, "更新代理地址无效："+proxyErr.Error())
 		return
 	}
 	body, _ := adminDecodeOptionalBody(r)
@@ -242,10 +261,13 @@ func (a *App) adminDownloadUpdate(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 400, "更新路径不合法")
 		return
 	}
-	if data, err := os.ReadFile(dest); err == nil && result.AssetSHA256 != "" {
-		sum := sha256.Sum256(data)
-		if strings.EqualFold(hex.EncodeToString(sum[:]), result.AssetSHA256) {
-			a.json(w, 200, map[string]any{"ok": true, "alreadyDownloaded": true, "path": dest, "assetName": assetName, "sha256": hex.EncodeToString(sum[:]), "bytes": len(data), "version": result.LatestVersion})
+	if existing, openErr := os.Open(dest); openErr == nil {
+		hasher := sha256.New()
+		n, copyErr := io.Copy(hasher, existing)
+		existing.Close()
+		sumHex := hex.EncodeToString(hasher.Sum(nil))
+		if copyErr == nil && strings.EqualFold(sumHex, result.AssetSHA256) {
+			a.json(w, 200, map[string]any{"ok": true, "alreadyDownloaded": true, "path": dest, "assetName": assetName, "sha256": sumHex, "bytes": n, "version": result.LatestVersion})
 			return
 		}
 	}
@@ -260,7 +282,7 @@ func (a *App) adminDownloadUpdate(w http.ResponseWriter, r *http.Request) {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	client := &http.Client{
-		Timeout: 10 * time.Minute, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment},
+		Timeout: 10 * time.Minute, Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 8 {
 				return errors.New("too many redirects")
@@ -467,5 +489,3 @@ func sumEpisode(items []episodeCost, pick func(episodeCost) int64) int64 {
 	}
 	return total
 }
-
-var _ = strconv.Itoa

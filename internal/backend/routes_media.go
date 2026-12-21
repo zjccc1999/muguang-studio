@@ -20,6 +20,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +31,11 @@ import (
 const (
 	mediaMaxUploadBytes = 250 * 1024 * 1024
 	mediaMaxBatchFiles  = 50
+	// mediaMaxImagePixels bounds decode allocations for uploaded/generated image
+	// thumbnails. Real assets top out near 13 MP; 64 MP leaves headroom for
+	// 48–50 MP camera files while rejecting decompression bombs before decode.
+	mediaMaxImagePixels = 64_000_000
+	mediaMaxImageSide   = 16384
 )
 
 var (
@@ -93,6 +99,12 @@ func (a *App) mediaFailErr(w http.ResponseWriter, err error, fallback string) {
 	}
 	logf("[media] %v", err)
 	a.fail(w, 500, fallback)
+}
+
+// mediaIsAdminAuth mirrors requireAdmin: agent identities owned by an admin
+// user are never treated as administrators.
+func mediaIsAdminAuth(auth *AuthInfo) bool {
+	return auth != nil && !auth.Agent && str(auth.UserRow, "role") == "admin"
 }
 
 // mediaAuth accepts the agent middleware's injected identity before falling back to cookie/JWT auth.
@@ -439,17 +451,6 @@ func (a *App) mediaFreshUser(id int64) any {
 		return nil
 	}
 	return mapUser(row, false)
-}
-
-func (a *App) mediaCount(query string, args ...any) (int64, error) {
-	row, ok, err := a.queryRow(query, args...)
-	if err != nil {
-		return 0, err
-	}
-	if !ok {
-		return 0, nil
-	}
-	return rowInt(row, "n"), nil
 }
 
 // ---------- model helpers ----------
@@ -888,28 +889,29 @@ func (a *App) mediaListGenerations(f mediaGenerationFilter) ([]map[string]any, e
 	return out, nil
 }
 
+// mediaTaskStats aggregates all task counters in one table scan instead of five
+// separate COUNT round-trips.
+func (a *App) mediaTaskStats(table string) (map[string]any, error) {
+	row, ok, err := a.queryRow(`SELECT COUNT(*) AS total,
+		COALESCE(SUM(CASE WHEN status IN ('queued','submitting','processing') THEN 1 ELSE 0 END), 0) AS active,
+		COALESCE(SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END), 0) AS succeeded,
+		COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) AS failed,
+		COALESCE(SUM(CASE WHEN status = 'canceled' THEN 1 ELSE 0 END), 0) AS canceled
+		FROM ` + table)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return map[string]any{"total": int64(0), "active": int64(0), "succeeded": int64(0), "failed": int64(0), "canceled": int64(0)}, nil
+	}
+	return map[string]any{
+		"total": rowInt(row, "total"), "active": rowInt(row, "active"), "succeeded": rowInt(row, "succeeded"),
+		"failed": rowInt(row, "failed"), "canceled": rowInt(row, "canceled"),
+	}, nil
+}
+
 func (a *App) mediaGenerationStats() (map[string]any, error) {
-	total, err := a.mediaCount("SELECT COUNT(*) AS n FROM generations")
-	if err != nil {
-		return nil, err
-	}
-	active, err := a.mediaCount("SELECT COUNT(*) AS n FROM generations WHERE status IN ('queued','submitting','processing')")
-	if err != nil {
-		return nil, err
-	}
-	succeeded, err := a.mediaCount("SELECT COUNT(*) AS n FROM generations WHERE status = 'succeeded'")
-	if err != nil {
-		return nil, err
-	}
-	failed, err := a.mediaCount("SELECT COUNT(*) AS n FROM generations WHERE status = 'failed'")
-	if err != nil {
-		return nil, err
-	}
-	canceled, err := a.mediaCount("SELECT COUNT(*) AS n FROM generations WHERE status = 'canceled'")
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"total": total, "active": active, "succeeded": succeeded, "failed": failed, "canceled": canceled}, nil
+	return a.mediaTaskStats("generations")
 }
 
 func (a *App) handleMediaGenerationList(w http.ResponseWriter, r *http.Request) {
@@ -1256,7 +1258,7 @@ func (a *App) handleMediaGenerationCancel(w http.ResponseWriter, r *http.Request
 		return
 	}
 	userID := rowInt(auth.UserRow, "id")
-	if str(auth.UserRow, "role") != "admin" && rowInt(row, "user_id") != userID {
+	if !mediaIsAdminAuth(auth) && rowInt(row, "user_id") != userID {
 		a.fail(w, 403, "无权取消该任务")
 		return
 	}
@@ -1301,7 +1303,7 @@ func (a *App) handleMediaGenerationRetry(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	userID := rowInt(auth.UserRow, "id")
-	if str(auth.UserRow, "role") != "admin" && rowInt(original, "user_id") != userID {
+	if !mediaIsAdminAuth(auth) && rowInt(original, "user_id") != userID {
 		a.fail(w, 403, "无权重试该任务")
 		return
 	}
@@ -1418,17 +1420,20 @@ func (a *App) handleMediaGenerationDelete(w http.ResponseWriter, r *http.Request
 		a.fail(w, 409, "进行中的任务不能删除，请先取消或等待完成")
 		return
 	}
-	if lp := str(row, "local_video_path"); lp != "" {
-		mediaRemoveFile(a.mediaStorageFile(lp))
-	}
-	if thumb := mediaContainedPath(a.StorageDir, filepath.Join("thumbs", str(row, "id")+".jpg")); thumb != "" {
-		mediaRemoveFile(thumb)
-	}
-	if _, err := a.execSQL("DELETE FROM generations WHERE id = ?", str(row, "id")); err != nil {
+	id = str(row, "id")
+	if _, err := a.execSQL("DELETE FROM generations WHERE id = ?", id); err != nil {
 		a.mediaFailErr(w, err, "服务器内部错误")
 		return
 	}
-	a.logActivity(auth.UserRow, "删除生成记录", "generation", str(row, "id"), str(row, "model_name"), a.clientIP(r))
+	// Row removal is authoritative; files are best-effort cleanup afterwards so
+	// a failed DELETE can never leave a record pointing at deleted media.
+	if lp := str(row, "local_video_path"); lp != "" {
+		mediaRemoveFile(a.mediaStorageFile(lp))
+	}
+	if thumb := mediaContainedPath(a.StorageDir, filepath.Join("thumbs", id+".jpg")); thumb != "" {
+		mediaRemoveFile(thumb)
+	}
+	a.logActivity(auth.UserRow, "删除生成记录", "generation", id, str(row, "model_name"), a.clientIP(r))
 	a.json(w, 200, map[string]any{"ok": true})
 }
 
@@ -1521,27 +1526,7 @@ func (a *App) mediaListImageGenerations(status, search string, limit int, includ
 }
 
 func (a *App) mediaImageStats() (map[string]any, error) {
-	total, err := a.mediaCount("SELECT COUNT(*) AS n FROM image_generations")
-	if err != nil {
-		return nil, err
-	}
-	active, err := a.mediaCount("SELECT COUNT(*) AS n FROM image_generations WHERE status IN ('queued','submitting','processing')")
-	if err != nil {
-		return nil, err
-	}
-	succeeded, err := a.mediaCount("SELECT COUNT(*) AS n FROM image_generations WHERE status = 'succeeded'")
-	if err != nil {
-		return nil, err
-	}
-	failed, err := a.mediaCount("SELECT COUNT(*) AS n FROM image_generations WHERE status = 'failed'")
-	if err != nil {
-		return nil, err
-	}
-	canceled, err := a.mediaCount("SELECT COUNT(*) AS n FROM image_generations WHERE status = 'canceled'")
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"total": total, "active": active, "succeeded": succeeded, "failed": failed, "canceled": canceled}, nil
+	return a.mediaTaskStats("image_generations")
 }
 
 func (a *App) handleMediaImageGenerationList(w http.ResponseWriter, r *http.Request) {
@@ -1788,7 +1773,7 @@ func (a *App) handleMediaImageGenerationCancel(w http.ResponseWriter, r *http.Re
 		return
 	}
 	userID := rowInt(auth.UserRow, "id")
-	if str(auth.UserRow, "role") != "admin" && rowInt(row, "user_id") != userID {
+	if !mediaIsAdminAuth(auth) && rowInt(row, "user_id") != userID {
 		a.fail(w, 403, "无权取消该任务")
 		return
 	}
@@ -1833,7 +1818,7 @@ func (a *App) handleMediaImageGenerationRetry(w http.ResponseWriter, r *http.Req
 		return
 	}
 	userID := rowInt(auth.UserRow, "id")
-	if str(auth.UserRow, "role") != "admin" && rowInt(original, "user_id") != userID {
+	if !mediaIsAdminAuth(auth) && rowInt(original, "user_id") != userID {
 		a.fail(w, 403, "无权重试该任务")
 		return
 	}
@@ -1945,6 +1930,23 @@ func mediaImageDimensions(data []byte) (any, any) {
 	return int64(cfg.Width), int64(cfg.Height)
 }
 
+// mediaImageConfigValid reports whether decoded dimensions stay inside the
+// thumbnail pixel budget (checked before any full decode).
+func mediaImageConfigValid(w, h int) bool {
+	if w <= 0 || h <= 0 || w > mediaMaxImageSide || h > mediaMaxImageSide {
+		return false
+	}
+	return int64(w)*int64(h) <= mediaMaxImagePixels
+}
+
+func mediaValidateImageConfig(cfg image.Config) error {
+	if mediaImageConfigValid(cfg.Width, cfg.Height) {
+		return nil
+	}
+	return mediaErr(400, fmt.Sprintf("图片尺寸过大（%d×%d）：单边最多 %d 像素，总计最多 %d 万像素",
+		cfg.Width, cfg.Height, mediaMaxImageSide, mediaMaxImagePixels/10000))
+}
+
 func mediaWriteExclusive(dst string, data []byte) error {
 	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -1962,19 +1964,201 @@ func mediaWriteExclusive(dst string, data []byte) error {
 	return nil
 }
 
-func mediaClamp8(v float64) uint8 {
-	if v <= 0 {
-		return 0
-	}
-	if v >= 255 {
-		return 255
-	}
-	return uint8(math.Round(v))
+// mediaThumbPV is a straight-alpha sRGB sample (0–255 channels).
+type mediaThumbPV struct{ r, g, b, a uint8 }
+
+type mediaThumbReader interface {
+	mediaRead(x, y int) mediaThumbPV
 }
 
-// mediaWriteThumb renders a <=512px JPEG thumbnail over #f3f5fa using only the stdlib decoders.
-func mediaWriteThumb(data []byte, dst string) bool {
-	img, _, err := image.Decode(bytes.NewReader(data))
+type mediaThumbNRGBA struct{ img *image.NRGBA }
+
+func (m mediaThumbNRGBA) mediaRead(x, y int) mediaThumbPV {
+	o := m.img.PixOffset(x, y)
+	p := m.img.Pix
+	return mediaThumbPV{p[o], p[o+1], p[o+2], p[o+3]}
+}
+
+type mediaThumbRGBA struct{ img *image.RGBA }
+
+func (m mediaThumbRGBA) mediaRead(x, y int) mediaThumbPV {
+	o := m.img.PixOffset(x, y)
+	p := m.img.Pix
+	a := p[o+3]
+	if a == 255 {
+		return mediaThumbPV{p[o], p[o+1], p[o+2], 255}
+	}
+	if a == 0 {
+		return mediaThumbPV{}
+	}
+	// Undo premultiplication the same way color.NRGBAModel does.
+	r := uint8((uint32(p[o]) * 0xffff / uint32(a)) >> 8)
+	g := uint8((uint32(p[o+1]) * 0xffff / uint32(a)) >> 8)
+	b := uint8((uint32(p[o+2]) * 0xffff / uint32(a)) >> 8)
+	return mediaThumbPV{r, g, b, a}
+}
+
+type mediaThumbYCbCr struct{ img *image.YCbCr }
+
+func (m mediaThumbYCbCr) mediaRead(x, y int) mediaThumbPV {
+	r, g, b := color.YCbCrToRGB(m.img.Y[m.img.YOffset(x, y)], m.img.Cb[m.img.COffset(x, y)], m.img.Cr[m.img.COffset(x, y)])
+	return mediaThumbPV{r, g, b, 255}
+}
+
+type mediaThumbGray struct{ img *image.Gray }
+
+func (m mediaThumbGray) mediaRead(x, y int) mediaThumbPV {
+	v := m.img.Pix[m.img.PixOffset(x, y)]
+	return mediaThumbPV{v, v, v, 255}
+}
+
+type mediaThumbPaletted struct {
+	img *image.Paletted
+	pal []mediaThumbPV
+}
+
+func (m mediaThumbPaletted) mediaRead(x, y int) mediaThumbPV {
+	idx := int(m.img.Pix[m.img.PixOffset(x, y)])
+	if idx < len(m.pal) {
+		return m.pal[idx]
+	}
+	return mediaThumbPV{}
+}
+
+type mediaThumbGeneric struct{ img image.Image }
+
+func (m mediaThumbGeneric) mediaRead(x, y int) mediaThumbPV {
+	c := color.NRGBAModel.Convert(m.img.At(x, y)).(color.NRGBA)
+	return mediaThumbPV{c.R, c.G, c.B, c.A}
+}
+
+func mediaThumbReaderFor(img image.Image) mediaThumbReader {
+	switch s := img.(type) {
+	case *image.NRGBA:
+		return mediaThumbNRGBA{s}
+	case *image.RGBA:
+		return mediaThumbRGBA{s}
+	case *image.YCbCr:
+		return mediaThumbYCbCr{s}
+	case *image.Gray:
+		return mediaThumbGray{s}
+	case *image.Paletted:
+		pal := make([]mediaThumbPV, len(s.Palette))
+		for i, c := range s.Palette {
+			n := color.NRGBAModel.Convert(c).(color.NRGBA)
+			pal[i] = mediaThumbPV{n.R, n.G, n.B, n.A}
+		}
+		return mediaThumbPaletted{s, pal}
+	default:
+		return mediaThumbGeneric{img}
+	}
+}
+
+func mediaBlendByte(num, den uint32) uint8 {
+	if den == 0 {
+		return 0
+	}
+	v := (num + den/2) / den
+	if v > 255 {
+		return 255
+	}
+	return uint8(v)
+}
+
+// mediaScaleThumb box-filters (up to 8×8 samples per output pixel, matching the
+// historical geometry) directly on the decoded pixel buffers, then composites
+// over #f3f5fa with integer alpha math. Rows are rendered in parallel.
+func mediaScaleThumb(img image.Image, b image.Rectangle, tw, th int) *image.RGBA {
+	out := image.NewRGBA(image.Rect(0, 0, tw, th))
+	reader := mediaThumbReaderFor(img)
+	w, h := b.Dx(), b.Dy()
+	const bgR, bgG, bgB = 0xf3, 0xf5, 0xfa
+	scaleRow := func(y int) {
+		sy0 := b.Min.Y + y*h/th
+		sy1 := b.Min.Y + (y+1)*h/th
+		if sy1 <= sy0 {
+			sy1 = sy0 + 1
+		}
+		row := out.Pix[y*out.Stride : y*out.Stride+tw*4]
+		for x := 0; x < tw; x++ {
+			sx0 := b.Min.X + x*w/tw
+			sx1 := b.Min.X + (x+1)*w/tw
+			if sx1 <= sx0 {
+				sx1 = sx0 + 1
+			}
+			stepX := 1
+			if sx1-sx0 > 8 {
+				stepX = (sx1 - sx0) / 8
+			}
+			stepY := 1
+			if sy1-sy0 > 8 {
+				stepY = (sy1 - sy0) / 8
+			}
+			var sr, sg, sb, sa, cnt uint32
+			for yy := sy0; yy < sy1; yy += stepY {
+				for xx := sx0; xx < sx1; xx += stepX {
+					p := reader.mediaRead(xx, yy)
+					a := uint32(p.a)
+					sr += uint32(p.r) * a
+					sg += uint32(p.g) * a
+					sb += uint32(p.b) * a
+					sa += a
+					cnt++
+				}
+			}
+			if cnt == 0 {
+				cnt = 1
+			}
+			inv := 255*cnt - sa
+			den := 255 * cnt
+			o := x * 4
+			row[o] = mediaBlendByte(sr+uint32(bgR)*inv, den)
+			row[o+1] = mediaBlendByte(sg+uint32(bgG)*inv, den)
+			row[o+2] = mediaBlendByte(sb+uint32(bgB)*inv, den)
+			row[o+3] = 255
+		}
+	}
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 2 || tw*th < 16384 || workers > th {
+		workers = 1
+	}
+	if workers == 1 {
+		for y := 0; y < th; y++ {
+			scaleRow(y)
+		}
+		return out
+	}
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		from := i * th / workers
+		to := (i + 1) * th / workers
+		go func(from, to int) {
+			defer wg.Done()
+			for y := from; y < to; y++ {
+				scaleRow(y)
+			}
+		}(from, to)
+	}
+	wg.Wait()
+	return out
+}
+
+// mediaWriteThumbFrom renders a <=512px JPEG thumbnail over #f3f5fa from a
+// seekable image stream (stdlib decoders only). Dimensions are checked before
+// the full decode so decompression bombs are rejected without allocating.
+func mediaWriteThumbFrom(r io.ReadSeeker, dst string) bool {
+	cfg, _, err := image.DecodeConfig(r)
+	if err != nil || !mediaImageConfigValid(cfg.Width, cfg.Height) {
+		return false
+	}
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return false
+	}
+	img, _, err := image.Decode(r)
 	if err != nil {
 		return false
 	}
@@ -1995,50 +2179,7 @@ func mediaWriteThumb(data []byte, dst string) bool {
 			th = 1
 		}
 	}
-	out := image.NewRGBA(image.Rect(0, 0, tw, th))
-	const bgR, bgG, bgB = 0xf3, 0xf5, 0xfa
-	for y := 0; y < th; y++ {
-		sy0 := b.Min.Y + y*h/th
-		sy1 := b.Min.Y + (y+1)*h/th
-		if sy1 <= sy0 {
-			sy1 = sy0 + 1
-		}
-		for x := 0; x < tw; x++ {
-			sx0 := b.Min.X + x*w/tw
-			sx1 := b.Min.X + (x+1)*w/tw
-			if sx1 <= sx0 {
-				sx1 = sx0 + 1
-			}
-			stepX := 1
-			if sx1-sx0 > 8 {
-				stepX = (sx1 - sx0) / 8
-			}
-			stepY := 1
-			if sy1-sy0 > 8 {
-				stepY = (sy1 - sy0) / 8
-			}
-			var sr, sg, sb, sa, cnt float64
-			for yy := sy0; yy < sy1; yy += stepY {
-				for xx := sx0; xx < sx1; xx += stepX {
-					c := color.NRGBAModel.Convert(img.At(xx, yy)).(color.NRGBA)
-					alpha := float64(c.A) / 255.0
-					sr += float64(c.R) * alpha
-					sg += float64(c.G) * alpha
-					sb += float64(c.B) * alpha
-					sa += alpha
-					cnt++
-				}
-			}
-			if cnt == 0 {
-				cnt = 1
-			}
-			invA := 1 - sa/cnt
-			r := sr/cnt + float64(bgR)*invA
-			g := sg/cnt + float64(bgG)*invA
-			bl := sb/cnt + float64(bgB)*invA
-			out.SetRGBA(x, y, color.RGBA{R: mediaClamp8(r), G: mediaClamp8(g), B: mediaClamp8(bl), A: 255})
-		}
-	}
+	out := mediaScaleThumb(img, b, tw, th)
 	f, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return false
@@ -2053,6 +2194,11 @@ func mediaWriteThumb(data []byte, dst string) bool {
 		return false
 	}
 	return true
+}
+
+// mediaWriteThumb renders a <=512px JPEG thumbnail over #f3f5fa using only the stdlib decoders.
+func mediaWriteThumb(data []byte, dst string) bool {
+	return mediaWriteThumbFrom(bytes.NewReader(data), dst)
 }
 
 // assetThumbName returns the storage file name for an asset's generated thumbnail.
@@ -2077,8 +2223,9 @@ func (a *App) mediaEnsureAssetThumb(assetID int64, srcPath string) (string, bool
 		return "", false
 	}
 	url := "/media/thumbs/" + name
-	a.assetThumbMu.Lock()
-	defer a.assetThumbMu.Unlock()
+	stripe := &a.assetThumbStripes[assetID%int64(len(a.assetThumbStripes))]
+	stripe.Lock()
+	defer stripe.Unlock()
 	if st, err := os.Stat(dst); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
 		return url, true
 	}
@@ -2086,15 +2233,16 @@ func (a *App) mediaEnsureAssetThumb(assetID int64, srcPath string) (string, bool
 	if err != nil || !srcInfo.Mode().IsRegular() || srcInfo.Size() <= 0 || srcInfo.Size() > mediaMaxUploadBytes {
 		return "", false
 	}
-	data, err := os.ReadFile(srcPath)
-	if err != nil || len(data) == 0 {
+	src, err := os.Open(srcPath)
+	if err != nil {
 		return "", false
 	}
+	defer src.Close()
 	// A zero-byte or stale leftover cannot be opened with O_EXCL; clear it before rendering.
 	if _, statErr := os.Stat(dst); statErr == nil {
 		_ = os.Remove(dst)
 	}
-	if !mediaWriteThumb(data, dst) {
+	if !mediaWriteThumbFrom(src, dst) {
 		_ = os.Remove(dst)
 		return "", false
 	}
@@ -2428,7 +2576,7 @@ func (a *App) handleMediaImageGenerationSaveAsset(w http.ResponseWriter, r *http
 		return
 	}
 	id := r.PathValue("id")
-	if str(auth.UserRow, "role") != "admin" {
+	if !mediaIsAdminAuth(auth) {
 		owner, found, qErr := a.queryRow("SELECT user_id FROM image_generations WHERE id = ?", id)
 		if qErr != nil {
 			a.mediaFailErr(w, qErr, "服务器内部错误")
@@ -2492,17 +2640,18 @@ func (a *App) handleMediaImageGenerationDelete(w http.ResponseWriter, r *http.Re
 		a.fail(w, 409, "进行中的任务不能删除")
 		return
 	}
-	if lp := str(row, "local_image_path"); lp != "" {
-		mediaRemoveFile(a.mediaStorageFile(lp))
-	}
-	if thumb := mediaContainedPath(a.StorageDir, filepath.Join("thumbs", "img_"+str(row, "id")+".jpg")); thumb != "" {
-		mediaRemoveFile(thumb)
-	}
-	if _, err := a.execSQL("DELETE FROM image_generations WHERE id = ?", str(row, "id")); err != nil {
+	id = str(row, "id")
+	if _, err := a.execSQL("DELETE FROM image_generations WHERE id = ?", id); err != nil {
 		a.mediaFailErr(w, err, "服务器内部错误")
 		return
 	}
-	a.logActivity(auth.UserRow, "删除图片记录", "image_generation", str(row, "id"), str(row, "model_name"), a.clientIP(r))
+	if lp := str(row, "local_image_path"); lp != "" {
+		mediaRemoveFile(a.mediaStorageFile(lp))
+	}
+	if thumb := mediaContainedPath(a.StorageDir, filepath.Join("thumbs", "img_"+id+".jpg")); thumb != "" {
+		mediaRemoveFile(thumb)
+	}
+	a.logActivity(auth.UserRow, "删除图片记录", "image_generation", id, str(row, "model_name"), a.clientIP(r))
 	a.json(w, 200, map[string]any{"ok": true})
 }
 
@@ -2732,6 +2881,11 @@ func (a *App) mediaParseMultipart(r *http.Request, field string, maxFiles int, s
 			cleanup()
 			return nil, nil, mediaErr(413, "文件不能超过 250MB")
 		}
+		if written == 0 {
+			_ = os.Remove(fullPath)
+			cleanup()
+			return nil, nil, mediaErr(400, "文件不能为空")
+		}
 		uploads = append(uploads, &mediaUpload{
 			OriginalName: orig, FileName: storedName, Path: fullPath, Mime: mediaExtMime[storedExt], Ext: storedExt, Size: written,
 		})
@@ -2745,6 +2899,33 @@ func mediaRemoveUploads(uploads []*mediaUpload) {
 			_ = os.Remove(u.Path)
 		}
 	}
+}
+
+// mediaInspectUploadedImage validates an uploaded image before it is stored as
+// an asset: DecodeConfig must succeed within the pixel/side budget, or the file
+// must carry a WebP signature (the stdlib has no WebP decoder, so it stays
+// accepted without dimensions or a generated thumbnail).
+func mediaInspectUploadedImage(path string) (any, any, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, mediaErr(400, "上传文件读取失败")
+	}
+	defer f.Close()
+	head := make([]byte, 12)
+	n, _ := io.ReadFull(f, head)
+	head = head[:n]
+	if _, err := f.Seek(0, io.SeekStart); err == nil {
+		if cfg, _, cfgErr := image.DecodeConfig(f); cfgErr == nil {
+			if verr := mediaValidateImageConfig(cfg); verr != nil {
+				return nil, nil, verr
+			}
+			return int64(cfg.Width), int64(cfg.Height), nil
+		}
+	}
+	if len(head) >= 12 && string(head[:4]) == "RIFF" && string(head[8:12]) == "WEBP" {
+		return nil, nil, nil
+	}
+	return nil, nil, mediaErr(400, "图片文件无法解析或已损坏")
 }
 
 func (a *App) mediaSaveUploadedAsset(up *mediaUpload, userID int64, projectID any, category, name string, tags []string, description string) (map[string]any, error) {
@@ -2776,13 +2957,12 @@ func (a *App) mediaSaveUploadedAsset(up *mediaUpload, userID int64, projectID an
 	}
 	var width, height, duration any
 	if typ == "image" {
-		if f, err := os.Open(up.Path); err == nil {
-			if cfg, _, derr := image.DecodeConfig(f); derr == nil && cfg.Width > 0 && cfg.Height > 0 {
-				width = int64(cfg.Width)
-				height = int64(cfg.Height)
-			}
-			f.Close()
+		w, h, ierr := mediaInspectUploadedImage(up.Path)
+		if ierr != nil {
+			_ = os.Remove(up.Path)
+			return nil, ierr
 		}
+		width, height = w, h
 	}
 	size := up.Size
 	if size == 0 {
@@ -3033,7 +3213,7 @@ func (a *App) handleMediaAssetPatch(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 404, "素材不存在")
 		return
 	}
-	if rowBool(row, "is_system") && str(auth.UserRow, "role") != "admin" {
+	if rowBool(row, "is_system") && !mediaIsAdminAuth(auth) {
 		a.fail(w, 403, "系统内置素材仅管理员可修改")
 		return
 	}
@@ -3153,6 +3333,10 @@ func (a *App) handleMediaAssetDelete(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 404, "素材不存在")
 		return
 	}
+	if _, err := a.execSQL("DELETE FROM assets WHERE id = ?", id); err != nil {
+		a.mediaFailErr(w, err, "服务器内部错误")
+		return
+	}
 	if fp := str(row, "file_path"); fp != "" {
 		if file := a.mediaURLToPath(fp); file != "" {
 			mediaRemoveFile(file)
@@ -3163,9 +3347,9 @@ func (a *App) handleMediaAssetDelete(w http.ResponseWriter, r *http.Request) {
 			mediaRemoveFile(thumb)
 		}
 	}
-	if _, err := a.execSQL("DELETE FROM assets WHERE id = ?", id); err != nil {
-		a.mediaFailErr(w, err, "服务器内部错误")
-		return
+	// Backfilled thumbnails are addressed by asset id even when thumb_path was empty.
+	if genThumb := mediaContainedPath(a.StorageDir, filepath.Join("thumbs", assetThumbName(int64(id)))); genThumb != "" {
+		mediaRemoveFile(genThumb)
 	}
 	a.logActivity(auth.UserRow, "删除素材", "asset", strconv.Itoa(id), str(row, "name"), a.clientIP(r))
 	a.json(w, 200, map[string]any{"ok": true})
@@ -3495,7 +3679,7 @@ func (a *App) handleMediaSkillRunCancel(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	userID := rowInt(auth.UserRow, "id")
-	if str(auth.UserRow, "role") != "admin" && rowInt(row, "user_id") != userID {
+	if !mediaIsAdminAuth(auth) && rowInt(row, "user_id") != userID {
 		a.fail(w, 403, "无权取消该任务")
 		return
 	}
@@ -3534,7 +3718,7 @@ func (a *App) handleMediaSkillRunRetry(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 404, "原技能任务不存在")
 		return
 	}
-	if str(auth.UserRow, "role") != "admin" && rowInt(old, "user_id") != rowInt(auth.UserRow, "id") {
+	if !mediaIsAdminAuth(auth) && rowInt(old, "user_id") != rowInt(auth.UserRow, "id") {
 		a.fail(w, 403, "只能重试自己的技能任务")
 		return
 	}

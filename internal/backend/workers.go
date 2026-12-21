@@ -12,7 +12,9 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -55,6 +57,14 @@ func wkStateFor(a *App) *wkAppState {
 		wkStates[a] = st
 	}
 	return st
+}
+
+// wkDropState releases the per-App worker bookkeeping when the App closes so
+// repeated New/Close cycles (tests, embedded restarts) do not leak states.
+func wkDropState(a *App) {
+	wkStatesMu.Lock()
+	delete(wkStates, a)
+	wkStatesMu.Unlock()
 }
 
 func wkDisabled() bool {
@@ -301,38 +311,75 @@ func (a *App) wkTick(st *wkAppState) {
 			logf("[worker] tick panic: %v", rec)
 		}
 	}()
+	// Per-tick caches avoid re-querying channel limits and active counts for every
+	// queued task (previously N+1). Launches increment the cached counters so the
+	// concurrency limits hold within a single tick.
+	type tickChannel struct {
+		row Row
+		ok  bool
+	}
+	channels := map[int64]tickChannel{}
+	activeVideo := map[int64]int{}
+	activeImage := map[int64]int{}
+	demoLoaded := false
+	demoActive := 0
+	lookupChannel := func(channelID int64) tickChannel {
+		if ch, seen := channels[channelID]; seen {
+			return ch
+		}
+		row, ok, _ := a.queryRow("SELECT concurrency_limit, provider, timeout_seconds FROM channels WHERE id = ?", channelID)
+		ch := tickChannel{row: row, ok: ok}
+		channels[channelID] = ch
+		return ch
+	}
+	getDemoActive := func() int {
+		if !demoLoaded {
+			gRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM generations WHERE provider = 'demo' AND status IN ('submitting','processing')")
+			iRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM image_generations WHERE provider = 'demo' AND status IN ('submitting','processing')")
+			demoActive = int(rowInt(gRow, "n") + rowInt(iRow, "n"))
+			demoLoaded = true
+		}
+		return demoActive
+	}
 	// --- video queued ---
-	if queued, err := a.queryRows("SELECT * FROM generations WHERE status = 'queued' AND provider_task_id IS NULL ORDER BY created_at ASC LIMIT 20"); err == nil {
+	if queued, err := a.queryRows("SELECT id, channel_id FROM generations WHERE status = 'queued' AND provider_task_id IS NULL ORDER BY created_at ASC LIMIT 20"); err == nil {
 		for _, row := range queued {
 			id := str(row, "id")
 			key := "gen:" + id
-			if wkCountInFlight(st, key) > 0 || wkIsInFlight(st, key) {
+			if wkIsInFlight(st, key) {
 				continue
 			}
 			channelID := rowInt(row, "channel_id")
-			channel, hasCh, _ := a.queryRow("SELECT concurrency_limit, provider, timeout_seconds FROM channels WHERE id = ?", channelID)
-			if !hasCh {
+			ch := lookupChannel(channelID)
+			if !ch.ok {
 				a.failGeneration(id, "原 API 渠道已被删除", "")
 				continue
 			}
-			activeRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM generations WHERE channel_id = ? AND (status IN ('submitting','processing') OR (status = 'queued' AND provider_task_id IS NOT NULL))", channelID)
-			active := int(rowInt(activeRow, "n"))
-			activeDemo := 0
-			if str(channel, "provider") == "demo" {
-				gRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM generations WHERE provider = 'demo' AND status IN ('submitting','processing')")
-				iRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM image_generations WHERE provider = 'demo' AND status IN ('submitting','processing')")
-				activeDemo = int(rowInt(gRow, "n") + rowInt(iRow, "n"))
+			active, seen := activeVideo[channelID]
+			if !seen {
+				activeRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM generations WHERE channel_id = ? AND (status IN ('submitting','processing') OR (status = 'queued' AND provider_task_id IS NOT NULL))", channelID)
+				active = int(rowInt(activeRow, "n"))
+				activeVideo[channelID] = active
 			}
-			if !wkCanStart(str(channel, "provider"), active, int(rowInt(channel, "concurrency_limit")), activeDemo) {
+			providerName := str(ch.row, "provider")
+			activeDemo := 0
+			if providerName == "demo" {
+				activeDemo = getDemoActive()
+			}
+			if !wkCanStart(providerName, active, int(rowInt(ch.row, "concurrency_limit")), activeDemo) {
 				continue
 			}
 			if wkClaim(st, key) {
+				activeVideo[channelID] = active + 1
+				if providerName == "demo" {
+					demoActive++
+				}
 				a.wkLaunchGeneration(id, st, key)
 			}
 		}
 	}
 	// --- video polling ---
-	if activeRows, err := a.queryRows("SELECT * FROM generations WHERE status IN ('submitting','processing') OR (status = 'queued' AND provider_task_id IS NOT NULL) ORDER BY updated_at ASC"); err == nil {
+	if activeRows, err := a.queryRows("SELECT id, updated_at, provider_task_id FROM generations WHERE status IN ('queued','submitting','processing') AND provider_task_id IS NOT NULL AND TRIM(provider_task_id) != '' ORDER BY updated_at ASC"); err == nil {
 		for _, row := range activeRows {
 			id := str(row, "id")
 			if strings.TrimSpace(str(row, "provider_task_id")) == "" {
@@ -348,7 +395,7 @@ func (a *App) wkTick(st *wkAppState) {
 		}
 	}
 	// --- image queued ---
-	if queued, err := a.queryRows("SELECT * FROM image_generations WHERE status = 'queued' AND provider_task_id IS NULL ORDER BY created_at ASC LIMIT 20"); err == nil {
+	if queued, err := a.queryRows("SELECT id, channel_id FROM image_generations WHERE status = 'queued' AND provider_task_id IS NULL ORDER BY created_at ASC LIMIT 20"); err == nil {
 		for _, row := range queued {
 			id := str(row, "id")
 			key := "img:" + id
@@ -356,35 +403,45 @@ func (a *App) wkTick(st *wkAppState) {
 				continue
 			}
 			channelID := rowInt(row, "channel_id")
-			channel, hasCh, _ := a.queryRow("SELECT concurrency_limit, provider, timeout_seconds FROM channels WHERE id = ?", channelID)
-			if !hasCh {
+			ch := lookupChannel(channelID)
+			if !ch.ok {
 				a.failImage(id, "原 API 渠道已被删除", "")
 				continue
 			}
-			activeRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM image_generations WHERE channel_id = ? AND (status IN ('submitting','processing') OR (status = 'queued' AND provider_task_id IS NOT NULL))", channelID)
-			active := int(rowInt(activeRow, "n"))
-			activeDemo := 0
-			if str(channel, "provider") == "demo" {
-				gRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM generations WHERE provider = 'demo' AND status IN ('submitting','processing')")
-				iRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM image_generations WHERE provider = 'demo' AND status IN ('submitting','processing')")
-				activeDemo = int(rowInt(gRow, "n") + rowInt(iRow, "n"))
+			active, seen := activeImage[channelID]
+			if !seen {
+				activeRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM image_generations WHERE channel_id = ? AND (status IN ('submitting','processing') OR (status = 'queued' AND provider_task_id IS NOT NULL))", channelID)
+				active = int(rowInt(activeRow, "n"))
+				activeImage[channelID] = active
 			}
-			limit := int(rowInt(channel, "concurrency_limit"))
+			providerName := str(ch.row, "provider")
+			activeDemo := 0
+			if providerName == "demo" {
+				activeDemo = getDemoActive()
+			}
+			limit := int(rowInt(ch.row, "concurrency_limit"))
 			if limit < 1 {
 				limit = 2
 			}
-			if !wkCanStart(str(channel, "provider"), active, limit, activeDemo) {
+			if !wkCanStart(providerName, active, limit, activeDemo) {
 				continue
 			}
 			if wkClaim(st, key) {
+				activeImage[channelID] = active + 1
+				if providerName == "demo" {
+					demoActive++
+				}
 				a.wkLaunchImage(id, st, key)
 			}
 		}
 	}
 	// --- image polling ---
-	if activeRows, err := a.queryRows("SELECT * FROM image_generations WHERE (status IN ('submitting','processing') OR (status = 'queued' AND provider_task_id IS NOT NULL)) AND provider_task_id IS NOT NULL ORDER BY updated_at ASC"); err == nil {
+	if activeRows, err := a.queryRows("SELECT id, updated_at, provider_task_id FROM image_generations WHERE status IN ('queued','submitting','processing') AND provider_task_id IS NOT NULL AND TRIM(provider_task_id) != '' ORDER BY updated_at ASC"); err == nil {
 		for _, row := range activeRows {
 			id := str(row, "id")
+			if strings.TrimSpace(str(row, "provider_task_id")) == "" {
+				continue
+			}
 			key := "img:" + id
 			if wkIsInFlight(st, key) || !wkShouldPoll(st, key, str(row, "updated_at")) {
 				continue
@@ -874,24 +931,25 @@ func (a *App) finalizeDownloaded(ctx context.Context, gen Row, channel Row, apiK
 	}
 	relative := "outputs/" + id + ".mp4"
 	outputPath := a.storagePath("outputs", id+".mp4")
-	var data []byte
-	var err error
-	if strings.TrimSpace(result.VideoURL) != "" {
-		data, _, err = provDownloadRemote(ctx, a, channel, apiKey, result.VideoURL)
-	} else {
-		data, _, err = provDownloadFromAPI(ctx, a, channel, apiKey, str(gen, "provider_task_id"))
+	target := strings.TrimSpace(result.VideoURL)
+	if target == "" {
+		if str(channel, "provider") == "openai_video" {
+			target = provOpenAIRoot(str(channel, "base_url")) + "/videos/" + url.PathEscape(str(gen, "provider_task_id")) + "/content"
+		} else {
+			return errors.New("该渠道未提供独立的成片下载接口")
+		}
 	}
+	dataLen, err := provDownloadToFile(ctx, a, channel, apiKey, target, outputPath)
 	if err != nil {
 		return err
 	}
-	if len(data) == 0 {
+	if dataLen == 0 {
+		_ = os.Remove(outputPath)
 		return errors.New("渠道返回的成片内容为空")
 	}
-	if len(data) < 1024 {
+	if dataLen < 1024 {
+		_ = os.Remove(outputPath)
 		return errors.New("下载到的成片文件异常（过小）")
-	}
-	if err := os.WriteFile(outputPath, data, 0o644); err != nil {
-		return err
 	}
 	cleanup := func() {
 		_ = os.Remove(outputPath)
@@ -929,7 +987,7 @@ func (a *App) finalizeDownloaded(ctx context.Context, gen Row, channel Row, apiK
 	} else {
 		patch["actual_cost"] = nil
 	}
-	updated := a.wkPatchGeneration(id, patch, fmt.Sprintf("成片已转存到本地（%.2f MB）", float64(len(data))/1024/1024), "info")
+	updated := a.wkPatchGeneration(id, patch, fmt.Sprintf("成片已转存到本地（%.2f MB）", float64(dataLen)/1024/1024), "info")
 	if updated != nil && str(updated, "status") == "canceled" {
 		cleanup()
 		return nil
@@ -1423,48 +1481,37 @@ func (a *App) finalizeImage(ctx context.Context, gen Row, channel Row, apiKey st
 	if len(data) < 64 {
 		return errors.New("渠道返回的图片内容为空")
 	}
-	ext := str(gen, "output_format")
-	if ext == "jpeg" {
-		ext = "jpg"
-	}
 	ct := strings.ToLower(contentType)
-	switch {
-	case strings.Contains(ct, "jpeg"):
-		ext = "jpg"
-	case strings.Contains(ct, "webp"):
-		ext = "webp"
-	case strings.Contains(ct, "gif"):
-		ext = "gif"
-	case strings.Contains(ct, "svg"):
-		ext = "svg"
-	case strings.Contains(ct, "png"):
-		ext = "png"
+	if strings.Contains(ct, "svg") || strings.Contains(ct, "html") || strings.Contains(ct, "xml") {
+		return errors.New("渠道返回了不支持的图片格式")
 	}
-	switch ext {
-	case "jpg", "jpeg", "png", "webp", "gif", "svg":
+	format, formatExt, _ := mediaDetectImageFormat(data)
+	switch format {
+	case "png", "jpeg", "gif", "webp":
 	default:
-		ext = "png"
+		// Unrecognized or SVG/AVIF payloads are not renderable by the studio.
+		return errors.New("渠道返回了不支持或已损坏的图片格式")
 	}
-	if ext == "jpeg" {
-		ext = "jpg"
-	}
+	ext := strings.TrimPrefix(formatExt, ".")
 	if err := os.MkdirAll(a.storagePath("outputs", "images"), 0o755); err != nil {
 		return err
 	}
 	relative := "outputs/images/" + id + "." + ext
 	outputPath := a.storagePath("outputs", "images", id+"."+ext)
-	if err := os.WriteFile(outputPath, data, 0o644); err != nil {
+	if err := wkWriteFileAtomic(outputPath, data, 0o644); err != nil {
 		return err
 	}
 	var width, height any
 	if cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(data)); cfgErr == nil {
-		width, height = cfg.Width, cfg.Height
+		if mediaImageConfigValid(cfg.Width, cfg.Height) {
+			width, height = cfg.Width, cfg.Height
+		}
 	}
 	thumbRelative := "thumbs/img_" + id + ".jpg"
 	thumbPath := a.storagePath("thumbs", "img_"+id+".jpg")
-	if img, _, decErr := image.Decode(bytes.NewReader(data)); decErr == nil {
-		if thumbErr := provWriteJPEGThumb(img, thumbPath, 720); thumbErr == nil {
-			// thumb written
+	if width != nil {
+		if img, _, decErr := image.Decode(bytes.NewReader(data)); decErr == nil {
+			_ = provWriteJPEGThumb(img, thumbPath, 720)
 		}
 	}
 	thumbURL := "/media/" + relative
@@ -1497,6 +1544,42 @@ func (a *App) finalizeImage(ctx context.Context, gen Row, channel Row, apiKey st
 		_ = os.Remove(outputPath)
 		_ = os.Remove(thumbPath)
 	}
+	return nil
+}
+
+// wkWriteFileAtomic writes data to a sibling temp file, syncs it, and renames
+// it into place so readers never observe a partially written media file.
+func wkWriteFileAtomic(dest string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(dest), ".media-*.part")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(name)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(name, dest); err != nil {
+		return err
+	}
+	committed = true
 	return nil
 }
 

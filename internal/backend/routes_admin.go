@@ -29,30 +29,31 @@ import (
 // ---------- admin constants / small helpers ----------
 
 var (
-	adminProviders      = []string{"seedance", "ark", "openai_video", "demo"}
-	adminResolutions    = []string{"480P", "720P", "1080P", "2K", "4K"}
-	adminRatios         = []string{"9:16", "16:9", "1:1", "4:3", "3:4", "21:9", "自适应"}
-	adminModes          = []string{"omniref", "first_last", "text"}
-	adminImageRes       = []string{"1K", "1.5K", "2K", "4K", "8K"}
-	adminImageRatios    = []string{"auto", "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "1:4", "4:1", "1:8", "8:1"}
-	adminImageFormats   = []string{"png", "jpeg", "webp", "gif"}
-	adminMaxImagePrice  = 1000000.0
-	adminMaxVideoRate   = 1000000.0
-	adminLLMProtocols   = []string{"openai_responses", "openai", "anthropic"}
-	adminAgentScopes    = []string{"read", "write", "generate"}
-	adminSkillOutputs   = []string{"image", "costume", "storyboard", "text"}
-	adminSkillTones     = []string{"cobalt", "rose", "violet", "green", "amber"}
-	adminRetentionDays  = map[int]bool{0: true, 7: true, 15: true, 30: true, 90: true, 365: true}
-	adminRetentionDayMS = int64(24 * 60 * 60 * 1000)
-	adminEmailRe        = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
-	adminColorRe        = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
-	adminHTTPURLRe      = regexp.MustCompile(`(?i)^https?://`)
-	adminSkillKeyRe     = regexp.MustCompile(`^[a-z][a-z0-9_]{1,39}$`)
-	adminLLMSuffixRe    = regexp.MustCompile(`(?i)/(responses|chat/completions|messages|models)$`)
-	adminWhitespaceRe   = regexp.MustCompile(`\s+`)
-	adminNonIdentRe     = regexp.MustCompile(`[^a-zA-Z0-9_]`)
-	adminIdentStartRe   = regexp.MustCompile(`^[a-zA-Z]`)
-	adminLLMSplitRe     = regexp.MustCompile(`\r?\n|,`)
+	adminProviders     = []string{"seedance", "ark", "openai_video", "demo"}
+	adminResolutions   = []string{"480P", "720P", "1080P", "2K", "4K"}
+	adminRatios        = []string{"9:16", "16:9", "1:1", "4:3", "3:4", "21:9", "自适应"}
+	adminModes         = []string{"omniref", "first_last", "text"}
+	adminImageRes      = []string{"1K", "1.5K", "2K", "4K", "8K"}
+	adminImageRatios   = []string{"auto", "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9", "1:4", "4:1", "1:8", "8:1"}
+	adminImageFormats  = []string{"png", "jpeg", "webp", "gif"}
+	adminMaxImagePrice = 1000000.0
+	adminMaxVideoRate  = 1000000.0
+	adminLLMProtocols  = []string{"openai_responses", "openai", "anthropic"}
+	adminAgentScopes   = []string{"read", "write", "generate"}
+	adminSkillOutputs  = []string{"image", "costume", "storyboard", "text"}
+	adminSkillTones    = []string{"cobalt", "rose", "violet", "green", "amber"}
+	adminRetentionDays = map[int]bool{0: true, 7: true, 15: true, 30: true, 90: true, 365: true}
+	adminEmailRe       = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
+	adminColorRe       = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+	adminHTTPURLRe     = regexp.MustCompile(`(?i)^https?://`)
+	adminSkillKeyRe    = regexp.MustCompile(`^[a-z][a-z0-9_]{1,39}$`)
+	adminWhitespaceRe  = regexp.MustCompile(`\s+`)
+	adminNonIdentRe    = regexp.MustCompile(`[^a-zA-Z0-9_]`)
+	adminIdentStartRe  = regexp.MustCompile(`^[a-zA-Z]`)
+	adminLLMSplitRe    = regexp.MustCompile(`\r?\n|,`)
+
+	adminChannelMu    sync.Mutex
+	adminLlmChannelMu sync.Mutex
 )
 
 type adminHTTPError struct {
@@ -180,14 +181,6 @@ func adminStrOr(v any, fallback string) string {
 	return adminJSString(v)
 }
 
-// adminFieldOr mirrors `body[key] ?? fallback`.
-func adminFieldOr(body map[string]any, key string, fallback any) any {
-	if v, ok := body[key]; ok && v != nil {
-		return v
-	}
-	return fallback
-}
-
 // adminIntJS mirrors util.toInt (parseInt(value, 10) with fallback).
 func adminIntJS(v any, fallback int) int {
 	switch x := v.(type) {
@@ -306,6 +299,34 @@ func adminUniqueStrings(list []string) []string {
 		out = append(out, item)
 	}
 	return out
+}
+
+func adminNormalizeUpdateProxy(raw string) (string, bool) {
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return "", true
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || parsed.Host == "" || parsed.Hostname() == "" || strings.HasSuffix(parsed.Host, ":") {
+		return "", false
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return "", false
+	}
+	if port := parsed.Port(); port != "" {
+		for i := 0; i < len(port); i++ {
+			if port[i] < '0' || port[i] > '9' {
+				return "", false
+			}
+		}
+		n, convErr := strconv.Atoi(port)
+		if convErr != nil || n < 1 || n > 65535 {
+			return "", false
+		}
+	}
+	return value, true
 }
 
 func adminStringList(v any) ([]string, bool) {
@@ -628,16 +649,25 @@ type adminChannelInput struct {
 	notes            string
 }
 
-func (a *App) adminSetDefaultChannel(id int64) {
-	_, _ = a.execSQL("UPDATE channels SET is_default = CASE WHEN id = ? THEN 1 ELSE 0 END", id)
+func adminDefaultChannelTx(tx *sql.Tx, id int64) error {
+	if _, err := tx.Exec("UPDATE channels SET is_default = CASE WHEN id = ? THEN 1 ELSE 0 END", id); err != nil {
+		return err
+	}
 	value := ""
 	if id > 0 {
 		value = strconv.FormatInt(id, 10)
 	}
-	_ = a.setSetting("default_channel_id", value)
+	_, err := tx.Exec("INSERT INTO settings (key, value) VALUES ('default_channel_id', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", value)
+	return err
 }
 
-func (a *App) adminSyncDefaultChannel() any {
+func (a *App) adminSetDefaultChannelLocked(id int64) {
+	if err := a.withTx(func(tx *sql.Tx) error { return adminDefaultChannelTx(tx, id) }); err != nil {
+		logf("[admin] set default channel: %v", err)
+	}
+}
+
+func (a *App) adminSyncDefaultChannelLocked() any {
 	if current, ok, _ := a.queryRow("SELECT * FROM channels WHERE is_default = 1 LIMIT 1"); ok && current != nil && rowBool(current, "enabled") {
 		id := rowInt(current, "id")
 		_ = a.setSetting("default_channel_id", strconv.FormatInt(id, 10))
@@ -645,11 +675,10 @@ func (a *App) adminSyncDefaultChannel() any {
 	}
 	if next, ok, _ := a.queryRow("SELECT * FROM channels WHERE enabled = 1 ORDER BY priority ASC, id ASC LIMIT 1"); ok && next != nil {
 		id := rowInt(next, "id")
-		a.adminSetDefaultChannel(id)
+		a.adminSetDefaultChannelLocked(id)
 		return id
 	}
-	_, _ = a.execSQL("UPDATE channels SET is_default = 0")
-	_ = a.setSetting("default_channel_id", "")
+	a.adminSetDefaultChannelLocked(0)
 	return nil
 }
 
@@ -1007,6 +1036,8 @@ func (a *App) adminCreateChannel(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, inputErr.status, inputErr.message)
 		return
 	}
+	adminChannelMu.Lock()
+	defer adminChannelMu.Unlock()
 	apiKey := ""
 	if data.provider != "demo" {
 		apiKey = strings.TrimSpace(adminOrEmpty(body["apiKey"]))
@@ -1029,9 +1060,9 @@ func (a *App) adminCreateChannel(w http.ResponseWriter, r *http.Request) {
 	id, _ := res.LastInsertId()
 	if adminTruthy(body["isDefault"]) || count == 0 {
 		_, _ = a.execSQL("UPDATE channels SET enabled = 1 WHERE id = ?", id)
-		a.adminSetDefaultChannel(id)
-	} else if _, found, _ := a.queryRow("SELECT id FROM channels WHERE is_default = 1"); !found {
-		a.adminSyncDefaultChannel()
+		a.adminSetDefaultChannelLocked(id)
+	} else if _, found, _ := a.queryRow("SELECT id FROM channels WHERE is_default = 1 AND enabled = 1"); !found {
+		a.adminSyncDefaultChannelLocked()
 	}
 	a.logActivity(auth.UserRow, "新增 API 渠道", "channel", strconv.FormatInt(id, 10), fmt.Sprintf("%s · %s", data.name, data.provider), a.clientIP(r))
 	row, _, _ := a.queryRow("SELECT * FROM channels WHERE id = ?", id)
@@ -1047,6 +1078,8 @@ func (a *App) adminUpdateChannel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	adminChannelMu.Lock()
+	defer adminChannelMu.Unlock()
 	id := int64(pathID(r, "id"))
 	existing, found, err := a.queryRow("SELECT * FROM channels WHERE id = ?", id)
 	if err != nil {
@@ -1083,11 +1116,11 @@ func (a *App) adminUpdateChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if adminTruthy(body["isDefault"]) {
-		a.adminSetDefaultChannel(id)
+		a.adminSetDefaultChannelLocked(id)
 	} else if rowBool(existing, "is_default") && enabled == 0 {
-		a.adminSyncDefaultChannel()
-	} else if _, hasDefault, _ := a.queryRow("SELECT id FROM channels WHERE is_default = 1"); !hasDefault {
-		a.adminSyncDefaultChannel()
+		a.adminSyncDefaultChannelLocked()
+	} else if _, hasDefault, _ := a.queryRow("SELECT id FROM channels WHERE is_default = 1 AND enabled = 1"); !hasDefault {
+		a.adminSyncDefaultChannelLocked()
 	}
 	a.logActivity(auth.UserRow, "编辑 API 渠道", "channel", strconv.FormatInt(id, 10), data.name, a.clientIP(r))
 	row, _, _ := a.queryRow("SELECT * FROM channels WHERE id = ?", id)
@@ -1099,6 +1132,8 @@ func (a *App) adminDeleteChannel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	adminChannelMu.Lock()
+	defer adminChannelMu.Unlock()
 	id := int64(pathID(r, "id"))
 	existing, found, err := a.queryRow("SELECT * FROM channels WHERE id = ?", id)
 	if err != nil {
@@ -1107,6 +1142,17 @@ func (a *App) adminDeleteChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		a.fail(w, 404, "渠道不存在")
+		return
+	}
+	activeRow, _, activeErr := a.queryRow(`SELECT
+		(SELECT COUNT(*) FROM generations WHERE channel_id = ? AND status IN ('queued','submitting','processing')) +
+		(SELECT COUNT(*) FROM image_generations WHERE channel_id = ? AND status IN ('queued','submitting','processing')) AS n`, id, id)
+	if activeErr != nil {
+		a.adminDBFail(w, activeErr)
+		return
+	}
+	if rowInt(activeRow, "n") > 0 {
+		a.fail(w, 400, "该渠道仍有进行中的生成任务，请先取消或等待完成后再删除")
 		return
 	}
 	countRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM channels")
@@ -1118,7 +1164,7 @@ func (a *App) adminDeleteChannel(w http.ResponseWriter, r *http.Request) {
 		a.adminDBFail(w, err)
 		return
 	}
-	a.adminSyncDefaultChannel()
+	a.adminSyncDefaultChannelLocked()
 	a.logActivity(auth.UserRow, "删除 API 渠道", "channel", strconv.FormatInt(id, 10), str(existing, "name"), a.clientIP(r))
 	a.json(w, 200, map[string]any{"ok": true})
 }
@@ -1414,8 +1460,9 @@ func (a *App) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 		role = "admin"
 	}
 	credits := adminIntJS(body["credits"], 10000)
-	if credits < 0 {
-		credits = 0
+	if credits < 0 || credits > 100000000 {
+		a.fail(w, 400, "算力值需在 0–100000000 之间")
+		return
 	}
 	color := "#4263ff"
 	if v, isStr := body["avatarColor"].(string); isStr && adminColorRe.MatchString(v) {
@@ -1430,7 +1477,12 @@ func (a *App) adminCreateUser(w http.ResponseWriter, r *http.Request) {
 	res, err := a.execSQL(`INSERT INTO users (uuid, name, email, password_hash, role, status, credits, avatar_color, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)`,
 		uuid, name, email, hash, role, credits, color, now, now)
 	if err != nil {
-		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+		lowerErr := strings.ToLower(err.Error())
+		if strings.Contains(lowerErr, "users.uuid") {
+			a.fail(w, 409, "用户 ID 已被使用")
+			return
+		}
+		if strings.Contains(lowerErr, "users.email") || strings.Contains(lowerErr, "unique") {
 			a.fail(w, 400, "该邮箱已被使用")
 			return
 		}
@@ -1505,7 +1557,7 @@ func (a *App) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 			a.fail(w, 400, "无效的角色")
 			return
 		}
-		if str(existing, "role") == "admin" && role != "admin" {
+		if str(existing, "role") == "admin" && str(existing, "status") == "active" && role != "admin" {
 			countRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND status = 'active'")
 			if rowInt(countRow, "n") <= 1 {
 				a.fail(w, 400, "至少保留一个启用的管理员")
@@ -1524,7 +1576,7 @@ func (a *App) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 			a.fail(w, 400, "不能停用当前登录的管理员账号")
 			return
 		}
-		if str(existing, "role") == "admin" && status == "disabled" {
+		if str(existing, "role") == "admin" && str(existing, "status") == "active" && status == "disabled" {
 			countRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND status = 'active'")
 			if rowInt(countRow, "n") <= 1 {
 				a.fail(w, 400, "至少保留一个启用的管理员")
@@ -1601,7 +1653,7 @@ func (a *App) adminDeleteUser(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 404, "用户不存在")
 		return
 	}
-	if str(existing, "role") == "admin" {
+	if str(existing, "role") == "admin" && str(existing, "status") == "active" {
 		countRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND status = 'active'")
 		if rowInt(countRow, "n") <= 1 {
 			a.fail(w, 400, "至少保留一个启用的管理员账号")
@@ -1778,82 +1830,111 @@ func (a *App) adminGetRetentionState() map[string]any {
 	}
 }
 
-func (a *App) adminInitializeRetention(now time.Time) map[string]any {
-	_ = a.adminEnsureUserActivitySchema()
-	settings := a.adminRetentionSettingSnapshot()
-	if settings["retention_initialized_at"] == "" {
-		policy := a.adminReadRetentionSettings(settings)
-		grace := adminFormatISO(now.Add(24 * time.Hour))
-		_ = a.withTx(func(tx *sql.Tx) error {
-			write := func(key, value string) error {
-				_, err := tx.Exec("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value)
-				return err
-			}
-			if err := write("generated_retention_days", strconv.Itoa(adminAsDays(policy["generatedRetentionDays"], 30))); err != nil {
-				return err
-			}
-			if err := write("log_retention_days", strconv.Itoa(adminAsDays(policy["logRetentionDays"], 30))); err != nil {
-				return err
-			}
-			if err := write("retention_initialized_at", adminFormatISO(now)); err != nil {
-				return err
-			}
-			if err := write("retention_outputs_not_before", grace); err != nil {
-				return err
-			}
-			return write("retention_logs_not_before", grace)
-		})
+func adminSettingTx(tx *sql.Tx, key string) (string, error) {
+	var value string
+	if err := tx.QueryRow("SELECT value FROM settings WHERE key = ?", key).Scan(&value); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return "", err
 	}
-	return a.adminGetRetentionState()
+	return value, nil
 }
 
-func (a *App) adminUpdateRetentionSettings(updates map[string]int, now time.Time) map[string]any {
-	before := a.adminInitializeRetention(now)
-	beforeGen := adminAsDays(before["generatedRetentionDays"], 30)
-	beforeLog := adminAsDays(before["logRetentionDays"], 30)
-	_ = a.withTx(func(tx *sql.Tx) error {
-		readSetting := func(key string) string {
-			var value string
-			_ = tx.QueryRow("SELECT value FROM settings WHERE key = ?", key).Scan(&value)
-			return value
-		}
-		writeSetting := func(key, value string) error {
-			_, err := tx.Exec("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value)
+func adminWriteSettingTx(tx *sql.Tx, key, value string) error {
+	_, err := tx.Exec("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value)
+	return err
+}
+
+func (a *App) adminReadRetentionSettingsTx(tx *sql.Tx) (int, int, error) {
+	genRaw, err := adminSettingTx(tx, "generated_retention_days")
+	if err != nil {
+		return 0, 0, err
+	}
+	logRaw, err := adminSettingTx(tx, "log_retention_days")
+	if err != nil {
+		return 0, 0, err
+	}
+	policy := a.adminReadRetentionSettings(map[string]string{
+		"generated_retention_days": genRaw,
+		"log_retention_days":       logRaw,
+	})
+	return adminAsDays(policy["generatedRetentionDays"], 30), adminAsDays(policy["logRetentionDays"], 30), nil
+}
+
+func (a *App) adminInitRetentionTx(tx *sql.Tx, now time.Time) error {
+	initialized, err := adminSettingTx(tx, "retention_initialized_at")
+	if err != nil || initialized != "" {
+		return err
+	}
+	genDays, logDays, err := a.adminReadRetentionSettingsTx(tx)
+	if err != nil {
+		return err
+	}
+	grace := adminFormatISO(now.Add(24 * time.Hour))
+	for _, item := range []struct{ key, value string }{
+		{"generated_retention_days", strconv.Itoa(genDays)},
+		{"log_retention_days", strconv.Itoa(logDays)},
+		{"retention_initialized_at", adminFormatISO(now)},
+		{"retention_outputs_not_before", grace},
+		{"retention_logs_not_before", grace},
+	} {
+		if err := adminWriteSettingTx(tx, item.key, item.value); err != nil {
 			return err
 		}
-		for _, field := range []string{"generatedRetentionDays", "logRetentionDays"} {
-			days, ok := updates[field]
-			if !ok {
-				continue
-			}
-			outputs := field == "generatedRetentionDays"
-			beforeDays := beforeLog
-			if outputs {
-				beforeDays = beforeGen
-			}
-			settingKey := "log_retention_days"
-			notBeforeKey := "retention_logs_not_before"
-			if outputs {
-				settingKey = "generated_retention_days"
-				notBeforeKey = "retention_outputs_not_before"
-			}
-			if err := writeSetting(settingKey, strconv.Itoa(days)); err != nil {
+	}
+	return nil
+}
+
+func (a *App) adminApplyRetentionUpdatesTx(tx *sql.Tx, updates map[string]int, now time.Time) error {
+	if len(updates) == 0 {
+		return nil
+	}
+	beforeGen, beforeLog, err := a.adminReadRetentionSettingsTx(tx)
+	if err != nil {
+		return err
+	}
+	for _, field := range []string{"generatedRetentionDays", "logRetentionDays"} {
+		days, ok := updates[field]
+		if !ok {
+			continue
+		}
+		outputs := field == "generatedRetentionDays"
+		beforeDays := beforeLog
+		settingKey, notBeforeKey := "log_retention_days", "retention_logs_not_before"
+		if outputs {
+			beforeDays = beforeGen
+			settingKey, notBeforeKey = "generated_retention_days", "retention_outputs_not_before"
+		}
+		if err := adminWriteSettingTx(tx, settingKey, strconv.Itoa(days)); err != nil {
+			return err
+		}
+		if days != 0 && (beforeDays == 0 || days < beforeDays) {
+			prevRaw, err := adminSettingTx(tx, notBeforeKey)
+			if err != nil {
 				return err
 			}
-			if days != 0 && (beforeDays == 0 || days < beforeDays) {
-				prev := adminParseISO(readSetting(notBeforeKey))
-				next := now.Add(24 * time.Hour).UnixMilli()
-				if prev > next {
-					next = prev
-				}
-				if err := writeSetting(notBeforeKey, adminFormatISO(time.UnixMilli(next))); err != nil {
-					return err
-				}
+			prev := adminParseISO(prevRaw)
+			next := now.Add(24 * time.Hour).UnixMilli()
+			if prev > next {
+				next = prev
+			}
+			if err := adminWriteSettingTx(tx, notBeforeKey, adminFormatISO(time.UnixMilli(next))); err != nil {
+				return err
 			}
 		}
-		return nil
-	})
-	return a.adminGetRetentionState()
+	}
+	return nil
+}
+
+func (a *App) adminInitializeRetention(now time.Time) (map[string]any, error) {
+	if err := a.adminEnsureUserActivitySchema(); err != nil {
+		logf("[admin] ensure user activity schema: %v", err)
+	}
+	if err := a.withTx(func(tx *sql.Tx) error { return a.adminInitRetentionTx(tx, now) }); err != nil {
+		return nil, err
+	}
+	return a.adminGetRetentionState(), nil
 }
 
 func (a *App) adminReadUserActivityRetention(userID int64) (map[string]any, *adminHTTPError) {
@@ -1909,7 +1990,10 @@ func (a *App) adminApplyUserActivityRetention(userID int64, raw any, isNull bool
 	if rErr != nil {
 		return nil, rErr
 	}
-	a.adminInitializeRetention(now)
+	if _, err := a.adminInitializeRetention(now); err != nil {
+		logf("[admin] initialize retention: %v", err)
+		return nil, adminErr(500, "服务器内部错误")
+	}
 	beforeEffective := adminAsDays(before["effectiveActivityRetentionDays"], 30)
 	effective := beforeEffective
 	if hasDays {
@@ -1952,6 +2036,8 @@ func (a *App) adminGetUserActivityRetention(w http.ResponseWriter, r *http.Reque
 }
 
 func (a *App) adminUpdateUserActivityRetention(w http.ResponseWriter, r *http.Request) {
+	userMutationMu.Lock()
+	defer userMutationMu.Unlock()
 	auth, ok := a.adminAuth(w, r)
 	if !ok {
 		return
@@ -2074,6 +2160,8 @@ func (a *App) adminPutSettings(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	adminChannelMu.Lock()
+	defer adminChannelMu.Unlock()
 	// Validate retention input first so invalid requests never partially apply.
 	retentionUpdates := map[string]int{}
 	for _, field := range []string{"generatedRetentionDays", "logRetentionDays"} {
@@ -2111,7 +2199,7 @@ func (a *App) adminPutSettings(w http.ResponseWriter, r *http.Request) {
 	defaultChannelID := 0
 	orderedKeys := []string{
 		"siteName", "siteTagline", "defaultVideoModel", "defaultResolution", "defaultRatio", "defaultDuration",
-		"defaultChannelId", "allowRegistration", "defaultCredits", "publicBaseUrl", "outboundProxy", "storageNote",
+		"defaultChannelId", "allowRegistration", "defaultCredits", "publicBaseUrl", "outboundProxy", "updateProxy", "storageNote",
 		"generatedRetentionDays", "logRetentionDays", "lanEnabled",
 		"updateChannel", "updateNotesMode", "updateButtonEnabled", "autoCheckUpdates", "updateCheckIntervalMinutes",
 		"autoDownloadUpdates", "autoRestartAfterUpdate",
@@ -2121,6 +2209,7 @@ func (a *App) adminPutSettings(w http.ResponseWriter, r *http.Request) {
 		"defaultResolution": "default_resolution", "defaultRatio": "default_ratio", "defaultDuration": "default_duration",
 		"defaultChannelId": "default_channel_id", "allowRegistration": "allow_registration", "defaultCredits": "default_credits",
 		"publicBaseUrl": "public_base_url", "outboundProxy": "outbound_proxy", "storageNote": "storage_note",
+		"updateProxy":            "update_proxy",
 		"generatedRetentionDays": "generated_retention_days", "logRetentionDays": "log_retention_days", "lanEnabled": "lan_enabled",
 		"updateChannel": "update_channel", "updateNotesMode": "update_notes_mode", "updateButtonEnabled": "update_button_enabled",
 		"autoCheckUpdates": "auto_check_updates", "updateCheckIntervalMinutes": "update_check_interval_minutes",
@@ -2216,6 +2305,18 @@ func (a *App) adminPutSettings(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			writes = append(writes, pendingWrite{keyMap[key], strings.TrimRight(v, "/")})
+		case "updateProxy":
+			v, isStr := raw.(string)
+			if !isStr {
+				a.fail(w, 400, "请输入有效的代理地址（支持 http://、https://、socks5://、socks5h://）")
+				return
+			}
+			normalized, valid := adminNormalizeUpdateProxy(v)
+			if !valid {
+				a.fail(w, 400, "请输入有效的代理地址（支持 http://、https://、socks5://、socks5h://）")
+				return
+			}
+			writes = append(writes, pendingWrite{"update_proxy", normalized})
 		case "defaultCredits":
 			n := adminIntJS(raw, 20000)
 			if n < 0 {
@@ -2227,20 +2328,32 @@ func (a *App) adminPutSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	for _, item := range writes {
-		if err := a.setSetting(item.key, item.value); err != nil {
-			a.adminDBFail(w, err)
-			return
+	now := time.Now()
+	err := a.withTx(func(tx *sql.Tx) error {
+		if err := a.adminInitRetentionTx(tx, now); err != nil {
+			return err
 		}
+		if err := a.adminApplyRetentionUpdatesTx(tx, retentionUpdates, now); err != nil {
+			return err
+		}
+		for _, item := range writes {
+			if err := adminWriteSettingTx(tx, item.key, item.value); err != nil {
+				return err
+			}
+		}
+		if channelAction == 1 {
+			return adminDefaultChannelTx(tx, int64(defaultChannelID))
+		}
+		if channelAction == 0 {
+			return adminDefaultChannelTx(tx, 0)
+		}
+		return nil
+	})
+	if err != nil {
+		a.adminDBFail(w, err)
+		return
 	}
-	if channelAction == 1 {
-		a.adminSetDefaultChannel(int64(defaultChannelID))
-	} else if channelAction == 0 {
-		_, _ = a.execSQL("UPDATE channels SET is_default = 0")
-		_ = a.setSetting("default_channel_id", "")
-	}
-
-	retention := a.adminUpdateRetentionSettings(retentionUpdates, time.Now())
+	retention := a.adminGetRetentionState()
 
 	networkChange := false
 	networkBefore := a.settingsNetworkInfo()
@@ -2249,19 +2362,22 @@ func (a *App) adminPutSettings(w http.ResponseWriter, r *http.Request) {
 		currentLan = v
 	}
 	if lanPresent {
+		targetSetting := "false"
 		if lanValue {
-			_ = a.setSetting("lan_enabled", "true")
-		} else {
-			_ = a.setSetting("lan_enabled", "false")
+			targetSetting = "true"
+		}
+		if err := a.setSetting("lan_enabled", targetSetting); err != nil {
+			a.adminDBFail(w, err)
+			return
 		}
 		networkChange = lanValue != currentLan
 		if networkChange {
 			if err := a.rebindNetwork(lanValue); err != nil {
+				previous := "false"
 				if currentLan {
-					_ = a.setSetting("lan_enabled", "true")
-				} else {
-					_ = a.setSetting("lan_enabled", "false")
+					previous = "true"
 				}
+				_ = a.setSetting("lan_enabled", previous)
 				logf("[network] 切换监听地址失败，已恢复原地址: %v", err)
 			}
 		}
@@ -2447,7 +2563,7 @@ func adminNormalizeLlmModels(input any) ([]map[string]any, *adminHTTPError) {
 	return out, nil
 }
 
-func (a *App) adminSyncDefaultLlmChannel() any {
+func (a *App) adminSyncDefaultLlmChannelLocked() any {
 	if current, found, _ := a.queryRow("SELECT * FROM llm_channels WHERE is_default = 1 AND enabled = 1 LIMIT 1"); found && current != nil {
 		return rowInt(current, "id")
 	}
@@ -2626,6 +2742,8 @@ func (a *App) adminCreateLlmChannel(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, inputErr.status, inputErr.message)
 		return
 	}
+	adminLlmChannelMu.Lock()
+	defer adminLlmChannelMu.Unlock()
 	apiKey := strings.TrimSpace(adminOrEmpty(body["apiKey"]))
 	enc, hint := "", ""
 	if apiKey != "" {
@@ -2646,8 +2764,8 @@ func (a *App) adminCreateLlmChannel(w http.ResponseWriter, r *http.Request) {
 	id, _ := res.LastInsertId()
 	if adminTruthy(body["isDefault"]) || count == 0 {
 		_, _ = a.execSQL("UPDATE llm_channels SET enabled = 1, is_default = CASE WHEN id = ? THEN 1 ELSE 0 END", id)
-	} else if _, found, _ := a.queryRow("SELECT id FROM llm_channels WHERE is_default = 1"); !found {
-		a.adminSyncDefaultLlmChannel()
+	} else if _, found, _ := a.queryRow("SELECT id FROM llm_channels WHERE is_default = 1 AND enabled = 1"); !found {
+		a.adminSyncDefaultLlmChannelLocked()
 	}
 	a.logActivity(auth.UserRow, "新增大语言 API 渠道", "llm_channel", strconv.FormatInt(id, 10), fmt.Sprintf("%s · %s", data.name, data.protocol), a.clientIP(r))
 	row, _, _ := a.queryRow("SELECT * FROM llm_channels WHERE id = ?", id)
@@ -2663,6 +2781,8 @@ func (a *App) adminUpdateLlmChannel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	adminLlmChannelMu.Lock()
+	defer adminLlmChannelMu.Unlock()
 	id := int64(pathID(r, "id"))
 	existing, found, err := a.queryRow("SELECT * FROM llm_channels WHERE id = ?", id)
 	if err != nil {
@@ -2700,9 +2820,9 @@ func (a *App) adminUpdateLlmChannel(w http.ResponseWriter, r *http.Request) {
 	if adminTruthy(body["isDefault"]) {
 		_, _ = a.execSQL("UPDATE llm_channels SET is_default = CASE WHEN id = ? THEN 1 ELSE 0 END", id)
 	} else if rowBool(existing, "is_default") && enabled == 0 {
-		a.adminSyncDefaultLlmChannel()
-	} else if _, hasDefault, _ := a.queryRow("SELECT id FROM llm_channels WHERE is_default = 1"); !hasDefault {
-		a.adminSyncDefaultLlmChannel()
+		a.adminSyncDefaultLlmChannelLocked()
+	} else if _, hasDefault, _ := a.queryRow("SELECT id FROM llm_channels WHERE is_default = 1 AND enabled = 1"); !hasDefault {
+		a.adminSyncDefaultLlmChannelLocked()
 	}
 	a.logActivity(auth.UserRow, "编辑大语言 API 渠道", "llm_channel", strconv.FormatInt(id, 10), data.name, a.clientIP(r))
 	row, _, _ := a.queryRow("SELECT * FROM llm_channels WHERE id = ?", id)
@@ -2714,6 +2834,8 @@ func (a *App) adminDeleteLlmChannel(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	adminLlmChannelMu.Lock()
+	defer adminLlmChannelMu.Unlock()
 	id := int64(pathID(r, "id"))
 	existing, found, err := a.queryRow("SELECT * FROM llm_channels WHERE id = ?", id)
 	if err != nil {
@@ -2722,6 +2844,15 @@ func (a *App) adminDeleteLlmChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		a.fail(w, 404, "大语言渠道不存在")
+		return
+	}
+	activeRow, _, activeErr := a.queryRow("SELECT COUNT(*) AS n FROM script_runs WHERE llm_channel_id = ? AND status IN ('queued','submitting','processing')", id)
+	if activeErr != nil {
+		a.adminDBFail(w, activeErr)
+		return
+	}
+	if rowInt(activeRow, "n") > 0 {
+		a.fail(w, 400, "该大语言渠道仍有进行中的技能任务，请先取消或等待完成后再删除")
 		return
 	}
 	countRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM llm_channels")
@@ -2733,7 +2864,7 @@ func (a *App) adminDeleteLlmChannel(w http.ResponseWriter, r *http.Request) {
 		a.adminDBFail(w, err)
 		return
 	}
-	a.adminSyncDefaultLlmChannel()
+	a.adminSyncDefaultLlmChannelLocked()
 	a.logActivity(auth.UserRow, "删除大语言 API 渠道", "llm_channel", strconv.FormatInt(id, 10), str(existing, "name"), a.clientIP(r))
 	a.json(w, 200, map[string]any{"ok": true})
 }
@@ -2749,7 +2880,12 @@ func (a *App) adminFetchLlmModels(w http.ResponseWriter, r *http.Request) {
 	}
 	var row Row
 	if adminTruthy(body["channelId"]) {
-		row, _, _ = a.queryRow("SELECT * FROM llm_channels WHERE id = ?", adminIntJS(body["channelId"], 0))
+		var qErr error
+		row, _, qErr = a.queryRow("SELECT * FROM llm_channels WHERE id = ?", adminIntJS(body["channelId"], 0))
+		if qErr != nil {
+			a.adminDBFail(w, qErr)
+			return
+		}
 	}
 	protocol := ""
 	if v, isStr := body["protocol"].(string); isStr && adminContains(adminLLMProtocols, v) {
@@ -3098,14 +3234,11 @@ func (a *App) adminNormalizeSkillInput(body map[string]any, existing Row) (admin
 	if s, isStr := toneRaw.(string); isStr && adminContains(adminSkillTones, s) {
 		tone = s
 	}
-	// Mirrors the Node route: existing raw row has no `fields` key, so fields fall back to [] unless sent.
 	var fieldsRaw any = []any{}
 	if v, ok := body["fields"]; ok && v != nil {
 		fieldsRaw = v
 	} else if existing != nil {
-		if v, ok := existing["fields"]; ok && v != nil {
-			fieldsRaw = v
-		}
+		fieldsRaw = jsonValue(str(existing, "fields_json"), []any{})
 	}
 	fields := adminNormalizeSkillFields(fieldsRaw)
 
@@ -3300,31 +3433,30 @@ var (
 func adminNormalizeIP(raw string) string {
 	out := strings.TrimSpace(raw)
 	out = strings.TrimPrefix(out, "::ffff:")
-	if out == "::1" {
-		out = "127.0.0.1"
+	if parsed := net.ParseIP(out); parsed != nil {
+		if v4 := parsed.To4(); v4 != nil {
+			return v4.String()
+		}
+		return parsed.String()
 	}
 	return out
 }
 
 func adminIsPrivateIP(ip string) bool {
 	clean := adminNormalizeIP(ip)
-	if net.ParseIP(clean) == nil {
+	parsed := net.ParseIP(clean)
+	if parsed == nil {
 		return true
 	}
-	if clean == "127.0.0.1" || clean == "0.0.0.0" || strings.HasPrefix(clean, "10.") || strings.HasPrefix(clean, "192.168.") || strings.HasPrefix(clean, "169.254.") || strings.HasPrefix(clean, "100.64.") {
+	if parsed.IsLoopback() || parsed.IsPrivate() || parsed.IsUnspecified() || parsed.IsMulticast() ||
+		parsed.IsLinkLocalUnicast() || parsed.IsLinkLocalMulticast() || parsed.IsInterfaceLocalMulticast() {
 		return true
 	}
-	if strings.HasPrefix(clean, "172.") {
-		parts := strings.Split(clean, ".")
-		if len(parts) >= 2 {
-			if second, err := strconv.Atoi(parts[1]); err == nil && second >= 16 && second <= 31 {
-				return true
-			}
+	if v4 := parsed.To4(); v4 != nil {
+		// Carrier-grade NAT (100.64.0.0/10) and "this network" (0.0.0.0/8).
+		if v4[0] == 0 || (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127) {
+			return true
 		}
-	}
-	lower := strings.ToLower(clean)
-	if strings.HasPrefix(lower, "fc") || strings.HasPrefix(lower, "fd") || strings.HasPrefix(lower, "fe80") {
-		return true
 	}
 	return false
 }
@@ -3492,7 +3624,8 @@ func (a *App) adminLookupIP(ip string) map[string]any {
 		return map[string]any{"ip": "", "private": true, "location": "未知", "isp": "", "sources": map[string]any{}}
 	}
 	if adminIsPrivateIP(ip) {
-		local := ip == "127.0.0.1" || ip == "::1"
+		parsed := net.ParseIP(ip)
+		local := parsed != nil && parsed.IsLoopback()
 		location := "局域网内网地址"
 		isp := "局域网"
 		if local {
@@ -3646,8 +3779,10 @@ func adminParseScopesText(text string) []string {
 	if !ok {
 		return out
 	}
+	seen := map[string]bool{}
 	for _, item := range arr {
-		if s, isStr := item.(string); isStr && adminContains(adminAgentScopes, s) {
+		if s, isStr := item.(string); isStr && adminContains(adminAgentScopes, s) && !seen[s] {
+			seen[s] = true
 			out = append(out, s)
 		}
 	}
@@ -3782,13 +3917,13 @@ func (a *App) createAgentKey(userID int64, name any, scopes any, expiresAt any) 
 	return map[string]any{"key": adminPublicAgentKey(row), "token": token}, nil
 }
 
-func (a *App) revokeAgentKey(id string) bool {
+func (a *App) revokeAgentKey(id string) (bool, error) {
 	res, err := a.execSQL("UPDATE agent_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", nowISO(), id)
 	if err != nil {
-		return false
+		return false, err
 	}
 	n, _ := res.RowsAffected()
-	return n > 0
+	return n > 0, nil
 }
 
 func adminScopesFromBody(body map[string]any) any {
@@ -3886,8 +4021,12 @@ func (a *App) adminDeleteAgentKey(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 404, "API Key 不存在")
 		return
 	}
-	a.revokeAgentKey(id)
-	a.logActivity(auth.UserRow, "撤销 Agent API Key", "agent_key", id, "", a.clientIP(r))
+	if revoked, rErr := a.revokeAgentKey(id); rErr != nil {
+		a.adminDBFail(w, rErr)
+		return
+	} else if revoked {
+		a.logActivity(auth.UserRow, "撤销 Agent API Key", "agent_key", id, "", a.clientIP(r))
+	}
 	a.json(w, 200, map[string]any{"ok": true})
 }
 
@@ -3927,7 +4066,11 @@ func (a *App) userDeleteAgentKey(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 404, "API Key 不存在")
 		return
 	}
-	a.revokeAgentKey(id)
-	a.logActivity(auth.UserRow, "撤销 Agent API Key", "agent_key", id, "", a.clientIP(r))
+	if revoked, rErr := a.revokeAgentKey(id); rErr != nil {
+		a.adminDBFail(w, rErr)
+		return
+	} else if revoked {
+		a.logActivity(auth.UserRow, "撤销 Agent API Key", "agent_key", id, "", a.clientIP(r))
+	}
 	a.json(w, 200, map[string]any{"ok": true})
 }

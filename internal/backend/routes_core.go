@@ -22,6 +22,12 @@ import (
 )
 
 const coreScriptMaxBytes = 8 * 1024 * 1024
+const coreScriptMaxParts = 16
+
+// Valid scrypt-shaped hash used to equalize login work for unknown emails.
+const coreDummyPasswordHash = "scrypt$00000000000000000000000000000000$" +
+	"0000000000000000000000000000000000000000000000000000000000000000" +
+	"0000000000000000000000000000000000000000000000000000000000000000"
 
 var (
 	coreResolutions     = []string{"480P", "720P", "1080P", "2K", "4K"}
@@ -37,6 +43,10 @@ var (
 
 	coreGBOnce  sync.Once
 	coreGBTable []uint16
+
+	// coreStructureMu serializes project/episode/shot metadata mutations so
+	// min-one invariants and generated episode/shot codes cannot race.
+	coreStructureMu sync.Mutex
 )
 
 const coreProjectColumns = `
@@ -319,6 +329,9 @@ func (a *App) coreDefaults() (int, string) {
 		duration = 60
 	}
 	resolution := coreStringOr(settings["defaultResolution"], "720P")
+	if !coreContains(coreResolutions, resolution) {
+		resolution = "720P"
+	}
 	return duration, resolution
 }
 
@@ -641,15 +654,18 @@ func (a *App) handleCoreLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !found {
+		// Burn equivalent scrypt work for unknown emails to avoid an account-
+		// existence timing oracle; still answer with the same generic error.
+		verifyPassword(password, coreDummyPasswordHash)
+		a.fail(w, http.StatusUnauthorized, "邮箱或密码不正确")
+		return
+	}
+	if !verifyPassword(password, str(row, "password_hash")) {
 		a.fail(w, http.StatusUnauthorized, "邮箱或密码不正确")
 		return
 	}
 	if str(row, "status") != "active" {
 		a.fail(w, http.StatusForbidden, "账号已被停用，请联系管理员")
-		return
-	}
-	if !verifyPassword(password, str(row, "password_hash")) {
-		a.fail(w, http.StatusUnauthorized, "邮箱或密码不正确")
 		return
 	}
 	now := nowISO()
@@ -722,6 +738,12 @@ func (a *App) handleCorePassword(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	userID := rowInt(auth.UserRow, "id")
+	if allowed, retryAfter := consumeRateLimit("password:"+strconv.FormatInt(userID, 10), 10); !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		a.fail(w, http.StatusTooManyRequests, "密码修改请求过于频繁，请稍后重试")
+		return
+	}
 	body, ok := coreReadBody(a, w, r)
 	if !ok {
 		return
@@ -746,7 +768,6 @@ func (a *App) handleCorePassword(w http.ResponseWriter, r *http.Request) {
 		coreFailErr(a, w, err)
 		return
 	}
-	userID := rowInt(auth.UserRow, "id")
 	a.logActivity(auth.UserRow, "修改登录密码", "user", strconv.FormatInt(userID, 10), "", a.clientIP(r))
 	a.json(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -754,7 +775,8 @@ func (a *App) handleCorePassword(w http.ResponseWriter, r *http.Request) {
 // ---------- meta / channels / dashboard ----------
 
 func (a *App) handleCoreConfig(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.requireUser(w, r); !ok {
+	auth, ok := a.requireUser(w, r)
+	if !ok {
 		return
 	}
 	payload := a.settingsPublic()
@@ -762,9 +784,11 @@ func (a *App) handleCoreConfig(w http.ResponseWriter, r *http.Request) {
 	payload["ratios"] = coreRatios
 	payload["modes"] = coreModes
 	payload["categories"] = coreCategories
-	payload["storage"] = map[string]any{
-		"root": a.StorageDir,
-		"data": filepath.Join(a.Root, "data"),
+	if !auth.Agent && str(auth.UserRow, "role") == "admin" {
+		payload["storage"] = map[string]any{
+			"root": a.StorageDir,
+			"data": filepath.Join(a.Root, "data"),
+		}
 	}
 	a.json(w, http.StatusOK, payload)
 }
@@ -1072,6 +1096,8 @@ func (a *App) handleCoreDeleteProject(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(auth, w) {
 		return
 	}
+	coreStructureMu.Lock()
+	defer coreStructureMu.Unlock()
 	id := pathID(r, "id")
 	row, found, err := a.queryRow("SELECT * FROM projects WHERE id = ?", id)
 	if err != nil {
@@ -1099,8 +1125,10 @@ func (a *App) handleCoreCreateEpisode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	coreStructureMu.Lock()
+	defer coreStructureMu.Unlock()
 	pid := pathID(r, "id")
-	project, found, err := a.queryRow("SELECT * FROM projects WHERE id = ?", pid)
+	_, found, err := a.queryRow("SELECT id FROM projects WHERE id = ?", pid)
 	if err != nil {
 		coreFailErr(a, w, err)
 		return
@@ -1121,11 +1149,6 @@ func (a *App) handleCoreCreateEpisode(w http.ResponseWriter, r *http.Request) {
 	number := maxNumber + 1
 	title := truncateRunes(strings.TrimSpace(coreStringOr(body["title"], fmt.Sprintf("第%d集 · 新篇章", number))), 40)
 	now := nowISO()
-	duration, resolution := a.coreDefaults()
-	ratio := str(project, "aspect_ratio")
-	if ratio == "" {
-		ratio = "9:16"
-	}
 	var episodeID int64
 	err = a.withTx(func(tx *sql.Tx) error {
 		res, err := tx.Exec("INSERT INTO episodes (project_id, number, title, created_at) VALUES (?, ?, ?, ?)", pid, number, title, now)
@@ -1134,12 +1157,6 @@ func (a *App) handleCoreCreateEpisode(w http.ResponseWriter, r *http.Request) {
 		}
 		episodeID, err = res.LastInsertId()
 		if err != nil {
-			return err
-		}
-		code := fmt.Sprintf("E%02d-F001", number)
-		if _, err := tx.Exec(`INSERT INTO shots (episode_id, code, title, mode, ratio, duration, resolution, sort_order, status, created_at, updated_at)
-			VALUES (?, ?, '新片段', 'omniref', ?, ?, ?, 1, 'draft', ?, ?)`,
-			episodeID, code, ratio, duration, resolution, now, now); err != nil {
 			return err
 		}
 		_, err = tx.Exec("UPDATE projects SET updated_at = ? WHERE id = ?", now, pid)
@@ -1161,6 +1178,8 @@ func (a *App) handleCoreUpdateEpisode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	coreStructureMu.Lock()
+	defer coreStructureMu.Unlock()
 	id := pathID(r, "id")
 	row, found, err := a.queryRow("SELECT * FROM episodes WHERE id = ?", id)
 	if err != nil {
@@ -1177,11 +1196,14 @@ func (a *App) handleCoreUpdateEpisode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := nowISO()
-	if _, err := a.execSQL("UPDATE episodes SET title = ? WHERE id = ?", title, id); err != nil {
-		coreFailErr(a, w, err)
-		return
-	}
-	if _, err := a.execSQL("UPDATE projects SET updated_at = ? WHERE id = ?", now, row["project_id"]); err != nil {
+	err = a.withTx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec("UPDATE episodes SET title = ? WHERE id = ?", title, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec("UPDATE projects SET updated_at = ? WHERE id = ?", now, row["project_id"])
+		return err
+	})
+	if err != nil {
 		coreFailErr(a, w, err)
 		return
 	}
@@ -1202,6 +1224,8 @@ func (a *App) handleCoreDeleteEpisode(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(auth, w) {
 		return
 	}
+	coreStructureMu.Lock()
+	defer coreStructureMu.Unlock()
 	id := pathID(r, "id")
 	row, found, err := a.queryRow("SELECT * FROM episodes WHERE id = ?", id)
 	if err != nil {
@@ -1251,6 +1275,8 @@ func (a *App) handleCoreCreateShot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	coreStructureMu.Lock()
+	defer coreStructureMu.Unlock()
 	eid := pathID(r, "id")
 	ep, found, err := a.queryRow("SELECT e.*, p.aspect_ratio FROM episodes e JOIN projects p ON p.id = e.project_id WHERE e.id = ?", eid)
 	if err != nil {
@@ -1473,6 +1499,8 @@ func (a *App) handleCoreDeleteShot(w http.ResponseWriter, r *http.Request) {
 	if !requireAdmin(auth, w) {
 		return
 	}
+	coreStructureMu.Lock()
+	defer coreStructureMu.Unlock()
 	id := pathID(r, "id")
 	row, found, err := a.queryRow("SELECT * FROM shots WHERE id = ?", id)
 	if err != nil {
@@ -1481,15 +1509,6 @@ func (a *App) handleCoreDeleteShot(w http.ResponseWriter, r *http.Request) {
 	}
 	if !found {
 		a.fail(w, http.StatusNotFound, "片段不存在")
-		return
-	}
-	countRow, _, err := a.queryRow("SELECT COUNT(*) AS n FROM shots WHERE episode_id = ?", row["episode_id"])
-	if err != nil {
-		coreFailErr(a, w, err)
-		return
-	}
-	if rowInt(countRow, "n") <= 1 {
-		a.fail(w, http.StatusBadRequest, "每个分集至少保留一个片段")
 		return
 	}
 	if _, err := a.execSQL("DELETE FROM shots WHERE id = ?", id); err != nil {
@@ -1506,6 +1525,8 @@ func (a *App) handleCoreDuplicateShot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	coreStructureMu.Lock()
+	defer coreStructureMu.Unlock()
 	id := pathID(r, "id")
 	row, found, err := a.queryRow("SELECT * FROM shots WHERE id = ?", id)
 	if err != nil {
@@ -1555,13 +1576,13 @@ func (a *App) handleCoreDuplicateShot(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		shotID, err = res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec("UPDATE projects SET updated_at = ? WHERE id = ?", now, ep["project_id"])
 		return err
 	})
 	if err != nil {
-		coreFailErr(a, w, err)
-		return
-	}
-	if _, err := a.execSQL("UPDATE projects SET updated_at = ? WHERE id = ?", now, ep["project_id"]); err != nil {
 		coreFailErr(a, w, err)
 		return
 	}
@@ -1715,6 +1736,7 @@ func coreReadScriptUpload(r *http.Request) (*coreScriptUpload, int, string) {
 		return nil, http.StatusBadRequest, "请选择剧本文件"
 	}
 	var uploaded *coreScriptUpload
+	parts := 0
 	for {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -1722,6 +1744,11 @@ func coreReadScriptUpload(r *http.Request) (*coreScriptUpload, int, string) {
 		}
 		if err != nil {
 			return nil, http.StatusBadRequest, "请求格式不正确"
+		}
+		parts++
+		if parts > coreScriptMaxParts {
+			_ = part.Close()
+			return nil, http.StatusBadRequest, "表单字段过多"
 		}
 		name := part.FormName()
 		filename := part.FileName()
@@ -1740,7 +1767,7 @@ func coreReadScriptUpload(r *http.Request) (*coreScriptUpload, int, string) {
 			return nil, http.StatusBadRequest, "请求格式不正确"
 		}
 		if len(data) > coreScriptMaxBytes {
-			return nil, http.StatusRequestEntityTooLarge, "文件不能超过 250MB"
+			return nil, http.StatusRequestEntityTooLarge, fmt.Sprintf("文件不能超过 %dMB", coreScriptMaxBytes>>20)
 		}
 		uploaded = &coreScriptUpload{Filename: filename, Data: data}
 	}

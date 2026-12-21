@@ -124,7 +124,7 @@ $env:MUGUANG_TRAY = '1'; .\muguang.exe start
 | `MUGUANG_ROOT` | 默认根目录；`--root` 优先。 |
 | `MUGUANG_PORT` | 首选端口；非 0 的 `--port` 优先于它。 |
 | `APP_PORT` | 端口回退，优先级低于 `MUGUANG_PORT`、高于 `.env` 与 `8787`。 |
-| `APP_HOST` / `HOST` | 监听地址；`muguang start` 依次取 `APP_HOST`、`HOST`、`127.0.0.1`。后台已保存的“允许局域网访问”开关会影响实际监听：开启后监听 `0.0.0.0`，关闭后回环。 |
+| `APP_HOST` / `HOST` | 监听地址；`muguang start` 依次取 `APP_HOST`、`HOST`、`127.0.0.1`。后台“允许局域网访问”默认开启：未显式关闭时监听 `0.0.0.0`，在后台关闭（`lan_enabled=false`）后仅监听回环。 |
 | `MUGUANG_NO_BROWSER` | 设为 `1` 等同 `--no-browser`，只关闭自动打开浏览器或独立应用窗口；Windows 托盘仍常驻。 |
 | `MUGUANG_TRAY` | Windows 默认已启用托盘；设为 `1` 等同 `muguang start --tray`（兼容），设为 `0` 关闭默认托盘并回退普通前台。非 Windows 设为 `1` 会提示并回退前台。 |
 | `MUGUANG_NO_TRAY` | 设为 `1` 关闭 Windows 默认桌面托盘，等同 `--no-tray`；命令行开关优先于环境变量。 |
@@ -141,11 +141,12 @@ $env:MUGUANG_TRAY = '1'; .\muguang.exe start
 | `MUGUANG_GITHUB_TOKEN` | 检查/下载 GitHub Release 的可选读取令牌；之后依次回退 `GITHUB_TOKEN`、`GH_TOKEN`、`gh auth token`、本机 `git credential`。令牌不会打印或写入日志。 |
 | `MUGUANG_UPDATE_REPO` | 更新检查仓库，默认 `zjccc1999/muguang-studio`；CLI 的 `--repo` 可覆盖。 |
 | `MUGUANG_GITHUB_API` | GitHub API 基址，默认 `https://api.github.com`；CLI 的 `--api-base` 可覆盖。 |
+| `MUGUANG_UPDATE_PROXY` | 版本更新检查/下载的代理回退，支持 `http://`、`https://`、`socks5://`、`socks5h://`；优先级低于后台「版本更新代理」与「全局出站代理」。 |
 
 优先级说明：
 
 - `APP_HOST`、`APP_DATA_HOME`、`DATA_DIR`、`STORAGE_DIR` 属于启动期选项，CLI 会在加载 `<root>/.env` 之前读取它们，请直接放在进程环境中或由容器注入；如果只写在 `<root>/.env` 中，不会改变 CLI 的监听地址与目录选择。CLI 从 `.env` 文件额外解析的是 `APP_PORT`。
-- 出站代理：渠道自身的 `proxy_url` > 后台设置 `outboundProxy` > `OUTBOUND_PROXY`。下载更新包使用标准环境代理（如 `HTTPS_PROXY`）。
+- 出站代理：渠道自身的 `proxy_url` > 后台设置 `outboundProxy` > `OUTBOUND_PROXY`。版本更新（检查 Release 与下载更新包）单独使用 `updateProxy`：后台「版本更新代理」> 后台「全局出站代理」> `MUGUANG_UPDATE_PROXY` > 系统环境代理（如 `HTTPS_PROXY`）；均未配置时直连。
 - 校验脚本的 `MUGUANG_VERIFY_ONLINE=1` 只影响验收脚本是否执行联网更新检查，不影响服务运行。
 
 不要把真实 token、API Key 或密码写入命令行参数、源码、文档或仓库。
@@ -275,12 +276,12 @@ curl -s http://127.0.0.1:8787/api/agent/v1/capabilities \
 
 ## 8. 安全与数据保护
 
-- **数据位置**：SQLite（WAL、外键、5 秒 busy timeout）与媒体保存在本机数据目录和媒体目录；默认只监听回环。管理员可在后台开启“允许局域网访问”，即时重绑 `0.0.0.0`；不会自动修改防火墙或路由器端口映射。容器中通过 `APP_HOST=0.0.0.0` 监听并由 Docker 发布端口。
+- **数据位置**：SQLite（WAL、外键、5 秒 busy timeout）与媒体保存在本机数据目录和媒体目录；默认开启“允许局域网访问”并监听 `0.0.0.0`，所有设备访问仍需登录。管理员可在后台关闭该开关，即时切回 `127.0.0.1`；不会自动修改防火墙或路由器端口映射，首次使用请放行系统防火墙端口并修改默认管理员密码。容器中通过 `APP_HOST=0.0.0.0` 监听并由 Docker 发布端口。
 - **密码与会话**：登录密码使用 scrypt 加盐哈希；登录令牌为 HS256 签名的 7 天会话令牌，写入 `HttpOnly`、`SameSite=Lax` 的 Cookie（`COOKIE_SECURE=1` 时加 `Secure`），也支持 `Authorization: Bearer`。退出时清除 Cookie。
 - **渠道密钥**：渠道 API Key 使用 AES-256-GCM 加密后入库，前端只返回掩码提示，不返回明文。主密钥取自 `APP_SECRET`（至少 16 字符），否则读取或生成 `<数据目录>/master.key`（权限 0600）。迁移、恢复或备份时必须保留同一主密钥。
 - **Agent Key**：明文以 `mgk_` 开头，只显示一次；存储的是 SHA-256 哈希与前缀。支持过期时间与撤销；Agent 身份无法访问管理员专属接口，也不开放删除。
 - **CORS / CSRF**：服务不设置跨域放行头。带 Cookie 会话的写请求（非 GET/HEAD/OPTIONS）若携带 `Origin` 且没有 `Authorization`，只接受来源等于 `PUBLIC_BASE_URL`、后台 `publicBaseUrl`、`http(s)://<请求 Host>` 之一，否则返回 403。Bearer 请求不依赖 Cookie，因此不受此规则约束。API 响应带 `Cache-Control: no-store`，全站带 `X-Content-Type-Options: nosniff`、`Referrer-Policy: same-origin`、`X-Frame-Options: SAMEORIGIN`。
-- **局域网默认关闭**：未启用局域网访问且监听回环时，非回环来源请求返回 403 “管理员尚未启用局域网访问”。反向代理部署时按需设置 `TRUST_PROXY`、`PUBLIC_BASE_URL`、`COOKIE_SECURE`。
+- **局域网访问**：默认开启（监听 `0.0.0.0`）；显式关闭后仅监听回环，非回环来源请求返回 403 “管理员尚未启用局域网访问”。反向代理部署时按需设置 `TRUST_PROXY`、`PUBLIC_BASE_URL`、`COOKIE_SECURE`。
 - **备份**：停止服务后备份数据目录、媒体目录与主密钥；Docker 备份 `/data` 卷。`.env`、数据库、媒体、日志、`master.key`、`initial-admin.txt` 不应提交到版本控制。
 
 ## 9. 构建、测试与发布

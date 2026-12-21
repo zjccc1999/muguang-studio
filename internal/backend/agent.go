@@ -11,17 +11,15 @@ import (
 	"mime/multipart"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 type authContextKey int
 
 const authInfoKey authContextKey = 1
-
-func withAuthInfo(r *http.Request, info *AuthInfo) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), authInfoKey, info))
-}
 
 func authInfoFromContext(r *http.Request) *AuthInfo {
 	if info, ok := r.Context().Value(authInfoKey).(*AuthInfo); ok {
@@ -39,6 +37,9 @@ var (
 	agentScriptPath      = regexp.MustCompile(`^/projects/\d+/script$`)
 	agentSkillRunPath    = regexp.MustCompile(`^/projects/\d+/skill-runs$`)
 	agentRequestKeyRe    = regexp.MustCompile(`^[a-zA-Z0-9._:-]{8,128}$`)
+
+	agentRequestRetention = 7 * 24 * time.Hour
+	agentRequestPruneAt   atomic.Int64
 )
 
 func agentScopeFor(method, rest string) string {
@@ -58,7 +59,7 @@ func agentScopeFor(method, rest string) string {
 		if agentCancelRetry.MatchString(rest) {
 			return "generate"
 		}
-		if rest == "/projects" || rest == "/assets" || rest == "/assets/batch" || regexp.MustCompile(`^/projects/\d+/(episodes|script/upload)$`).MatchString(rest) || regexp.MustCompile(`^/episodes/\d+/shots$`).MatchString(rest) || regexp.MustCompile(`^/shots/\d+/duplicate$`).MatchString(rest) || regexp.MustCompile(`^/image-generations/[^/]+/save-asset$`).MatchString(rest) {
+		if agentWritePath.MatchString(rest) {
 			return "write"
 		}
 	}
@@ -75,8 +76,10 @@ func (a *App) parseAgentScopes(text string) []string {
 	var raw []string
 	_ = json.Unmarshal([]byte(text), &raw)
 	out := []string{}
+	seen := map[string]bool{}
 	for _, scope := range raw {
-		if scope == "read" || scope == "write" || scope == "generate" {
+		if (scope == "read" || scope == "write" || scope == "generate") && !seen[scope] {
+			seen[scope] = true
 			out = append(out, scope)
 		}
 	}
@@ -217,6 +220,7 @@ func (a *App) serveAgent(w http.ResponseWriter, r *http.Request, mux *http.Serve
 	if last := str(keyRow, "last_used_at"); last == "" || time.Since(parseTime(last)) >= time.Minute {
 		_, _ = a.execSQL("UPDATE agent_keys SET last_used_at = ? WHERE id = ?", nowISO(), str(keyRow, "id"))
 	}
+	a.maybePruneAgentRequests(time.Now())
 	scopes := a.parseAgentScopes(str(keyRow, "scopes_json"))
 	auth := &AuthInfo{UserRow: userRow, User: mapUser(userRow), Agent: true, Scopes: scopes, KeyRow: keyRow}
 
@@ -280,7 +284,13 @@ func (a *App) serveAgent(w http.ResponseWriter, r *http.Request, mux *http.Serve
 		} else {
 			var parsed any
 			if len(originalBody) > 0 {
-				_ = json.Unmarshal(originalBody, &parsed)
+				decoder := json.NewDecoder(bytes.NewReader(originalBody))
+				decoder.UseNumber()
+				if decErr := decoder.Decode(&parsed); decErr != nil {
+					parsed = nil
+				} else if trailing := decoder.Decode(&struct{}{}); trailing != io.EOF {
+					parsed = nil
+				}
 			}
 			if parsed == nil {
 				parsed = map[string]any{}
@@ -384,11 +394,14 @@ func (a *App) serveAgent(w http.ResponseWriter, r *http.Request, mux *http.Serve
 	}
 	if idempotent {
 		keyID := str(keyRow, "id")
-		if status >= 400 {
+		if status >= 400 && status < 500 {
 			_, _ = a.execSQL("DELETE FROM agent_requests WHERE key_id = ? AND request_key = ? AND state = 'pending'", keyID, idemKey)
-		} else {
+		} else if status < 400 {
 			_, _ = a.execSQL("UPDATE agent_requests SET state = 'completed', response_status = ?, response_json = ? WHERE key_id = ? AND request_key = ? AND state = 'pending'", status, string(body), keyID, idemKey)
 		}
+		// 5xx is ambiguous: a handler may have committed a charged task before
+		// failing to render. Leave the row pending so retries answer 409 instead
+		// of charging twice.
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
@@ -411,8 +424,22 @@ func (a *App) agentForbidden(w http.ResponseWriter, msg, code string) {
 }
 
 func strconvItoa(n int) string {
-	data, _ := json.Marshal(n)
-	return string(data)
+	return strconv.Itoa(n)
+}
+
+func (a *App) deleteExpiredAgentRequests(now time.Time) {
+	cutoff := now.UTC().Add(-agentRequestRetention).Format("2006-01-02T15:04:05.000Z")
+	// Pending rows are deliberately kept (fail closed): their outcome is ambiguous.
+	_, _ = a.execSQL("DELETE FROM agent_requests WHERE state = 'completed' AND created_at < ?", cutoff)
+}
+
+func (a *App) maybePruneAgentRequests(now time.Time) {
+	nowUnix := now.Unix()
+	last := agentRequestPruneAt.Load()
+	if nowUnix-last < 600 || !agentRequestPruneAt.CompareAndSwap(last, nowUnix) {
+		return
+	}
+	a.deleteExpiredAgentRequests(now)
 }
 
 func parseTime(s string) time.Time {

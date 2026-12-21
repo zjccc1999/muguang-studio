@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle, BrainCircuit, Check, CheckCircle2, Eye, EyeOff, KeyRound, Plus, RefreshCw, Save, Search,
-  Settings2, ShieldCheck, Sparkles, Star, Trash2, X, Zap
+  AlertCircle, BrainCircuit, Check, CheckCircle2, Eye, KeyRound, Plus, RefreshCw, Save, Search,
+  Settings2, ShieldCheck, Star, Trash2, X, Zap
 } from 'lucide-react';
-import { api, del, patch, post } from '../../api';
+import { api, patch, post } from '../../api';
 import { useApp } from '../../context';
 import { ConfirmDialog, Field, Modal, SelectMenu, Spinner, Switch } from '../../components/ui';
-import { formatDateTime, timeAgo } from '../../utils';
+import { useAdminDelete } from '../../components/useAdminDelete';
+import { timeAgo } from '../../utils';
+import '../../styles/admin.css';
 
 interface LlmModel { id: string; name: string }
 interface FetchedLlmModel {
@@ -68,8 +70,6 @@ export default function AdminLlmChannels() {
   const [showKey, setShowKey] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testBusy, setTestBusy] = useState<number | null>(null);
-  const [deleting, setDeleting] = useState<LlmChannel | null>(null);
-  const [deleteBusy, setDeleteBusy] = useState(false);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [fetchingModels, setFetchingModels] = useState(false);
   const [fetchedModels, setFetchedModels] = useState<FetchedLlmModel[]>([]);
@@ -77,6 +77,10 @@ export default function AdminLlmChannels() {
   const [modelSearch, setModelSearch] = useState('');
   const [modelFetchError, setModelFetchError] = useState('');
   const [modelFetchEndpoint, setModelFetchEndpoint] = useState('');
+  const savingRef = useRef(false);
+  const fetchRef = useRef(false);
+  const testRef = useRef<number | null>(null);
+  const actionRef = useRef(false);
   const parsedModels = useMemo(() => parseModels(form.modelsText), [form.modelsText]);
   const filteredFetchedModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
@@ -111,10 +115,12 @@ export default function AdminLlmChannels() {
     setShowKey(false); setOpen(true);
   }
   async function save() {
+    if (savingRef.current) return;
     const models = parsedModels;
     if (!form.name.trim()) { notify('请填写渠道名称', 'error'); return; }
     if (!/^https?:\/\//i.test(form.baseUrl.trim())) { notify('Base URL 需以 http:// 或 https:// 开头', 'error'); return; }
     if (!models.length) { notify('请至少填写一行模型：模型 ID | 显示名称', 'error'); return; }
+    savingRef.current = true;
     setSaving(true);
     try {
       const payload: any = { ...form, models, defaultModel: form.defaultModel || models[0].id };
@@ -123,37 +129,44 @@ export default function AdminLlmChannels() {
       notify(editing ? '大语言渠道已保存' : '大语言渠道已新增');
       setOpen(false); await load();
     } catch (e: any) { notify(e.message, 'error'); }
-    finally { setSaving(false); }
+    finally { savingRef.current = false; setSaving(false); }
   }
   async function test(ch: LlmChannel) {
+    if (testRef.current !== null) return;
+    testRef.current = ch.id;
     setTestBusy(ch.id);
     try {
       const res = await post<{ ok: boolean; message: string; channel: LlmChannel }>(`/admin/llm-channels/${ch.id}/test`);
       setChannels((list) => list.map((c) => c.id === ch.id ? res.channel : c));
       notify(res.message, res.ok ? 'success' : 'error');
     } catch (e: any) { notify(e.message, 'error'); }
-    finally { setTestBusy(null); }
+    finally { testRef.current = null; setTestBusy(null); }
   }
   async function toggle(ch: LlmChannel, enabled: boolean) {
+    if (actionRef.current) return;
+    actionRef.current = true;
     try { await patch(`/admin/llm-channels/${ch.id}`, { enabled }); notify(`${ch.name} 已${enabled ? '启用' : '停用'}`); await load(); }
     catch (e: any) { notify(e.message, 'error'); }
+    finally { actionRef.current = false; }
   }
   async function makeDefault(ch: LlmChannel) {
+    if (actionRef.current) return;
+    actionRef.current = true;
     try { await patch(`/admin/llm-channels/${ch.id}`, { isDefault: true }); notify(`「${ch.name}」已设为默认大语言渠道`); await load(); }
     catch (e: any) { notify(e.message, 'error'); }
+    finally { actionRef.current = false; }
   }
-  async function confirmDelete() {
-    if (!deleting) return;
-    setDeleteBusy(true);
-    try { await del(`/admin/llm-channels/${deleting.id}`); notify('大语言渠道已删除'); setDeleting(null); await load(); }
-    catch (e: any) { notify(e.message, 'error'); }
-    finally { setDeleteBusy(false); }
-  }
+  const { isAdmin, target: deleting, busy: deleteBusy, requestDelete, cancelDelete, confirmDelete } = useAdminDelete<LlmChannel>({
+    path: (ch) => `/admin/llm-channels/${ch.id}`,
+    successMessage: () => '大语言渠道已删除',
+    onDeleted: async () => { await load(); }
+  });
   async function fetchAvailableModels() {
-    if (fetchingModels) return;
+    if (fetchRef.current) return;
     if (!/^https?:\/\//i.test(form.baseUrl.trim())) { notify('请先填写合法的 Base URL（以 http:// 或 https:// 开头）', 'error'); return; }
     const keyAvailable = Boolean(form.apiKey.trim()) || Boolean(editing?.hasApiKey && !form.clearApiKey);
     if (!keyAvailable) { notify('请先填写 API Key，再获取可用模型', 'error'); return; }
+    fetchRef.current = true;
     setFetchingModels(true); setModelFetchError('');
     try {
       const res = await post<{ models: FetchedLlmModel[]; endpoint: string; count: number }>('/admin/llm-channels/fetch-models', {
@@ -167,7 +180,7 @@ export default function AdminLlmChannels() {
       setModelFetchEndpoint(res.endpoint || ''); setModelSearch(''); setModelPickerOpen(true);
       notify(`已获取 ${res.models.length} 个可用模型，请勾选需要的模型`, 'success');
     } catch (e: any) { setModelFetchError(e.message); notify(e.message, 'error'); }
-    finally { setFetchingModels(false); }
+    finally { fetchRef.current = false; setFetchingModels(false); }
   }
   function toggleModelId(id: string) {
     setSelectedModelIds((ids) => ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]);
@@ -239,7 +252,7 @@ export default function AdminLlmChannels() {
                 {!ch.isDefault && ch.enabled && <button type="button" className="btn btn-ghost btn-sm" onClick={() => makeDefault(ch)}><Star size={14}/>设为默认</button>}
                 <button type="button" className="btn btn-secondary btn-sm" onClick={() => test(ch)} disabled={testBusy === ch.id}>{testBusy === ch.id ? <Spinner size={14}/> : <Zap size={14}/>}测试连接</button>
                 <button type="button" className="btn btn-primary btn-sm" onClick={() => openEdit(ch)}><Settings2 size={14}/>编辑配置</button>
-                <button type="button" className="icon-btn soft danger-hover" onClick={() => setDeleting(ch)} title="删除渠道"><Trash2 size={15}/></button>
+                {isAdmin && <button type="button" className="icon-btn soft danger-hover" onClick={() => requestDelete(ch)} title="删除渠道（仅管理员）" aria-label={`删除渠道 ${ch.name}`}><Trash2 size={15}/></button>}
               </div>
             </div>
             {ch.notes && <p className="llm-card-note">{ch.notes}</p>}
@@ -260,7 +273,7 @@ export default function AdminLlmChannels() {
               <input className="input mono-input" value={form.baseUrl} onChange={(e) => setForm((f) => ({ ...f, baseUrl: e.target.value }))} placeholder={PROTOCOLS[form.protocol]?.placeholder}/>
             </Field>
             <Field label="API Key" required={!editing} hint={editing ? `当前已保存：${editing.apiKeyHint || '未配置'}；留空表示不修改` : '仅保存在本机服务端，加密存储'}>
-              <div className="input-with-action"><input className="input mono-input" type={showKey ? 'text' : 'password'} autoComplete="off" value={form.apiKey} onChange={(e) => setForm((f) => ({ ...f, apiKey: e.target.value, clearApiKey: false }))} placeholder={editing?.hasApiKey ? '留空保持当前 Key' : 'sk-...'}/><button type="button" className="input-tail-btn" onClick={() => setShowKey((v) => !v)}><Eye size={16}/></button></div>
+              <div className="input-with-action"><input className="input mono-input" type={showKey ? 'text' : 'password'} autoComplete="off" value={form.apiKey} onChange={(e) => setForm((f) => ({ ...f, apiKey: e.target.value, clearApiKey: false }))} placeholder={editing?.hasApiKey ? '留空保持当前 Key' : 'sk-...'}/><button type="button" className="input-tail-btn" onClick={() => setShowKey((v) => !v)} aria-label={showKey ? '隐藏 API Key' : '显示 API Key'}><Eye size={16}/></button></div>
               {editing?.hasApiKey && <label className="clear-key-check"><input type="checkbox" checked={form.clearApiKey} onChange={(e) => setForm((f) => ({ ...f, clearApiKey: e.target.checked, apiKey: e.target.checked ? '' : f.apiKey }))}/>清除已保存的 API Key</label>}
             </Field>
           </div>
@@ -315,7 +328,7 @@ export default function AdminLlmChannels() {
           })}
         </div>
       </Modal>
-      <ConfirmDialog open={Boolean(deleting)} title="删除大语言 API 渠道" description={<>确定删除「{deleting?.name}」吗？API Key 与模型配置会一并删除；若它是默认渠道，系统会自动切换到下一个启用的渠道。</>} confirmText="确认删除" loading={deleteBusy} onClose={() => setDeleting(null)} onConfirm={confirmDelete}/>
+      {isAdmin && <ConfirmDialog open={Boolean(deleting)} title="删除大语言 API 渠道" description={<>确定删除「{deleting?.name}」吗？API Key 与模型配置会一并删除；若它是默认渠道，系统会自动切换到下一个启用的渠道。</>} confirmText="确认删除" loading={deleteBusy} onClose={cancelDelete} onConfirm={confirmDelete}/>}
     </div>
   );
 }

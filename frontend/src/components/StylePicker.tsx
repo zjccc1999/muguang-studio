@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Check, Palette, Sparkles } from 'lucide-react';
 import { Modal } from './ui';
 import { STYLE_CATEGORIES, STYLE_PRESETS, type StylePreset } from '../stylePresets';
+import '../styles/style-picker.css';
 
 export function StylePickerModal({ open, onClose, onApply, currentStyleId, targetLabel = '画面描述' }: {
   open: boolean; onClose: () => void; onApply: (style: StylePreset | null) => void; currentStyleId?: string | null; targetLabel?: string;
