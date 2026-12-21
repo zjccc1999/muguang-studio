@@ -329,7 +329,7 @@ powershell -ExecutionPolicy Bypass -File scripts/verify-go-runtime.ps1
 | 页面返回 404 或仍是旧界面 | 页面资源未内嵌或未重新构建。确认 `webdist/dist/index.html` 存在且已重新运行 `scripts/build-go-frontend.mjs` 后 `go build`；或直接使用 Release 二进制。`/api/health` 仍可用说明后端在运行。 |
 | `start` 提示记录进程存活但不健康 | 先 `muguang status --root <dir> --json` 并查看 `<root>/runtime/logs/server.log`；不要手工删除运行文件，确认后执行 `muguang stop --root <dir>`。 |
 | 端口不是 8787 | 按 `--port` > `MUGUANG_PORT` > `APP_PORT` > `.env` > `8787` 检查，或查看首选端口被占用后的顺延结果；以 `runtime/run/server.port` 与 `status` 为准。 |
-| 更新检查提示无权限或凭据错误 | 私有仓库 Release 需要可读权限。执行 `gh auth login`，或在进程环境中注入 `MUGUANG_GITHUB_TOKEN`（或 `GITHUB_TOKEN` / `GH_TOKEN`）。不要把令牌写入命令行或提交到仓库。 |
+| 更新检查提示无权限、限流或凭据错误 | 公开仓库可匿名读取 Release；遇到 API 限流或企业网络限制时，可执行 `gh auth login`，或在进程环境中注入 `MUGUANG_GITHUB_TOKEN`（或 `GITHUB_TOKEN` / `GH_TOKEN`）。不要把令牌写入命令行或提交到仓库。 |
 | 后台发现新版本但无法下载 | 确认 Release 发布了当前平台的 `muguang-go-<os>-<arch>` 资产且带合法 SHA-256 摘要；下载地址必须来自 GitHub 发布域名。查看 `lastError` 或 `check-update --json` 的 `assetName`。 |
 | 更新已经下载，但程序版本没变 | 预期行为：下载只保存到 `<数据目录>/updates/`，不替换运行程序。停止服务、备份并校验后手动替换二进制；Docker 改为拉取新镜像重建容器。 |
 | 后台设置里自动更新没有自动执行 | 当前自动检查、自动下载与自动重启仅保存偏好，没有后台定时任务；使用后台按钮或 CLI 触发检查与下载。 |

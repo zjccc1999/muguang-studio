@@ -80,14 +80,14 @@ Windows 平台会编译 `deploy/windows/launcher.cs`。本机检查结果为 Nod
 
 ## GitHub release installer
 
-Linux 和 Apple Silicon 用户可以从 Releases 元数据读取最新归档，下载后校验 SHA256 再解压。私有仓库不能匿名读取 `raw.githubusercontent.com`，请通过 `gh release download` 先取出发行版安装脚本。
+Linux 和 Apple Silicon 用户可以从 Releases 元数据读取最新归档，下载后校验 SHA256 再解压，或通过 `gh release download` 取出发行版安装脚本。
 
 ```sh
 gh release download --repo zjccc1999/muguang-studio --pattern install-release.sh --dir .
 MUGUANG_INSTALL_DIR="$PWD/muguang-studio" sh ./install-release.sh
 ```
 
-私有仓库需要只读 token。脚本优先使用 `GH_TOKEN`，没有时读取 `gh auth token`。token 只作为 GitHub API 请求头，不会写入发行目录或归档。
+公开仓库可匿名读取 Release 元数据；遇到 API 限流时可提供只读 token。脚本优先使用 `GH_TOKEN`，没有时读取 `gh auth token`。token 只作为 GitHub API 请求头，不会写入发行目录或归档。
 
 Windows PowerShell 可以直接运行以下命令。脚本会下载 Windows x64 zip、验证 `SHA256SUMS.txt`，再解压到安装目录。
 

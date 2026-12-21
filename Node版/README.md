@@ -7,7 +7,7 @@
 
 在本机管理短剧项目、剧本、角色与场景素材，连接自己的模型渠道，完成提示词、图片和视频创作。项目数据与媒体保存在本机，生成任务按配置调用外部供应商。
 
-私有仓库位于 [zjccc1999/muguang-studio](https://github.com/zjccc1999/muguang-studio)，克隆和下载发行包需要有访问权限的 GitHub 身份。
+开源仓库位于 [zjccc1999/muguang-studio](https://github.com/zjccc1999/muguang-studio)，可直接克隆、查看源码和下载发行包。
 
 ## 选择安装方式
 
@@ -21,7 +21,7 @@
 
 ### Windows 便携版
 
-从私有 Releases 下载 `muguang-studio-windows-x64-portable.zip`，完整解压后双击 `launch.exe`。ZIP 包含 Node.js、应用和生产依赖，启动器会打开浏览器。
+从 GitHub Releases 下载 `muguang-studio-windows-x64-portable.zip`，完整解压后双击 `launch.exe`。ZIP 包含 Node.js、应用和生产依赖，启动器会打开浏览器。
 
 请保留 `launch.exe`、`node`、`app` 的相对位置。`launch.exe` 依赖同目录的完整包结构，单独复制这个文件无法运行。模型调用仍需要网络和自己的渠道配置。
 
@@ -74,7 +74,7 @@ npm start
 
 ## 接入 Agent
 
-支持 MCP stdio 的平台可以操作项目、保存剧本、查询素材与任务。以下命令适用于已有 Node.js 24、npm 和 GitHub CLI 的 Linux/macOS shell，完成私有仓库克隆、构建、安装、启动和 MCP 配置生成。
+支持 MCP stdio 的平台可以操作项目、保存剧本、查询素材与任务。以下命令适用于已有 Node.js 24、npm 和 GitHub CLI 的 Linux/macOS shell，完成仓库克隆、构建、安装、启动和 MCP 配置生成。
 
 ```sh
 gh repo clone zjccc1999/muguang-studio

@@ -4,6 +4,7 @@
 [![Release go-v1.0.0](https://img.shields.io/badge/release-go--v1.0.0-2ea44f)](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v1.0.0)
 [![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-0078D4)](#下载与运行)
 [![Container](https://img.shields.io/badge/ghcr.io-muguang--studio-2496ED?logo=docker&logoColor=white)](#docker)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
 
 > 本地 AI 短剧工作台：一个 Go 单二进制内嵌 React 前端与完整后端，SQLite 保存项目数据，模型渠道自带。
 

@@ -4,13 +4,13 @@
 
 - 需要 Node.js 24。Windows 便携包内置 Node，可直接使用包内可执行文件。
 - 默认配置只新建 `read` 和 `write` 权限，不授予 `generate`。付费提交还要求每次传入 `confirmSpend=true` 与稳定的幂等键。
-- 源仓库 `zjccc1999/muguang-studio` 为私有仓库。GitHub 登录身份必须有仓库访问权限。
+- 源仓库 `zjccc1999/muguang-studio` 为公开仓库，可直接访问和克隆。
 - API Key 属于本机 secret。配置默认放在用户配置目录，创建权限为 `0600`，终端不会回显完整 token。Windows 仍应通过 NTFS ACL 限制其他账号读取。
 - Studio 当前使用共享工作区。API Key 权限区分读取、写入和生成，项目列表及素材列表不提供独立租户隔离。
 
 ## 完成安装和首次启动
 
-### 从私有仓库安装
+### 从公开仓库安装
 
 GitHub CLI 登录后即可克隆。无交互环境可预先通过运行环境的 secret 管理注入 `GH_TOKEN`。安装器只使用明确提供的 GitHub 凭据，不会读取 DSH 凭据。源码构建路径需要已有 Node.js 24 和 npm，先构建前端，再调用现有安装与启动脚本。
 
@@ -28,7 +28,7 @@ sh scripts/start.sh
 
 ### 安装已有发行包
 
-私有仓库发行资产推荐先通过 GitHub CLI 下载。下面会下载当前系统对应的 Linux 源码发行包，解压后运行现有安装器。
+发行资产可从 GitHub Releases 下载，也可以使用 GitHub CLI。下面会下载当前系统对应的 Linux 源码发行包，解压后运行现有安装器。
 
 ```sh
 gh release download --repo zjccc1999/muguang-studio --pattern muguang-studio-linux-source.tar.gz --pattern SHA256SUMS.txt

@@ -440,7 +440,7 @@ export function AdminSettings() {
             {form.lanEnabled && (network?.lanUrls.length ? network.lanUrls.map((url) => <div key={url}><span>局域网访问地址</span><code>{url}</code><button type="button" className="text-btn" onClick={() => { copyText(url); notify('局域网地址已复制'); }}>复制地址</button></div>) : <div><span>局域网地址</span><strong>未检测到活动 IPv4 网卡，请检查网络连接。</strong></div>)}
           </div>
           {form.lanEnabled && <div className="inline-tip"><AlertCircle size={14}/><span>请在同一局域网设备打开上方地址。系统防火墙需要允许该端口入站；不会自动修改防火墙或路由器端口映射。服务器容器请同时配置端口发布。</span></div>}
-          <Field label="全局出站代理" hint="例如 http://192.168.8.66:7890；留空表示直连。单个渠道可在渠道配置中单独覆盖。"><input className="input mono-input" value={form.outboundProxy} onChange={(e) => set({ outboundProxy: e.target.value })} placeholder="http://127.0.0.1:7890"/></Field>
+          <Field label="全局出站代理" hint="例如 http://127.0.0.1:7890；留空表示直连。单个渠道可在渠道配置中单独覆盖。"><input className="input mono-input" value={form.outboundProxy} onChange={(e) => set({ outboundProxy: e.target.value })} placeholder="http://127.0.0.1:7890"/></Field>
           <Field label="公网媒体地址 PUBLIC_BASE_URL" hint="仅 Ark 兼容渠道的参考视频需要；填写映射到本机 /media 的公网 HTTPS 地址"><input className="input mono-input" value={form.publicBaseUrl} onChange={(e) => set({ publicBaseUrl: e.target.value })} placeholder="https://your-tunnel.example.com"/></Field>
           <Field label="存储说明"><textarea className="input textarea" rows={2} value={form.storageNote || ''} onChange={(e) => set({ storageNote: e.target.value })}/></Field>
         </section>
