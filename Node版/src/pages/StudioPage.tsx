@@ -181,7 +181,8 @@ export default function StudioPage() {
   const [stylePickerOpen, setStylePickerOpen] = useState(false);
   const [appliedStyleId, setAppliedStyleId] = useState<string | null>(null);
 
-  const [picker, setPicker] = useState<{ open: boolean; target: 'refs' | 'first' | 'last'; selected: number[]; category: string; assets: Asset[]; loading: boolean }>({ open: false, target: 'refs', selected: [], category: 'all', assets: [], loading: false });
+  const [picker, setPicker] = useState<{ open: boolean; target: 'refs' | 'first' | 'last'; selected: number[]; category: string; folder: string; assets: Asset[]; loading: boolean }>({ open: false, target: 'refs', selected: [], category: 'all', folder: 'all', assets: [], loading: false });
+  const [pickerProjects, setPickerProjects] = useState<{ id: number; title: string }[]>([]);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [templates, setTemplates] = useState<PromptTemplate[]>([]);
   const [templateSearch, setTemplateSearch] = useState('');
@@ -583,11 +584,16 @@ export default function StudioPage() {
   }
   async function openPicker(target: 'refs' | 'first' | 'last') {
     const preselect = target === 'first' ? (form.firstRef?.assetId ? [form.firstRef.assetId] : []) : target === 'last' ? (form.lastRef?.assetId ? [form.lastRef.assetId] : []) : form.references.map((r) => r.assetId).filter(Boolean) as number[];
-    setPicker({ open: true, target, selected: preselect, category: 'all', assets: picker.assets, loading: picker.assets.length === 0 });
+    const defaultFolder = projectId ? `project:${projectId}` : 'all';
+    setPicker({ open: true, target, selected: preselect, category: 'all', folder: defaultFolder, assets: picker.assets, loading: picker.assets.length === 0 });
     try {
-      const res = await api<{ assets: Asset[] }>('/assets');
-      const filtered = target === 'refs' ? res.assets : res.assets.filter((a) => a.type === 'image');
-      setPicker((p) => ({ ...p, assets: filtered, loading: false }));
+      const [assetsRes, projectsRes] = await Promise.all([
+        api<{ assets: Asset[] }>('/assets'),
+        api<{ projects: { id: number; title: string }[] }>('/projects')
+      ]);
+      const filtered = target === 'refs' ? assetsRes.assets : assetsRes.assets.filter((a) => a.type === 'image');
+      setPickerProjects(projectsRes.projects || []);
+      setPicker((p) => ({ ...p, assets: filtered, folder: p.folder || defaultFolder, loading: false }));
     } catch (e: any) { notify(e.message, 'error'); setPicker((p) => ({ ...p, loading: false })); }
   }
   function togglePick(asset: Asset) {
@@ -619,7 +625,10 @@ export default function StudioPage() {
     try {
       const res = await api<{ assets: Asset[] }>('/assets');
       const prompt = form.prompt;
-      const matched = res.assets.filter((a) => a.type !== 'audio' && a.category !== 'voice' && (prompt.includes(a.name) || a.tags.some((t) => t.length >= 2 && prompt.includes(t))));
+      const matched = res.assets
+        .filter((a) => (a.projectId === projectId || !a.projectId))
+        .sort((a, b) => Number(b.projectId === projectId) - Number(a.projectId === projectId))
+        .filter((a) => a.type !== 'audio' && a.category !== 'voice' && (prompt.includes(a.name) || a.tags.some((t) => t.length >= 2 && prompt.includes(t))));
       if (!matched.length) {
         notify('没有匹配到素材：在描述里写清「林晚」「雨夜老港口」等资产名称后再试', 'info');
         return;
@@ -765,7 +774,16 @@ export default function StudioPage() {
     return { value: r, label: `${r} · ${RES_META[r].name}`, tag: supported ? undefined : '不支持', disabled: !supported, sublabel: RES_META[r].note, hint: '当前模型不支持该分辨率' };
   });
   const pickerCategories = picker.target === 'refs' ? ['all', 'character', 'scene', 'prop', 'voice', 'other'] : ['all', 'character', 'scene', 'prop'];
-  const pickerAssets = picker.assets.filter((a) => picker.category === 'all' || a.category === picker.category);
+  const folderAssets = (folder: string) => picker.assets.filter((a) => folder === 'all' ? true : folder === 'general' ? !a.projectId : a.projectId === Number(folder.replace('project:', '')));
+  const pickerFolderAssets = folderAssets(picker.folder);
+  const pickerAssets = pickerFolderAssets.filter((a) => picker.category === 'all' || a.category === picker.category);
+  const currentProjectTitle = detail.project.title;
+  const pickerFolders = [
+    ...(projectId ? [{ key: `project:${projectId}`, label: `当前项目 · ${currentProjectTitle}`, count: folderAssets(`project:${projectId}`).length }] : []),
+    ...pickerProjects.filter((p) => p.id !== projectId).map((p) => ({ key: `project:${p.id}`, label: p.title, count: folderAssets(`project:${p.id}`).length })),
+    { key: 'general', label: '通用素材', count: folderAssets('general').length },
+    { key: 'all', label: '全部素材', count: picker.assets.length }
+  ];
   const templateCategories = ['全部', ...Array.from(new Set(templates.map((t) => t.category)))];
   const filteredTemplates = templates.filter((t) => (templateCategory === '全部' || t.category === templateCategory) && (!templateSearch.trim() || `${t.title}${t.description}${t.content}`.toLowerCase().includes(templateSearch.trim().toLowerCase())));
   const mentionItems: { token: string; short: string; name: string; kind: string }[] = [];
@@ -1145,16 +1163,23 @@ export default function StudioPage() {
       <Modal
         open={picker.open} onClose={() => setPicker((p) => ({ ...p, open: false }))} size="xl"
         title={picker.target === 'refs' ? '从资产库选择参考素材' : picker.target === 'first' ? '选择首帧图片' : '选择尾帧图片'}
-        subtitle={picker.target === 'refs' ? '可多选，支持角色、场景、道具、参考视频与音频。' : '只能选择一张图片，用于控制起始或结束画面。'}
+        subtitle={picker.target === 'refs' ? '按项目文件夹选择参考素材，默认显示当前项目；可多选角色、场景、道具、视频与音频。' : '按项目文件夹选择首尾帧图片，默认显示当前项目；只能选择一张图片。'}
         footer={<><span className="picker-count">已选择 <strong>{picker.selected.length}</strong> 项</span><button type="button" className="btn btn-secondary" onClick={() => setPicker((p) => ({ ...p, open: false }))}>取消</button><button type="button" className="btn btn-primary" onClick={confirmPicker} disabled={picker.target !== 'refs' && picker.selected.length === 0}><Check size={15}/>确认选择</button></>}
       >
+        <div className="picker-folder-bar">
+          {pickerFolders.map((folder) => (
+            <button key={folder.key} type="button" className={`picker-folder-tab ${picker.folder === folder.key ? 'is-active' : ''}`} onClick={() => setPicker((p) => ({ ...p, folder: folder.key }))}>
+              <FolderOpen size={14}/><strong>{folder.label}</strong><span>{folder.count}</span>
+            </button>
+          ))}
+        </div>
         <div className="picker-toolbar">
           <div className="filter-tabs small">
             {pickerCategories.map((c) => <button key={c} type="button" className={`filter-tab ${picker.category === c ? 'is-active' : ''}`} onClick={() => setPicker((p) => ({ ...p, category: c }))}>{CATEGORY_LABELS[c] || c}</button>)}
           </div>
           <span className="muted small">{picker.selected.length > 0 ? `已选 ${picker.selected.length} 项` : '点击素材进行选择'}</span>
         </div>
-        {picker.loading ? <div className="page-loading inner"><Spinner size={22}/><span>正在加载资产库…</span></div> : pickerAssets.length === 0 ? <EmptyState compact icon={<Images size={24}/>} title="这个分类下还没有素材" description="可以先在资产库上传，或直接关闭窗口后从本地上传参考。"/> : (
+        {picker.loading ? <div className="page-loading inner"><Spinner size={22}/><span>正在加载资产库…</span></div> : pickerAssets.length === 0 ? <EmptyState compact icon={<Images size={24}/>} title="这个项目文件夹里还没有匹配素材" description="可以切换其他项目文件夹或通用素材，也可以在资产库上传，或关闭窗口后从本地上传参考。"/> : (
           <div className="picker-grid">
             {pickerAssets.map((asset) => {
               const selected = picker.selected.includes(asset.id);

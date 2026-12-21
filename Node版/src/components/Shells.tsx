@@ -5,6 +5,7 @@ import {
   Cable, Settings, Sparkles, Users, ScrollText, ShieldCheck, ArrowLeft, Clapperboard, ImagePlus, BrainCircuit
 } from 'lucide-react';
 import { useApp } from '../context';
+import { api } from '../api';
 import { useClickOutside } from '../hooks';
 import { copyText, formatCredits } from '../utils';
 import { Avatar } from './ui';
@@ -49,10 +50,32 @@ export function AppShell() {
   const { user, logout, notify } = useApp();
   const [menuOpen, setMenuOpen] = useState(false);
   const [idCopied, setIdCopied] = useState(false);
+  const [studioProjectId, setStudioProjectId] = useState<string>(() => {
+    try { return localStorage.getItem('muguang:lastStudioProject') || ''; } catch { return ''; }
+  });
   const menuRef = useClickOutside<HTMLDivElement>(() => setMenuOpen(false));
   const navigate = useNavigate();
   const location = useLocation();
   useEffect(() => { setMenuOpen(false); setIdCopied(false); }, [location.pathname]);
+  useEffect(() => {
+    const match = location.pathname.match(/^\/projects\/(\d+)(?:\/(?:studio|script))?$/);
+    if (match) {
+      setStudioProjectId(match[1]);
+      try { localStorage.setItem('muguang:lastStudioProject', match[1]); } catch {}
+      return;
+    }
+    let alive = true;
+    api<{ projects: { id: number }[] }>('/projects').then((res) => {
+      if (!alive) return;
+      const projects = res.projects || [];
+      let stored = '';
+      try { stored = localStorage.getItem('muguang:lastStudioProject') || ''; } catch {}
+      const id = stored && projects.some((p) => String(p.id) === stored) ? stored : (projects[0] ? String(projects[0].id) : '');
+      setStudioProjectId(id);
+      if (id) { try { localStorage.setItem('muguang:lastStudioProject', id); } catch {} }
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [location.pathname]);
   if (!user) return null;
   async function copyUserId() {
     if (!user.uuid) return;
@@ -70,13 +93,19 @@ export function AppShell() {
     notify('已安全退出登录', 'info');
     navigate('/login', { replace: true });
   }
+  const studioTo = studioProjectId ? `/projects/${studioProjectId}/studio` : '/projects';
+  const navItems = [
+    ...userNav.slice(0, 2),
+    { to: studioTo, label: '视频台', shortLabel: '视频台', icon: Clapperboard, end: false },
+    ...userNav.slice(2)
+  ];
   return (
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-inner">
           <NavLink to="/" className="brand-link" aria-label="返回首页"><Brand/></NavLink>
           <nav className="main-nav" aria-label="主导航">
-            {userNav.map((item) => {
+            {navItems.map((item) => {
               const Icon = item.icon;
               return (
                 <NavLink key={item.to} to={item.to} end={item.end} className={({ isActive }) => `nav-link ${isActive ? 'is-active' : ''}`} title={item.label} aria-label={item.label}>

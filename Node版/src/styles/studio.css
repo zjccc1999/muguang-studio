@@ -286,6 +286,13 @@
 .picker-count { margin-right: auto; font-size: 12px; color: var(--muted); }
 .picker-count strong { color: var(--primary-strong); }
 .picker-toolbar, .template-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 13px; flex-wrap: wrap; }
+.picker-folder-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-bottom: 11px; margin-bottom: 11px; border-bottom: 1px solid var(--line); }
+.picker-folder-tab { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 9px; background: #fff; padding: 6px 10px; color: var(--ink); font-size: 12px; cursor: pointer; transition: all .16s; max-width: 100%; }
+.picker-folder-tab strong { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.picker-folder-tab span { color: var(--muted); font-size: 10px; }
+.picker-folder-tab:hover { border-color: #bbcbf9; color: var(--primary); }
+.picker-folder-tab.is-active { border-color: var(--primary); background: #eef2ff; color: var(--primary); }
+.picker-folder-tab.is-active span { color: var(--primary); }
 .picker-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 11px; max-height: 52vh; overflow-y: auto; padding: 2px 3px 4px 2px; }
 .picker-item { position: relative; border: 1.5px solid var(--line); border-radius: 12px; overflow: hidden; background: #fff; padding: 0; text-align: left; color: var(--ink); transition: all .16s; }
 .picker-item:hover { border-color: #bbcbf9; transform: translateY(-1px); }
