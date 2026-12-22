@@ -15,10 +15,12 @@ const CHART_COLORS = ['#3457f5', '#8b5cf6', '#14b8a6', '#f59e0b', '#ef6b5b', '#6
 interface OverviewData {
   stats: { projects: number; shots: number; users: number; assets: number; channels: number; enabledChannels: number; images?: number; imagesSucceeded?: number; imagesActive?: number; totalGenerations: number; succeeded: number; failed: number; active: number; successRate: number; estimatedCost: number; actualCost: number | null; avgElapsedSeconds: number };
   series: { day: string; label: string; total: number; succeeded: number; failed: number; active: number }[];
-  channelUsage: { name: string; value: number; succeeded: number }[];
-  channels: { id: number; name: string; provider: string; enabled: boolean; isDefault: boolean; lastTestOk: boolean | null; lastTestMessage: string; lastTestAt?: string | null; models: any[] }[];
-  recentGenerations: Generation[];
-  recentLogs: ActivityLog[];
+  // The list members are optional so a narrowed or partial payload renders empty
+  // panels instead of throwing while the dashboard is being drawn.
+  channelUsage?: { name: string; value: number; succeeded: number }[];
+  channels?: { id: number; name: string; provider: string; enabled: boolean; isDefault: boolean; lastTestOk: boolean | null; lastTestMessage: string; lastTestAt?: string | null; models: unknown[] }[];
+  recentGenerations?: Generation[];
+  recentLogs?: ActivityLog[];
 }
 
 export function AdminOverview() {
@@ -64,13 +66,17 @@ export function AdminOverview() {
     );
   }
   const s = data.stats;
+  const channelUsage = data.channelUsage ?? [];
+  const channels = data.channels ?? [];
+  const recentGenerations = data.recentGenerations ?? [];
+  const recentLogs = data.recentLogs ?? [];
   const cards = [
     { label: '短剧项目', value: s.projects, sub: `${s.shots} 个分镜片段 · 持续制作中`, icon: FolderKanban, tone: 'blue' },
     { label: '生成任务总量', value: s.totalGenerations + (s.images || 0), sub: `视频 ${s.totalGenerations} · 图片 ${s.images || 0}（图片已完成 ${s.imagesSucceeded || 0}）`, icon: Activity, tone: 'violet' },
     { label: '任务成功率', value: `${s.successRate}%`, sub: `已完成 ${s.succeeded} · 失败 ${s.failed} · 进行中 ${s.active + (s.imagesActive || 0)}`, icon: TrendingUp, tone: 'green' },
     { label: '累计渠道消耗', value: s.actualCost !== null ? formatMoney(s.actualCost) : formatMoney(s.estimatedCost), sub: s.actualCost !== null ? '按渠道返回的实际扣费汇总' : '暂无实扣数据，展示预估值', icon: Coins, tone: 'amber' }
   ];
-  const topChannel = data.channelUsage[0];
+  const topChannel = channelUsage[0];
   return (
     <div className="admin-page">
       <div className="admin-action-row compact">
@@ -103,12 +109,12 @@ export function AdminOverview() {
         <section className="admin-panel chart-panel">
           <div className="admin-panel-head"><div><h3>渠道占比</h3><p>{topChannel ? `「${topChannel.name}」使用最多` : '暂无渠道使用数据'}</p></div></div>
           <div className="channel-pie-wrap">
-            {data.channelUsage.length ? (
+            {channelUsage.length ? (
               <>
                 <ResponsiveContainer width="55%" height={220}>
-                  <PieChart><Pie data={data.channelUsage} dataKey="value" nameKey="name" innerRadius={56} outerRadius={84} paddingAngle={3} stroke="none">{data.channelUsage.map((_, i) => <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]}/>)}</Pie><Tooltip contentStyle={{ borderRadius: 12, border: '1px solid #e6eaf2', fontSize: 12 }}/></PieChart>
+                  <PieChart><Pie data={channelUsage} dataKey="value" nameKey="name" innerRadius={56} outerRadius={84} paddingAngle={3} stroke="none">{channelUsage.map((_, i) => <Cell key={i} fill={CHART_COLORS[i % CHART_COLORS.length]}/>)}</Pie><Tooltip contentStyle={{ borderRadius: 12, border: '1px solid #e6eaf2', fontSize: 12 }}/></PieChart>
                 </ResponsiveContainer>
-                <div className="pie-legend">{data.channelUsage.slice(0, 5).map((c, i) => <div key={c.name}><i style={{ background: CHART_COLORS[i % CHART_COLORS.length] }}/><span title={c.name}>{c.name}</span><b>{c.value}</b></div>)}</div>
+                <div className="pie-legend">{channelUsage.slice(0, 5).map((c, i) => <div key={c.name}><i style={{ background: CHART_COLORS[i % CHART_COLORS.length] }}/><span title={c.name}>{c.name}</span><b>{c.value}</b></div>)}</div>
               </>
             ) : <div className="admin-empty compact"><Activity size={24}/><p>还没有生成记录</p></div>}
           </div>
@@ -118,20 +124,20 @@ export function AdminOverview() {
         <section className="admin-panel">
           <div className="admin-panel-head"><div><h3>最近生成任务</h3><p>最新的视频生成记录</p></div><button type="button" className="text-link" onClick={() => navigate('/admin/tasks')}>全部任务<ArrowRight size={14}/></button></div>
           <div className="admin-recent-list">
-            {data.recentGenerations.map((g) => (
+            {recentGenerations.map((g) => (
               <div className="admin-recent-item" key={g.id} onClick={() => navigate('/admin/tasks', { state: { previewId: g.id } })} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); navigate('/admin/tasks', { state: { previewId: g.id } }); } }} role="button" tabIndex={0}>
                 <div className="admin-recent-thumb">{g.thumbUrl ? <img src={g.thumbUrl} alt="" loading="lazy" decoding="async"/> : <Clapperboard size={17}/>}</div>
                 <div className="admin-recent-text"><strong>{g.shotTitle || '快速生成'} <span>{g.shotCode}</span></strong><p>{shortPrompt(g.prompt, 40)}</p></div>
                 <div className="admin-recent-meta"><StatusPill status={g.status}/><small>{timeAgo(g.createdAt)}</small></div>
               </div>
             ))}
-            {data.recentGenerations.length === 0 && <div className="admin-empty compact"><ListChecks size={24}/><p>还没有生成任务</p></div>}
+            {recentGenerations.length === 0 && <div className="admin-empty compact"><ListChecks size={24}/><p>还没有生成任务</p></div>}
           </div>
         </section>
         <section className="admin-panel">
           <div className="admin-panel-head"><div><h3>渠道健康状态</h3><p>启用情况与最近一次连接测试</p></div><button type="button" className="text-link" onClick={() => navigate('/admin/channels')}>管理渠道<ArrowRight size={14}/></button></div>
           <div className="health-list">
-            {data.channels.map((ch) => (
+            {channels.map((ch) => (
               <div className="health-row" key={ch.id}>
                 <span className={`health-icon ${ch.enabled ? (ch.lastTestOk === false ? 'warn' : 'ok') : 'off'}`}><span className={`provider-logo provider-${ch.provider}`}>{ch.provider.slice(0, 1).toUpperCase()}</span></span>
                 <div><strong>{ch.name}{ch.isDefault && <em>默认</em>}</strong><span>{ch.enabled ? (ch.lastTestMessage || '已启用，尚未测试') : '渠道已停用'}{ch.lastTestAt ? ` · ${timeAgo(ch.lastTestAt)}` : ''}</span></div>
@@ -144,8 +150,8 @@ export function AdminOverview() {
       <section className="admin-panel">
         <div className="admin-panel-head"><div><h3>最近操作日志</h3><p>管理员与创作者的关键动作</p></div><button type="button" className="text-link" onClick={() => navigate('/admin/logs')}>全部日志<ArrowRight size={14}/></button></div>
         <div className="log-mini-grid">
-          {data.recentLogs.map((l) => <div key={l.id}><span className="log-dot"/><div><strong>{l.userName} · {l.action}</strong><p>{l.detail}</p></div><small>{timeAgo(l.createdAt)}</small></div>)}
-          {data.recentLogs.length === 0 && <div className="admin-empty compact"><p>暂无日志</p></div>}
+          {recentLogs.map((l) => <div key={l.id}><span className="log-dot"/><div><strong>{l.userName} · {l.action}</strong><p>{l.detail}</p></div><small>{timeAgo(l.createdAt)}</small></div>)}
+          {recentLogs.length === 0 && <div className="admin-empty compact"><p>暂无日志</p></div>}
         </div>
       </section>
     </div>

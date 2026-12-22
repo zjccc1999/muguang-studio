@@ -417,7 +417,7 @@ func TestPerfSQLitePoolAndPerConnectionPragmas(t *testing.T) {
 	}()
 
 	for i, conn := range conns {
-		var foreignKeys, busyTimeout int
+		var foreignKeys, busyTimeout, synchronous int
 		var journalMode string
 		if err := conn.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
 			t.Fatalf("conn %d PRAGMA foreign_keys: %v", i, err)
@@ -428,8 +428,11 @@ func TestPerfSQLitePoolAndPerConnectionPragmas(t *testing.T) {
 		if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&journalMode); err != nil {
 			t.Fatalf("conn %d PRAGMA journal_mode: %v", i, err)
 		}
-		if foreignKeys != 1 || busyTimeout != 5000 || !strings.EqualFold(journalMode, "wal") {
-			t.Fatalf("conn %d pragmas: foreign_keys=%d busy_timeout=%d journal_mode=%q; want 1/5000/wal", i, foreignKeys, busyTimeout, journalMode)
+		if err := conn.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&synchronous); err != nil {
+			t.Fatalf("conn %d PRAGMA synchronous: %v", i, err)
+		}
+		if foreignKeys != 1 || busyTimeout != 5000 || synchronous != 1 || !strings.EqualFold(journalMode, "wal") {
+			t.Fatalf("conn %d pragmas: foreign_keys=%d busy_timeout=%d synchronous=%d journal_mode=%q; want 1/5000/1/wal", i, foreignKeys, busyTimeout, synchronous, journalMode)
 		}
 		if i == 0 {
 			rows, err := conn.QueryContext(ctx, "PRAGMA database_list")
@@ -487,7 +490,7 @@ func TestPerfSQLitePoolAndPerConnectionPragmas(t *testing.T) {
 }
 
 func TestPerfSQLiteDSNEncodesPathSpecials(t *testing.T) {
-	const pragmas = "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+	const pragmas = "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_txlock=immediate"
 	if runtime.GOOS == "windows" {
 		got := sqliteDSN(`C:\data dir\a#b?c%20d&e+f.db`)
 		want := "file:C:/data%20dir/a%23b%3Fc%2520d%26e%2Bf.db" + pragmas
@@ -504,7 +507,7 @@ func TestPerfSQLiteDSNEncodesPathSpecials(t *testing.T) {
 	if got := sqliteDSN("file:existing.db"); got != "file:existing.db"+pragmas {
 		t.Fatalf("sqliteDSN existing URI = %q", got)
 	}
-	if got := sqliteDSN("file:existing.db?cache=shared"); got != "file:existing.db?cache=shared&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)" {
+	if got := sqliteDSN("file:existing.db?cache=shared"); got != "file:existing.db?cache=shared&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_txlock=immediate" {
 		t.Fatalf("sqliteDSN existing URI with query = %q", got)
 	}
 }

@@ -3,8 +3,9 @@ module github.com/zjccc1999/muguang-studio
 go 1.26.0
 
 require (
+	github.com/goccy/go-json v0.10.5
 	golang.org/x/crypto v0.53.0
-	golang.org/x/sys v0.49.0
+	golang.org/x/sys v0.51.0
 	modernc.org/sqlite v1.61.0
 )
 

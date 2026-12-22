@@ -1,17 +1,17 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
-  AlertCircle, ArrowLeft, ArrowRight, Check, Clock3, Copy, Download, ExternalLink, Folder, FolderOpen, Image as ImageIcon,
+  AlertCircle, ArrowRight, Clock3, Copy, Download, ExternalLink, Image as ImageIcon,
   Images, Info, Layers, Library, Pencil, Plus, RefreshCw, RotateCcw, Search, Sparkles, Trash2,
   UploadCloud, WandSparkles, X
 } from 'lucide-react';
 import { api, post } from '../api';
 import { useApp } from '../context';
 import { usePolling } from '../hooks';
-import { CATEGORY_LABELS, PROVIDER_SHORT } from '../constants';
-import type { Asset, AssetRef, Channel, ImageGeneration, Project, VideoModel } from '../types';
+import { PROVIDER_SHORT } from '../constants';
+import type { Asset, AssetRef, Channel, ImageGeneration, VideoModel } from '../types';
 import {
-  categoryLabel, copyText, creditsToYuan, formatDateTime, isActiveStatus, shortPrompt, statusLabel, timeAgo
+  copyText, creditsToYuan, formatDateTime, generationListSignature, isActiveStatus, shortPrompt, statusLabel, timeAgo
 } from '../utils';
 import { AssetThumb } from '../components/AssetThumb';
 import {
@@ -21,6 +21,7 @@ import { StylePickerModal, applyPresetToPrompt } from '../components/StylePicker
 import { STYLE_PRESETS, type StylePreset } from '../stylePresets';
 import { SaveImageAssetModal } from '../components/SaveImageAssetModal';
 import { RefMedia, assetToRef, mergeRefs } from '../components/studio/refMedia';
+import { ImagePickerModal } from '../components/studio/ImagePickerModal';
 import { useAdminDelete } from '../components/useAdminDelete';
 
 const FORMAT_LABELS: Record<string, string> = { png: 'PNG', jpeg: 'JPG', webp: 'WebP', gif: 'GIF', svg: 'SVG' };
@@ -81,15 +82,11 @@ function dimsLabel(gen: ImageGeneration) {
   return `${gen.width || '—'} × ${gen.height || '—'}`;
 }
 
-// Fields that affect rendered history/result rows; identical signature lets a 2.6s poll skip the whole setState.
+// Fields beyond the shared core that this page renders; identical signature lets a 2.6s poll skip the whole setState.
+const IMAGE_SIG_FIELDS = ['imageUrl', 'expiredAt', 'width', 'height', 'creditsCharged', 'refunded', 'outputFormat', 'transparent'] as const;
+
 function imageGenerationListSignature(list: ImageGeneration[]): string {
-  let sig = '';
-  for (const g of list) {
-    const logs = g.logs || [];
-    const last = logs.length ? logs[logs.length - 1] : null;
-    sig += `${g.id}~${g.status}~${g.progress}~${g.stage}~${g.updatedAt}~${g.completedAt || ''}~${g.thumbUrl || ''}~${g.imageUrl || ''}~${g.errorMessage || ''}~${g.elapsedMs ?? ''}~${logs.length}~${last ? `${last.at}:${last.message}` : ''}~${g.expiredAt || ''}~${g.width || ''}~${g.height || ''}~${g.creditsCharged || 0}~${g.refunded ? 1 : 0}~${g.outputFormat || ''}~${g.transparent ? 1 : 0}||`;
-  }
-  return sig;
+  return generationListSignature(list, IMAGE_SIG_FIELDS);
 }
 
 // History rows are memoized so typing a prompt or opening the picker does not re-render up to 80 cards.
@@ -111,7 +108,7 @@ const ImageHistoryItem = memo(function ImageHistoryItem({ gen, selected, isAdmin
     >
       <div className={`image-history-thumb ${gen.transparent ? 'is-checker' : ''}`}>
         {gen.thumbUrl ? <img src={gen.thumbUrl} alt="" loading="lazy" decoding="async"/> : active ? <Spinner size={17}/> : gen.status === 'failed' ? <AlertCircle size={18}/> : <ImageIcon size={18}/>}
-        {active && <span className="image-history-progress"><i style={{ width: `${Math.max(6, gen.progress)}%` }}/></span>}
+        {active && <span className="image-history-progress" aria-hidden="true"><i style={{ width: `${Math.max(6, gen.progress)}%` }}/></span>}
       </div>
       <div className="image-history-info">
         <div>
@@ -130,18 +127,6 @@ const ImageHistoryItem = memo(function ImageHistoryItem({ gen, selected, isAdmin
   && prev.gen.thumbUrl === next.gen.thumbUrl && prev.gen.prompt === next.gen.prompt && prev.gen.modelName === next.gen.modelName
   && prev.gen.expiredAt === next.gen.expiredAt && prev.gen.createdAt === next.gen.createdAt && prev.gen.transparent === next.gen.transparent
 ));
-
-const ImagePickerItem = memo(function ImagePickerItem({ asset, picked, order, onToggle }: {
-  asset: Asset; picked: boolean; order: number; onToggle: (id: number) => void;
-}) {
-  return (
-    <button type="button" className={`picker-item ${picked ? 'is-selected' : ''}`} aria-pressed={picked} onClick={() => onToggle(asset.id)}>
-      <AssetThumb asset={asset} showType={false}/>
-      <span className="picker-check">{picked ? order : ''}</span>
-      <div className="picker-item-info"><strong>{asset.name}</strong><span>{categoryLabel(asset.category)} · 图片</span></div>
-    </button>
-  );
-});
 
 export default function ImageStudioPage() {
   const { notify, refreshUser } = useApp();
@@ -163,13 +148,6 @@ export default function ImageStudioPage() {
   const [uploadingRef, setUploadingRef] = useState(false);
   const [usingRef, setUsingRef] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerAssets, setPickerAssets] = useState<Asset[]>([]);
-  const [pickerProjects, setPickerProjects] = useState<Project[]>([]);
-  const [pickerFolder, setPickerFolder] = useState<string | null>(null);
-  const [pickerSearch, setPickerSearch] = useState('');
-  const [pickerSelected, setPickerSelected] = useState<number[]>([]);
-  const [pickerCategory, setPickerCategory] = useState('all');
-  const [pickerLoading, setPickerLoading] = useState(false);
   const [stylePickerOpen, setStylePickerOpen] = useState(false);
   const [appliedStyleId, setAppliedStyleId] = useState<string | null>(null);
   const [saveAssetImage, setSaveAssetImage] = useState<ImageGeneration | null>(null);
@@ -409,48 +387,11 @@ export default function ImageStudioPage() {
   function closePicker() {
     pickerReqRef.current += 1;
     setPickerOpen(false);
-    setPickerLoading(false);
   }
   async function openPicker() {
     if (!modelRef.current?.supportsEdit) { notify('当前模型仅支持文生图，无法使用参考图', 'info'); return; }
-    const req = pickerReqRef.current + 1;
-    pickerReqRef.current = req;
     setPickerOpen(true);
-    setPickerSelected(formRef.current.references.map((r) => r.assetId).filter(Boolean) as number[]);
-    setPickerCategory('all');
-    setPickerFolder(null);
-    setPickerSearch('');
-    setPickerLoading(true);
-    try {
-      const [res, projects] = await Promise.all([api<{ assets: Asset[] }>('/assets?type=image'), api<{ projects: Project[] }>('/projects')]);
-      if (req !== pickerReqRef.current) return;
-      setPickerAssets(res.assets);
-      setPickerProjects(projects.projects || []);
-    } catch (e: any) {
-      if (req === pickerReqRef.current) notify(e.message, 'error');
-    } finally { if (req === pickerReqRef.current) setPickerLoading(false); }
   }
-  function confirmPicker() {
-    const existing = new Map<number, AssetRef>();
-    for (const r of formRef.current.references) if (r.assetId) existing.set(r.assetId, r);
-    const refs: AssetRef[] = [];
-    for (const id of pickerSelected) {
-      const a = pickerAssets.find((x) => x.id === id);
-      const ref = existing.get(id) || (a ? assetToRef(a) : null);
-      if (ref) refs.push(ref);
-    }
-    const limit = modelRef.current?.maxRefs || 0;
-    if (refs.length > limit) { notify(`该模型最多支持 ${limit} 张参考图`, 'error'); return; }
-    updateForm({ references: refs });
-    closePicker();
-  }
-  const togglePickerAsset = useCallback((id: number) => {
-    setPickerSelected((prev) => {
-      if (prev.includes(id)) return prev.filter((x) => x !== id);
-      const limit = modelRef.current?.maxRefs || 0;
-      return prev.length >= limit ? prev : [...prev, id];
-    });
-  }, []);
 
   async function handleGenerate() {
     if (submitBusyRef.current || submitting) return;
@@ -536,23 +477,6 @@ export default function ImageStudioPage() {
   const channelOptions = channels.map((c) => ({ value: c.id, label: c.name, tag: PROVIDER_SHORT[c.provider] || c.provider, sublabel: `${c.models.length} 个图片模型${c.id === defaultChannelId ? ' · 默认渠道' : ''}` }));
   const modelOptions = (channel?.models || []).map((m) => ({ value: m.key, label: m.name, sublabel: `${m.resolutions.join(' / ')} · ${m.supportsEdit ? `支持参考图${m.maxRefs ? `（最多 ${m.maxRefs} 张）` : ''}` : '文生图'}`, tag: m.key === 'nb-3-lowprice' ? '低价' : undefined }));
   const qualityOptions = (model?.qualityOptions?.length ? model.qualityOptions : ['auto', 'low', 'medium', 'high']).map((q) => ({ value: q, label: QUALITY_LABELS[q] || q, sublabel: q }));
-  const pickerBuckets = useMemo(() => {
-    const out = new Map<string, Asset[]>();
-    for (const asset of pickerAssets) {
-      const key = asset.projectId ? String(asset.projectId) : 'general';
-      const bucket = out.get(key) || [];
-      bucket.push(asset); out.set(key, bucket);
-    }
-    return out;
-  }, [pickerAssets]);
-  const pickerFolders = [
-    ...pickerProjects.map((project) => ({ key: String(project.id), title: project.title, subtitle: `${project.genre} · 项目总文件夹` })),
-    { key: 'general', title: '通用素材', subtitle: '根目录素材，可用于所有项目' }
-  ].filter((folder) => !pickerSearch.trim() || folder.title.toLowerCase().includes(pickerSearch.trim().toLowerCase()));
-  const pickerFolderAssets = pickerFolder ? pickerBuckets.get(pickerFolder) || [] : [];
-  const pickerFiltered = pickerFolderAssets.filter((asset) => (pickerCategory === 'all' || asset.category === pickerCategory) && (!pickerSearch.trim() || `${asset.name} ${asset.description} ${asset.tags.join(' ')}`.toLowerCase().includes(pickerSearch.trim().toLowerCase())));
-  const pickerCats = ['all', 'character', 'scene', 'prop', 'other'];
-  const pickerFolderName = pickerFolder === 'general' ? '通用素材' : pickerProjects.find((project) => String(project.id) === pickerFolder)?.title || '';
   const formatLabel = FORMAT_LABELS[form.outputFormat] || form.outputFormat.toUpperCase();
   // GIF always runs in the backend-forced "auto" ratio, even on models that do not list it for still images.
   const ratioChoices = model?.ratios?.length
@@ -817,34 +741,14 @@ export default function ImageStudioPage() {
         </aside>
       </div>
 
-      {pickerOpen && <Modal
-        open onClose={closePicker} size="xl" title="从资产库选择参考图" subtitle={`选择 1–${maxRefs} 张图片作为编辑原图或多图参考；顺序即「图 1、图 2…」。`}
-        footer={<><span className="picker-count">已选择 <strong>{pickerSelected.length}</strong> / {maxRefs} 张</span><button type="button" className="btn btn-secondary" onClick={closePicker}>取消</button><button type="button" className="btn btn-primary" onClick={confirmPicker} disabled={pickerLoading}><Check size={15}/>确认选择</button></>}
-      >
-        <div className="picker-toolbar">
-          {pickerFolder ? <div className="picker-folder-crumb"><button type="button" className="btn btn-secondary btn-sm" onClick={() => { setPickerFolder(null); setPickerSearch(''); setPickerCategory('all'); }}><ArrowLeft size={13}/>全部项目文件夹</button><FolderOpen size={15}/><strong>{pickerFolderName}</strong></div> : <span className="picker-folder-crumb"><FolderOpen size={17}/><strong>项目总文件夹</strong></span>}
-          <div className="search-box"><Search size={14}/><input value={pickerSearch} onChange={(event) => setPickerSearch(event.target.value)} placeholder={pickerFolder ? '在此文件夹搜索图片' : '搜索项目文件夹'} aria-label={pickerFolder ? '在此文件夹搜索图片' : '搜索项目文件夹'}/></div>
-        </div>
-        {pickerFolder && <div className="picker-toolbar"><div className="filter-tabs small">{pickerCats.map((c) => <button key={c} type="button" className={`filter-tab ${pickerCategory === c ? 'is-active' : ''}`} onClick={() => setPickerCategory(c)}>{CATEGORY_LABELS[c] || c}<small> {pickerFolderAssets.filter((asset) => c === 'all' || asset.category === c).length}</small></button>)}</div><span className="muted small">可跨文件夹选择，编号按点选顺序</span></div>}
-        {pickerLoading ? <div className="page-loading inner"><Spinner size={22}/><span>正在加载资产库…</span></div> : !pickerFolder ? <div className="picker-folder-grid">
-          {pickerFolders.map((folder) => {
-            const images = pickerBuckets.get(folder.key) || [];
-            const selectedCount = images.filter((asset) => pickerSelected.includes(asset.id)).length;
-            return <button className="picker-folder-card" type="button" key={folder.key} onClick={() => { setPickerFolder(folder.key); setPickerSearch(''); setPickerCategory('all'); }}>
-              <div className={`picker-folder-cover count-${Math.min(images.length, 4)}`}>{images.length ? images.slice(0, 4).map((asset) => <img key={asset.id} src={asset.thumbPath || asset.filePath} alt="" loading="lazy" decoding="async"/>) : <FolderOpen size={32}/>}<span><Folder size={13}/>项目文件夹</span></div>
-              <div className="picker-folder-copy"><strong>{folder.title}</strong><small>{folder.subtitle}</small><span>{images.length} 张图片{selectedCount > 0 && <b>已选 {selectedCount}</b>}</span></div>
-            </button>;
-          })}
-          {pickerFolders.length === 0 && <EmptyState compact icon={<FolderOpen size={24}/>} title="没有匹配的项目文件夹"/>}
-        </div> : pickerFiltered.length === 0 ? <EmptyState compact icon={<Images size={24}/>} title="此文件夹没有匹配的图片" description="返回选择其他项目文件夹，或在资产库上传角色、场景和道具。"/> : (
-          <div className="picker-grid image-picker-grid">
-            {pickerFiltered.map((asset) => {
-              const picked = pickerSelected.includes(asset.id);
-              return <ImagePickerItem key={asset.id} asset={asset} picked={picked} order={picked ? pickerSelected.indexOf(asset.id) + 1 : 0} onToggle={togglePickerAsset}/>;
-            })}
-          </div>
-        )}
-      </Modal>}
+      <ImagePickerModal
+        open={pickerOpen}
+        onClose={closePicker}
+        limit={maxRefs}
+        initialRefs={form.references}
+        notify={notify}
+        onConfirm={(refs) => updateForm({ references: refs })}
+      />
 
       <ConfirmDialog open={isAdmin && Boolean(deleting)} title="删除图片记录" description={<>确定删除图片任务 #{deleting?.id.slice(-6)} 吗？本机保存的图片文件与缩略图会一并删除，此操作不可撤销。</>} confirmText="删除记录（仅管理员）" loading={deleteBusy} onClose={cancelDelete} onConfirm={confirmDelete}/>
       {stylePickerOpen && <StylePickerModal open onClose={() => setStylePickerOpen(false)} onApply={applyStyle} currentStyleId={appliedStyleId} targetLabel="画面描述"/>}

@@ -1,10 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle, ArrowLeft, ArrowRight, AtSign, AudioLines, Check, ChevronRight, Clock3, Copy,
-  Download, FileText, Film, FolderOpen, Image as ImageIcon, Images, Info, Layers3,
-  Maximize2, Play, Plus, RefreshCw, RotateCcw, Save, Search, SlidersHorizontal, Sparkles, Trash2,
+  FileText, Film, FolderOpen, Image as ImageIcon, Images, Info, Layers3,
+  Maximize2, Plus, RotateCcw, Save, Search, SlidersHorizontal, Sparkles, Trash2,
   UploadCloud, Video, WandSparkles, X
 } from 'lucide-react';
 import { api, patch, post } from '../api';
@@ -13,137 +12,25 @@ import { usePolling } from '../hooks';
 import {
   CATEGORY_LABELS, MODE_HINTS, MODE_LABELS, PROVIDER_SHORT
 } from '../constants';
-import type { Asset, AssetRef, Channel, Episode, Generation, ProjectDetail, PromptTemplate, Shot, VideoModel } from '../types';
-import {
-  aspectCss, categoryLabel, copyText, creditsToYuan, formatDateTime, isActiveStatus, previewWidth, statusLabel, timeAgo
-} from '../utils';
+import type { Asset, AssetRef, Channel, Episode, Generation, ProjectDetail, PromptTemplate, Shot } from '../types';
+import { categoryLabel, copyText, creditsToYuan, isActiveStatus, statusLabel } from '../utils';
 import { AssetThumb, Waveform } from '../components/AssetThumb';
 import {
-  ConfirmDialog, EmptyState, Modal, ProgressRing, SelectMenu, Spinner
+  ConfirmDialog, EmptyState, Modal, SelectMenu, Spinner
 } from '../components/ui';
 import { StylePickerModal, applyPresetToPrompt } from '../components/StylePicker';
 import { ReferenceLightbox, type LightboxItem } from '../components/ReferenceLightbox';
 import { MAX_STUDIO_REFS, RefMedia, assetToRef, mergeRefs, normalizeRef, refOriginalSrc, refThumbSrc } from '../components/studio/refMedia';
+import {
+  DURATION_MIN, FALLBACK_CFG, MODES, PROMPT_CHIPS, RATIOS,
+  buildForm, clampDuration, constrainToModel, durationRange, generationListSignatureFor, settingsOptions,
+  shotPatchFromForm, type FormState
+} from '../components/studio/studioForm';
+import { PreviewPane } from '../components/studio/PreviewPane';
+import { useRefUpload } from '../components/studio/useRefUpload';
 import { useAdminDelete } from '../components/useAdminDelete';
 import { STYLE_PRESETS, type StylePreset } from '../stylePresets';
 import '../styles/studio-refs.css';
-
-const RESOLUTIONS = ['480P', '720P', '1080P', '2K', '4K'];
-const RATIOS = ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9', '自适应'];
-const MODES = ['omniref', 'first_last', 'text'];
-const DURATION_MIN = 4;
-const RES_META: Record<string, { name: string; note: string }> = {
-  '480P': { name: '流畅试片', note: '低成本快速看效果' },
-  '720P': { name: '高清推荐', note: '竖屏短剧日常出片' },
-  '1080P': { name: '全高清', note: '正式发布与投流' },
-  '2K': { name: '超清', note: '细节与调色空间更充足' },
-  '4K': { name: '电影级', note: '大屏与高规格成片' }
-};
-const PROMPT_CHIPS = ['镜头缓慢推近', '浅景深', '35mm 胶片颗粒', '自然呼吸感', '逆光轮廓', '环境声清晰'];
-const DURATION_PRESETS = [4, 5, 10, 15, 20, 30, 45];
-const FALLBACK_CFG = { defaultChannelId: null as number | null, defaultVideoModel: 'happywan-standard-r2v', defaultResolution: '1080P', defaultRatio: '9:16', defaultDuration: 5 };
-
-interface FormState {
-  title: string;
-  channelId: number | null;
-  modelKey: string;
-  mode: string;
-  ratio: string;
-  duration: number;
-  resolution: string;
-  prompt: string;
-  negativePrompt: string;
-  voice: string;
-  references: AssetRef[];
-  firstRef: AssetRef | null;
-  lastRef: AssetRef | null;
-}
-
-// 参与预览区/历史/提交按钮渲染的字段指纹：轮询结果指纹相同就跳过 setState，避免整页每 2.5s 重渲染。
-function generationListSignature(list: Generation[]): string {
-  let sig = '';
-  for (const g of list) {
-    const logs = g.logs || [];
-    const last = logs.length ? logs[logs.length - 1] : null;
-    sig += `${g.id}~${g.status}~${g.progress}~${g.stage}~${g.updatedAt}~${g.completedAt || ''}~${g.thumbUrl || ''}~${g.videoUrl || ''}~${g.errorMessage || ''}~${g.elapsedMs ?? ''}~${logs.length}~${last ? `${last.at}:${last.message}` : ''}||`;
-  }
-  return sig;
-}
-
-function buildForm(shot: Shot, channels: Channel[], cfg: typeof FALLBACK_CFG): FormState {
-  const channel = channels.find((c) => c.id === shot.channelId) || channels.find((c) => c.id === cfg.defaultChannelId) || channels[0] || null;
-  let model = channel?.models.find((m) => m.key === shot.modelKey) || null;
-  if (!model && channel) {
-    const preferred = channel.models.find((m) => m.key === cfg.defaultVideoModel || m.id === cfg.defaultVideoModel);
-    const desiredMode = shot.mode || 'omniref';
-    model = (preferred && preferred.modes.includes(desiredMode) ? preferred : null)
-      || channel.models.find((m) => m.modes.includes(desiredMode))
-      || preferred || channel.models[0] || null;
-  }
-  let mode = MODES.includes(shot.mode) ? shot.mode : (model?.modes[0] || 'text');
-  if (model && !model.modes.includes(mode)) mode = model.modes[0] || 'text';
-  let duration = shot.duration;
-  if (model) duration = clampDuration(duration, model, cfg.defaultDuration);
-  let resolution = shot.resolution;
-  if (model && !model.resolutions.includes(resolution)) resolution = model.resolutions.includes(cfg.defaultResolution) ? cfg.defaultResolution : model.resolutions[0];
-  let ratio = shot.ratio;
-  if (model && !model.ratios.includes(ratio)) ratio = model.ratios.includes(cfg.defaultRatio) ? cfg.defaultRatio : model.ratios[0];
-  if (mode === 'first_last' && model?.ratios.includes('自适应')) ratio = '自适应';
-  return {
-    title: shot.title || '未命名片段',
-    channelId: channel?.id || null,
-    modelKey: model?.key || '',
-    mode, ratio, duration: duration || 5, resolution: resolution || '720P',
-    prompt: shot.prompt || '',
-    negativePrompt: shot.negativePrompt || '',
-    voice: '',
-    references: ((shot.references || []).map(normalizeRef).filter(Boolean) as AssetRef[]).slice(0, MAX_STUDIO_REFS),
-    firstRef: normalizeRef(shot.firstRef),
-    lastRef: normalizeRef(shot.lastRef)
-  };
-}
-
-function constrainToModel(prev: FormState, channel: Channel | null, model: VideoModel | null, defaults?: { resolution?: string; ratio?: string; duration?: number; defaultResolution?: string; defaultRatio?: string; defaultDuration?: number }): FormState {
-  if (!channel || !model) return { ...prev, channelId: channel?.id || null, modelKey: model?.key || '' };
-  let mode = model.modes.includes(prev.mode) ? prev.mode : (model.modes[0] || 'text');
-  const fallbackDuration = defaults?.duration ?? defaults?.defaultDuration ?? 5;
-  const fallbackResolution = defaults?.resolution || defaults?.defaultResolution || '1080P';
-  const fallbackRatio = defaults?.ratio || defaults?.defaultRatio || '9:16';
-  const duration = clampDuration(prev.duration, model, fallbackDuration);
-  const resolution = model.resolutions.includes(prev.resolution) ? prev.resolution : (model.resolutions.includes(fallbackResolution) ? fallbackResolution : model.resolutions[0]);
-  let ratio = model.ratios.includes(prev.ratio) ? prev.ratio : (model.ratios.includes(fallbackRatio) ? fallbackRatio : model.ratios[0]);
-  if (mode === 'first_last' && model.ratios.includes('自适应')) ratio = '自适应';
-  return { ...prev, channelId: channel.id, modelKey: model.key, mode, duration, resolution, ratio };
-}
-
-// 时长从 4 秒连续到模型 durations 的最大值；模型未配置有效时长（或最大值小于 4）时回退到 4–60 秒。
-function durationRange(model: VideoModel | null): { min: number; max: number } {
-  const values = (model?.durations || []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
-  if (!values.length) return { min: DURATION_MIN, max: 60 };
-  const max = Math.floor(Math.max(...values));
-  return { min: DURATION_MIN, max: max >= DURATION_MIN ? max : 60 };
-}
-
-function clampDuration(value: number, model: VideoModel | null, fallback = 5): number {
-  const { min, max } = durationRange(model);
-  const n = Math.round(Number(value));
-  if (!Number.isFinite(n)) return Math.min(max, Math.max(min, Math.round(fallback)));
-  return Math.min(max, Math.max(min, n));
-}
-
-function shotPatchFromForm(f: FormState) {
-  return {
-    // Empty titles are rejected by the API; keep autosave alive while the field is being cleared.
-    title: f.title.trim().slice(0, 50) || '未命名片段',
-    prompt: f.prompt, negativePrompt: f.negativePrompt, mode: f.mode, ratio: f.ratio,
-    duration: f.duration, resolution: f.resolution, channelId: f.channelId, modelKey: f.modelKey,
-    voice: '',
-    // Persist all three buckets regardless of the active mode, so switching modes never wipes saved refs/frames.
-    references: f.references,
-    firstRef: f.firstRef,
-    lastRef: f.lastRef
-  };
-}
 
 const MODE_ICONS: Record<string, any> = { omniref: Layers3, first_last: Images, text: FileText };
 
@@ -362,6 +249,32 @@ export default function StudioPage() {
     } catch {}
   }, [projectId]);
 
+  // Applies a locally-known shot (create / duplicate / save response) into the
+  // cached project tree without a refetch. The API's shot row is authoritative;
+  // the list-only counters the detail view keeps (generationCount, latestThumb)
+  // are not part of the shot row, so they are carried over.
+  const mergeShotIntoDetail = useCallback((shot: Shot) => {
+    setDetail((prev) => prev ? {
+      ...prev,
+      episodes: prev.episodes.map((ep) => ep.id !== shot.episodeId ? ep : {
+        ...ep,
+        shots: ep.shots.some((s) => s.id === shot.id)
+          ? ep.shots.map((s) => s.id === shot.id ? { ...s, ...shot, generationCount: s.generationCount, latestThumb: s.latestThumb } : s)
+          : [...ep.shots, shot]
+      })
+    } : prev);
+  }, []);
+
+  const patchShotStatus = useCallback((shotId: number, status: string) => {
+    setDetail((prev) => prev ? {
+      ...prev,
+      episodes: prev.episodes.map((ep) => ({
+        ...ep,
+        shots: ep.shots.map((s) => s.id === shotId ? { ...s, status } : s)
+      }))
+    } : prev);
+  }, []);
+
   // 合并「刚提交、尚未出现在列表响应里」的本地任务；只有指纹变化才真正 setGenerations。始终返回当前有效列表。
   const applyGenerations = useCallback((next: Generation[], force = false): Generation[] => {
     const fetched = next || [];
@@ -370,7 +283,7 @@ export default function StudioPage() {
     for (const id of Array.from(pending.keys())) if (seen.has(id)) pending.delete(id);
     const extra = Array.from(pending.values()).filter((g) => !seen.has(g.id));
     const merged = extra.length ? [...extra, ...fetched] : fetched;
-    const sig = generationListSignature(merged);
+    const sig = generationListSignatureFor(merged);
     if (force || sig !== lastGenerationSigRef.current) {
       lastGenerationSigRef.current = sig;
       setGenerations(merged);
@@ -441,10 +354,7 @@ export default function StudioPage() {
     const pending = previous.catch(() => {}).then(async () => {
       try {
         const res = await patch<{ shot: Shot }>(`/shots/${shotId}`, snapshot);
-        setDetail((prev) => prev ? {
-          ...prev,
-          episodes: prev.episodes.map((ep) => ({ ...ep, shots: ep.shots.map((s) => s.id === shotId ? { ...s, ...res.shot, generationCount: s.generationCount, latestThumb: s.latestThumb } : s) }))
-        } : prev);
+        mergeShotIntoDetail(res.shot);
         if ((draftVersionsRef.current[shotId] || 0) === version) {
           delete shotDraftsRef.current[shotId];
           if (activeShotIdRef.current === shotId) { dirtyRef.current = false; setSaveState('saved'); }
@@ -681,15 +591,12 @@ export default function StudioPage() {
         completionRefreshedRef.current = false;
         setGenerations((prev) => {
           const next = [res.generation, ...prev.filter((g) => g.id !== res.generation.id)];
-          lastGenerationSigRef.current = generationListSignature(next);
+          lastGenerationSigRef.current = generationListSignatureFor(next);
           return next;
         });
         setPreviewId(res.generation.id);
       }
-      setDetail((prev) => prev ? {
-        ...prev,
-        episodes: prev.episodes.map((ep) => ({ ...ep, shots: ep.shots.map((s) => s.id === targetShotId ? { ...s, status: 'generating' } : s) }))
-      } : prev);
+      patchShotStatus(targetShotId, 'generating');
       notify(regenerate
         ? `已新建片段 ${targetCode} 并提交到「${channel.name}」，生成过程会实时同步`
         : (channel.provider === 'demo' ? '演示渲染已开始，几秒后即可在右侧预览' : `已提交到「${channel.name}」，生成过程会实时同步`));
@@ -710,15 +617,15 @@ export default function StudioPage() {
       pendingGensRef.current.set(res.generation.id, res.generation);
       setGenerations((prev) => {
         const next = [res.generation, ...prev.filter((g) => g.id !== res.generation.id)];
-        lastGenerationSigRef.current = generationListSignature(next);
+        lastGenerationSigRef.current = generationListSignatureFor(next);
         return next;
       });
       setPreviewId(res.generation.id);
     }
     notify('已按相同参数重新提交任务');
     refreshUser();
-    setDetail((prev) => prev ? { ...prev, episodes: prev.episodes.map((ep) => ({ ...ep, shots: ep.shots.map((s) => s.id === gen.shotId ? { ...s, status: 'generating' } : s) })) } : prev);
-  }, [notify, refreshUser]);
+    patchShotStatus(gen.shotId, 'generating');
+  }, [notify, patchShotStatus, refreshUser]);
 
   const handleRetryGeneration = useCallback(async (gen: Generation) => {
     if (generationBusyRef.current) return;
@@ -907,11 +814,12 @@ export default function StudioPage() {
     setAddingShot(true);
     try {
       const res = await post<{ shot: Shot }>(`/episodes/${activeEpisodeId}/shots`, { title: '新片段' });
-      const d = await api<ProjectDetail>(`/projects/${projectId}`);
-      setDetail(d);
-      const ep = d.episodes.find((e) => e.id === res.shot.episodeId);
-      const shot = ep?.shots.find((s) => s.id === res.shot.id) || res.shot;
-      chooseShot(shot, shot.episodeId, channels);
+      // The POST response is the authoritative row. Re-parsing a detail refetch
+      // here used to race the server (a just-created shot is not always in the
+      // refetched tree), silently dropping the new shot and leaving the empty
+      // state on screen. Merge locally instead, and adopt the returned episode.
+      mergeShotIntoDetail(res.shot);
+      chooseShot(res.shot, res.shot.episodeId, channels);
       notify('已添加新片段');
     } catch (e: any) { notify(e.message, 'error'); }
     finally { addShotBusyRef.current = false; setAddingShot(false); }
@@ -964,21 +872,7 @@ export default function StudioPage() {
   const creditsCost = Math.ceil(cost * 100);
   const fallbackRatio = detail.project.aspectRatio || '9:16';
   const appliedStyle = STYLE_PRESETS.find((s) => s.id === appliedStyleId) || null;
-  const channelOptions = channels.map((c) => ({
-    value: c.id, label: c.name, tag: PROVIDER_SHORT[c.provider] || c.provider,
-    sublabel: `${c.models.length} 个模型${c.id === defaultChannelId ? ' · 默认渠道' : ''}`
-  }));
-  const modelOptions = (channel?.models || []).map((m) => ({
-    value: m.key, label: m.name, sublabel: `${m.resolutions.join(' / ')} · ${DURATION_MIN}–${durationRange(m).max}s`
-  }));
-  const durationBounds = durationRange(model);
-  const durationPresets = model
-    ? Array.from(new Set([...DURATION_PRESETS.filter((d) => d >= durationBounds.min && d <= durationBounds.max), durationBounds.max])).sort((a, b) => a - b)
-    : [];
-  const resolutionOptions = RESOLUTIONS.map((r) => {
-    const supported = Boolean(model?.resolutions.includes(r));
-    return { value: r, label: `${r} · ${RES_META[r].name}`, tag: supported ? undefined : '不支持', disabled: !supported, sublabel: RES_META[r].note, hint: '当前模型不支持该分辨率' };
-  });
+  const { channelOptions, modelOptions, resolutionOptions, durationBounds, durationPresets } = settingsOptions(channels, channel, model, defaultChannelId);
   const pickerCategories = picker.target === 'refs' ? ['all', 'character', 'scene', 'prop', 'voice', 'other'] : ['all', 'character', 'scene', 'prop'];
   const currentProjectTitle = detail.project.title;
   const pickerFolders = [
@@ -1476,131 +1370,3 @@ export default function StudioPage() {
     </div>
   );
 }
-
-// ---------- preview pane ----------
-// Memoized: typing in the editor, opening pickers/templates or settling autosave no longer re-renders the preview column.
-const PreviewPane = memo(function PreviewPane({
-  generations, preview, previewId, setPreviewId, loading, fallbackRatio, onRetry, retrying, onRefresh, refreshing, onCopyPrompt, onUseSettings
-}: {
-  generations: Generation[]; preview: Generation | null; previewId: string | null; setPreviewId: (id: string) => void;
-  loading: boolean; fallbackRatio: string; onRetry: (gen: Generation) => void | Promise<void>;
-  retrying?: boolean; onRefresh: () => void | Promise<void>; refreshing?: boolean;
-  onCopyPrompt: (text: string) => void | Promise<void>; onUseSettings: (gen: Generation) => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const ratio = preview && !['自适应', 'adaptive', 'auto'].includes(preview.ratio) ? preview.ratio : fallbackRatio;
-  const width = previewWidth(ratio, fallbackRatio, 462, 380);
-  const active = preview ? isActiveStatus(preview.status) : false;
-  const stageStyle: CSSProperties = { width, maxWidth: '100%', aspectRatio: aspectCss(ratio, fallbackRatio) };
-  async function retry() {
-    if (!preview || busy || retrying) return;
-    setBusy(true);
-    try { await onRetry(preview); } finally { setBusy(false); }
-  }
-  return (
-    <>
-      <div className="preview-head">
-        <div><h3>视频预览</h3><p>{preview ? `${preview.resolution} · ${preview.duration} 秒 · ${preview.ratio}` : '生成完成后会出现在这里'}</p></div>
-        <div className="preview-head-actions">
-          {preview && <span className={`preview-status status-${preview.status}`}><i/>{statusLabel(preview.status)}</span>}
-          <button type="button" className={`preview-refresh-btn ${refreshing ? 'is-refreshing' : ''}`} onClick={() => void onRefresh()} disabled={refreshing} title="刷新生成进度" aria-label="刷新生成进度">
-            <RefreshCw size={14} className={refreshing ? 'spin' : ''}/>
-          </button>
-        </div>
-      </div>
-      <div className={`preview-stage ${active ? 'is-generating' : ''}`}>
-        {!preview && !loading && (
-          <div className="preview-empty">
-            <div className="preview-empty-art"><span className="pe-frame f1"/><span className="pe-frame f2"/><span className="pe-play"><Play size={20} fill="currentColor"/></span></div>
-            <strong>第一支成片，正等着被拍出来</strong>
-            <p>设置参数、写下画面描述，点击「生成视频」。<br/>完成后可在这里播放、下载与切换历史版本。</p>
-          </div>
-        )}
-        {preview && preview.status === 'succeeded' && preview.videoUrl && (
-          <div className="preview-frame" style={stageStyle}>
-            <video key={preview.id} src={preview.videoUrl} poster={preview.thumbUrl || undefined} controls playsInline preload="metadata"/>
-            <div className="preview-frame-top">
-              <span className="preview-version-chip">v{generations.length - generations.findIndex((g) => g.id === preview.id)}</span>
-              <a className="preview-download-btn" href={preview.videoUrl} download={`muguang-${preview.id}.mp4`} title="下载成片"><Download size={16}/><span>下载</span></a>
-            </div>
-          </div>
-        )}
-        {preview && active && (
-          <div className="preview-progress-view" style={{ minHeight: Math.min(462, Math.round(width * 1.3)) }}>
-            <div className="film-orbit" aria-hidden="true"><span/><span/><span/><i/><i/></div>
-            <ProgressRing value={preview.progress} size={92} stroke={5} label={<><strong>{preview.progress || 0}%</strong><small>生成中</small></>}/>
-            <h4>{preview.stage || '正在生成视频'}</h4>
-            <p>{preview.provider === 'demo' ? '本地演示通道正在合成动态样片，通常几秒内完成。' : '任务已交给模型处理，可以离开页面，生成会在后台继续。'}</p>
-            <div className="preview-progress-meta"><span>{preview.channelName}</span><i/><span>{preview.modelName}</span></div>
-            <div className="preview-progress-track"><span style={{ width: `${Math.max(4, preview.progress || 0)}%` }}/></div>
-            <small className="preview-progress-tip"><Clock3 size={12}/>已等待约 {Math.max(1, Math.round((Date.now() - new Date(preview.createdAt).getTime()) / 1000))} 秒 · 成片会自动转存到本机</small>
-            <button type="button" className="preview-progress-refresh" onClick={() => void onRefresh()} disabled={refreshing} title="刷新生成进度" aria-label="刷新生成进度">
-              <RefreshCw size={12} className={refreshing ? 'spin' : ''}/>{refreshing ? '正在刷新…' : '刷新进度'}
-            </button>
-          </div>
-        )}
-        {preview && ['failed', 'canceled'].includes(preview.status) && (
-          <div className="preview-error-view">
-            <span className="preview-error-icon"><AlertCircle size={26}/></span>
-            <h4>{preview.status === 'canceled' ? '这次生成已取消' : '这次没有生成成功'}</h4>
-            <p>{preview.status === 'canceled' ? '算力已退回，可以调整参数后重新提交。' : (preview.errorMessage || '渠道返回失败，请检查参数或稍后重试。')}</p>
-            <div className="preview-error-actions">
-              <button type="button" className="btn btn-primary btn-sm" onClick={retry} disabled={busy || retrying}>{busy || retrying ? <Spinner size={14}/> : <RotateCcw size={14}/>}按相同参数重试</button>
-              <button type="button" className="btn btn-secondary btn-sm" onClick={() => onUseSettings(preview)}><SlidersHorizontal size={14}/>载入参数</button>
-            </div>
-          </div>
-        )}
-      </div>
-
-      {preview && (
-        <div className="preview-detail">
-          <div className="preview-detail-top">
-            <div className="preview-model-line">
-              <span className={`provider-badge provider-${preview.provider}`}>{PROVIDER_SHORT[preview.provider] || preview.provider}</span>
-              <div><strong>{preview.modelName}</strong><span>{preview.channelName} · {formatDateTime(preview.createdAt)}</span></div>
-            </div>
-            <div className="preview-detail-actions">
-              <button type="button" className="icon-btn soft" title="复制画面描述" onClick={() => onCopyPrompt(preview.prompt)}><Copy size={14}/></button>
-              <button type="button" className="icon-btn soft" title="载入这版的参数" onClick={() => onUseSettings(preview)}><RotateCcw size={14}/></button>
-              {preview.videoUrl && preview.status === 'succeeded' && <a className="icon-btn soft" href={preview.videoUrl} download={`muguang-${preview.id}.mp4`} title="下载成片"><Download size={14}/></a>}
-            </div>
-          </div>
-          <div className="preview-spec-row">
-            <span><b>{preview.resolution}</b>分辨率</span>
-            <span><b>{preview.duration}s</b>时长</span>
-            <span><b>{preview.ratio}</b>画幅</span>
-            <span><b>{MODE_LABELS[preview.mode] || preview.mode}</b>模式</span>
-          </div>
-          {preview.status === 'succeeded' && (preview.logs?.length || 0) > 0 && (
-            <div className="preview-note"><Check size={13}/><span>成片已保存在本机 · {preview.elapsedMs ? `耗时约 ${Math.max(1, Math.round(preview.elapsedMs / 1000))} 秒` : '可随时下载'}</span></div>
-          )}
-        </div>
-      )}
-
-      <div className="history-block">
-        <div className="history-head">
-          <div><h4>生成记录</h4><span>{generations.length ? `共 ${generations.length} 个版本` : '尚未生成'}</span></div>
-          {generations.length > 0 && <small>点击卡片切换预览</small>}
-        </div>
-        {loading ? <div className="history-loading"><Spinner size={16}/>加载生成记录…</div> : generations.length === 0 ? <div className="history-empty">还没有历史版本。每次生成的成片都会保留在这里。</div> : (
-          <div className="history-strip">
-            {generations.map((gen, i) => {
-              const selected = gen.id === previewId;
-              return (
-                <button type="button" key={gen.id} className={`history-card ${selected ? 'is-selected' : ''}`} onClick={() => setPreviewId(gen.id)} title={gen.prompt}>
-                  <div className="history-thumb">
-                    {gen.thumbUrl ? <img src={gen.thumbUrl} alt="" loading="lazy" decoding="async" draggable={false}/> : <span className={`history-fallback provider-${gen.provider}`}>{isActiveStatus(gen.status) ? <Spinner size={18}/> : gen.status === 'failed' ? <AlertCircle size={18}/> : <Video size={18}/>}</span>}
-                    {isActiveStatus(gen.status) && gen.thumbUrl && <span className="history-active-cover"><Spinner size={16}/></span>}
-                    <span className="history-version">v{generations.length - i}</span>
-                    {gen.status === 'succeeded' && <span className="history-play"><Play size={11} fill="currentColor"/></span>}
-                  </div>
-                  <div className="history-info"><strong>{gen.resolution} · {gen.duration}s</strong><span>{statusLabel(gen.status)} · {timeAgo(gen.createdAt)}</span></div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-    </>
-  );
-});

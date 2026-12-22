@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"container/list"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -283,53 +284,118 @@ func requireAdmin(auth *AuthInfo, w http.ResponseWriter) bool {
 }
 
 // Rate limiter for login and agent requests.
+//
+// Design: a map for O(1) lookup plus a FIFO queue for eviction. Every window has
+// the same TTL, so insertion order equals expiry order, and retiring the queue
+// head is therefore both the oldest and the earliest-expiring window in O(1).
+//
+// Why not sort by resetAt (the previous implementation): the clock is quantised
+// to roughly 500µs on virtualised hosts, so thousands of windows share one
+// timestamp; choosing "the smallest resetAt" then resolves ties by map iteration
+// order, evicting a still-active window and silently refilling that client's
+// quota. FIFO removes the timestamp comparison from the eviction path entirely.
+//
+// A new key is always admitted: when the table is full the head is retired. The
+// limiter must never refuse admissions wholesale, or one flood of distinct keys
+// would lock every subsequent client out of the rate-limited surface.
 type rateWindow struct {
-	count   int
-	resetAt time.Time
+	count int
+	reset time.Time
+	key   string
+	elem  *list.Element
 }
 
-var rateMu sync.Mutex
-var rateWindows = map[string]*rateWindow{}
+const (
+	rateLimiterCapacity = 5000
+	rateWindowTTL       = time.Minute
+)
 
-func consumeRateLimit(key string, limit int) (bool, int) {
+type rateLimiter struct {
+	mu       sync.Mutex
+	windows  map[string]*rateWindow
+	fifo     *list.List // of *rateWindow; oldest insertion at the front
+	capacity int
+}
+
+func newRateLimiter(capacity int) *rateLimiter {
+	if capacity < 1 {
+		capacity = 1
+	}
+	return &rateLimiter{
+		windows:  make(map[string]*rateWindow, capacity),
+		fifo:     list.New(),
+		capacity: capacity,
+	}
+}
+
+func (rl *rateLimiter) consume(key string, limit int) (bool, int) {
 	now := time.Now()
-	rateMu.Lock()
-	defer rateMu.Unlock()
-	if len(rateWindows) > 5000 {
-		for k, item := range rateWindows {
-			if !now.Before(item.resetAt) {
-				delete(rateWindows, k)
-			}
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	if w := rl.windows[key]; w != nil && !now.Before(w.reset) {
+		// Expired on access: retire it and treat this call as the first one.
+		if w.elem != nil {
+			rl.fifo.Remove(w.elem)
 		}
-		for len(rateWindows) > 5000 {
-			var oldestKey string
-			var oldest time.Time
-			first := true
-			for k, item := range rateWindows {
-				if first || item.resetAt.Before(oldest) {
-					oldestKey, oldest, first = k, item.resetAt, false
-				}
-			}
-			if first {
+		delete(rl.windows, key)
+	}
+	w := rl.windows[key]
+	if w == nil {
+		// Reap expired heads first; insertion order == expiry order, so the
+		// dead ones are contiguous at the front.
+		for front := rl.fifo.Front(); front != nil; front = rl.fifo.Front() {
+			head := front.Value.(*rateWindow)
+			if now.Before(head.reset) {
 				break
 			}
-			delete(rateWindows, oldestKey)
+			rl.fifo.Remove(front)
+			delete(rl.windows, head.key)
 		}
+		// Still full of live windows: retire exactly the oldest insertion
+		// (deterministic). A new key is never refused.
+		if rl.fifo.Len() >= rl.capacity {
+			if front := rl.fifo.Front(); front != nil {
+				head := front.Value.(*rateWindow)
+				rl.fifo.Remove(front)
+				delete(rl.windows, head.key)
+			}
+		}
+		w = &rateWindow{reset: now.Add(rateWindowTTL), key: key}
+		w.elem = rl.fifo.PushBack(w)
+		rl.windows[key] = w
 	}
-	w := rateWindows[key]
-	if w == nil || !now.Before(w.resetAt) {
-		w = &rateWindow{resetAt: now.Add(time.Minute)}
-		rateWindows[key] = w
-	}
-	w.count++
+	w.count++ // a hit never moves the queue position: FIFO, not LRU
 	if w.count <= limit {
 		return true, 0
 	}
-	retry := int(time.Until(w.resetAt).Seconds()) + 1
+	retry := int(time.Until(w.reset).Seconds()) + 1
 	if retry < 1 {
 		retry = 1
 	}
 	return false, retry
+}
+
+// processRateLimiter backs the package-level consumeRateLimit.
+var processRateLimiter = newRateLimiter(rateLimiterCapacity)
+
+func consumeRateLimit(key string, limit int) (bool, int) {
+	return processRateLimiter.consume(key, limit)
+}
+
+func (a *App) consumeRateLimit(key string, limit int) (bool, int) {
+	if a.rateLimiter != nil {
+		return a.rateLimiter.consume(key, limit)
+	}
+	return processRateLimiter.consume(key, limit)
+}
+
+// rateLimiterWindowCount returns the process limiter's live window count under
+// the same mutex consume() holds, so the reading is exact.
+func rateLimiterWindowCount() int {
+	processRateLimiter.mu.Lock()
+	defer processRateLimiter.mu.Unlock()
+	return len(processRateLimiter.windows)
 }
 
 func isUserUUID(v string) bool {

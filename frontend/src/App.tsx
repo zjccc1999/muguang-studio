@@ -21,12 +21,12 @@ const AdminChannels = lazy(() => import('./pages/admin/AdminChannels'));
 const AdminLlmChannels = lazy(() => import('./pages/admin/AdminLlmChannels'));
 const AdminSkills = lazy(() => import('./pages/admin/AdminSkills'));
 const AdminOverview = lazy(() => import('./pages/admin/AdminOverview').then((m) => ({ default: m.AdminOverview })));
-const AdminPrompts = lazy(() => import('./pages/admin/AdminMisc').then((m) => ({ default: m.AdminPrompts })));
-const AdminUsers = lazy(() => import('./pages/admin/AdminMisc').then((m) => ({ default: m.AdminUsers })));
-const AdminSettings = lazy(() => import('./pages/admin/AdminMisc').then((m) => ({ default: m.AdminSettings })));
-const AdminLogs = lazy(() => import('./pages/admin/AdminMisc').then((m) => ({ default: m.AdminLogs })));
-const AdminProjects = lazy(() => import('./pages/admin/AdminMisc').then((m) => ({ default: m.AdminProjects })));
-const AdminImages = lazy(() => import('./pages/admin/AdminMisc').then((m) => ({ default: m.AdminImages })));
+const AdminPrompts = lazy(() => import('./pages/admin/AdminPrompts').then((m) => ({ default: m.AdminPrompts })));
+const AdminUsers = lazy(() => import('./pages/admin/AdminUsers').then((m) => ({ default: m.AdminUsers })));
+const AdminSettings = lazy(() => import('./pages/admin/AdminSettings').then((m) => ({ default: m.AdminSettings })));
+const AdminLogs = lazy(() => import('./pages/admin/AdminLogs').then((m) => ({ default: m.AdminLogs })));
+const AdminProjects = lazy(() => import('./pages/admin/AdminProjects').then((m) => ({ default: m.AdminProjects })));
+const AdminImages = lazy(() => import('./pages/admin/AdminImages').then((m) => ({ default: m.AdminImages })));
 const AdminAssets = lazy(() => import('./pages/admin/AdminMisc').then((m) => ({ default: m.AdminAssets })));
 const AdminTasks = lazy(() => import('./pages/admin/AdminMisc').then((m) => ({ default: m.AdminTasks })));
 

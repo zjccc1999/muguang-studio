@@ -89,14 +89,7 @@ func (a *App) adminDBFail(w http.ResponseWriter, err error) {
 	a.fail(w, 500, "服务器内部错误")
 }
 
-func adminContains(list []string, want string) bool {
-	for _, item := range list {
-		if item == want {
-			return true
-		}
-	}
-	return false
-}
+func adminContains(list []string, want string) bool { return strInSlice(list, want) }
 
 func adminTruthy(v any) bool {
 	switch x := v.(type) {
@@ -389,16 +382,7 @@ func adminLogMap(row Row) map[string]any {
 	}
 }
 
-func adminEscapeLike(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if r == '\\' || r == '%' || r == '_' {
-			b.WriteByte('\\')
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
+func adminEscapeLike(s string) string { return escapeLike(s) }
 
 func (a *App) adminFreshUser(id int64) map[string]any {
 	row, _, _ := a.queryRow("SELECT * FROM users WHERE id = ?", id)

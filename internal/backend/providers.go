@@ -1516,6 +1516,9 @@ func provPollVideo(ctx context.Context, a *App, channel Row, apiKey, taskID, mod
 }
 
 func provDownloadRemote(ctx context.Context, a *App, channel Row, apiKey, target string) ([]byte, string, error) {
+	if err := provDownloadTargetAllowed(channel, target); err != nil {
+		return nil, "", provErr(err.Error(), 400, false)
+	}
 	client := provClient(provProxyFor(a, channel), 300*time.Second)
 	headers := map[string]string{"User-Agent": provVideoUA}
 	if apiKey != "" && str(channel, "provider") == "openai_video" {
@@ -1551,6 +1554,9 @@ func provDownloadRemote(ctx context.Context, a *App, channel Row, apiKey, target
 // file + rename, enforcing the same 1 GiB limit and error mapping as
 // provDownloadRemote without holding the whole file in memory.
 func provDownloadToFile(ctx context.Context, a *App, channel Row, apiKey, target, dest string) (int64, error) {
+	if err := provDownloadTargetAllowed(channel, target); err != nil {
+		return 0, provErr(err.Error(), 400, false)
+	}
 	client := provClient(provProxyFor(a, channel), 300*time.Second)
 	headers := map[string]string{"User-Agent": provVideoUA}
 	if apiKey != "" && str(channel, "provider") == "openai_video" {

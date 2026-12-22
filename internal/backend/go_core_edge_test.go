@@ -913,9 +913,15 @@ func TestGoCoreDownloadToFileStreamsAndCleansTemp(t *testing.T) {
 		}
 	}))
 	t.Cleanup(ts.Close)
+	// The download guard only accepts a private target when it belongs to the
+	// channel's own endpoint. httptest serves from 127.0.0.1, so the channel is
+	// declared the way a self-hosted provider would be: its base_url is the
+	// server handing back the result. The streaming and cleanup assertions below
+	// are unchanged.
+	channel := Row{"provider": "seedance", "base_url": ts.URL}
 	dir := t.TempDir()
 	dest := filepath.Join(dir, "out.mp4")
-	n, err := provDownloadToFile(context.Background(), app, Row{"provider": "seedance"}, "", ts.URL+"/ok.mp4", dest)
+	n, err := provDownloadToFile(context.Background(), app, channel, "", ts.URL+"/ok.mp4", dest)
 	if err != nil {
 		t.Fatalf("provDownloadToFile ok: %v", err)
 	}
@@ -932,7 +938,7 @@ func TestGoCoreDownloadToFileStreamsAndCleansTemp(t *testing.T) {
 	}
 
 	badDest := filepath.Join(dir, "bad.mp4")
-	_, err = provDownloadToFile(context.Background(), app, Row{"provider": "seedance"}, "", ts.URL+"/fail.mp4", badDest)
+	_, err = provDownloadToFile(context.Background(), app, channel, "", ts.URL+"/fail.mp4", badDest)
 	var pe *ProviderError
 	if !errors.As(err, &pe) || pe.Status != http.StatusInternalServerError {
 		t.Fatalf("upstream 500 error = %v, want *ProviderError 500", err)

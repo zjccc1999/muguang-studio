@@ -97,14 +97,7 @@ func (a *App) registerCoreRoutes(mux *http.ServeMux) {
 
 // ---------- core value helpers ----------
 
-func coreContains(list []string, value string) bool {
-	for _, item := range list {
-		if item == value {
-			return true
-		}
-	}
-	return false
-}
+func coreContains(list []string, value string) bool { return strInSlice(list, value) }
 
 func coreTruthy(v any) bool {
 	switch x := v.(type) {
@@ -253,16 +246,7 @@ func coreRuneLen(s string) int {
 	return utf8.RuneCountInString(s)
 }
 
-func coreEscapeLike(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if r == '\\' || r == '%' || r == '_' {
-			b.WriteByte('\\')
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
+func coreEscapeLike(s string) string { return escapeLike(s) }
 
 func coreFormatThousands(n int) string {
 	negative := n < 0
@@ -632,7 +616,7 @@ func (a *App) handleCorePublicConfig(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) handleCoreLogin(w http.ResponseWriter, r *http.Request) {
 	ip := a.clientIP(r)
-	allowed, retryAfter := consumeRateLimit("login:"+ip, 20)
+	allowed, retryAfter := a.consumeRateLimit("login:"+ip, 20)
 	if !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		a.fail(w, http.StatusTooManyRequests, "登录请求过于频繁，请稍后重试")
@@ -739,7 +723,7 @@ func (a *App) handleCorePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userID := rowInt(auth.UserRow, "id")
-	if allowed, retryAfter := consumeRateLimit("password:"+strconv.FormatInt(userID, 10), 10); !allowed {
+	if allowed, retryAfter := a.consumeRateLimit("password:"+strconv.FormatInt(userID, 10), 10); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 		a.fail(w, http.StatusTooManyRequests, "密码修改请求过于频繁，请稍后重试")
 		return

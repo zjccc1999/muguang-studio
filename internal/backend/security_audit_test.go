@@ -261,9 +261,7 @@ func TestAuditRateLimitManyDistinctKeysBounded(t *testing.T) {
 		consumeRateLimit(fmt.Sprintf("audit-rl-bulk-%s-%d", t.Name(), i), 1)
 	}
 
-	rateMu.Lock()
-	size := len(rateWindows)
-	rateMu.Unlock()
+	size := rateLimiterWindowCount()
 	if size > 5001 {
 		t.Fatalf("rateWindows grew unbounded: size=%d", size)
 	}

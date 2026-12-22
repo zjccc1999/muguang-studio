@@ -15,12 +15,14 @@ import { formatCredits, formatDuration, greeting, todayLabel } from '../utils';
 
 interface DashboardData {
   user: User;
-  stats: { projects: number; videos: number; active: number; failed: number; totalDuration: number; shots: number; readyShots: number };
-  projects: Project[];
-  recentGenerations: Generation[];
-  channels: Channel[];
-  defaultChannelId: number | null;
-  templates: PromptTemplate[];
+  // The list members are optional: a server that narrows the payload (or a partial
+  // response) must render an empty dashboard, never throw during render.
+  stats?: { projects: number; videos: number; active: number; failed: number; totalDuration: number; shots: number; readyShots: number };
+  projects?: Project[];
+  recentGenerations?: Generation[];
+  channels?: Channel[];
+  defaultChannelId?: number | null;
+  templates?: PromptTemplate[];
 }
 
 export default function HomePage() {
@@ -62,11 +64,16 @@ export default function HomePage() {
     );
   }
 
-  const latest = data.projects[0];
+  const projects = data.projects ?? [];
+  const channels = data.channels ?? [];
+  const recentGenerations = data.recentGenerations ?? [];
+  const templates = data.templates ?? [];
+  const stats = data.stats ?? { projects: 0, videos: 0, active: 0, failed: 0, totalDuration: 0, shots: 0, readyShots: 0 };
+  const latest = projects[0];
   const statCards = [
-    { label: '短剧项目', value: data.stats.projects, sub: `共 ${data.stats.shots} 个片段`, icon: Layers3, tone: 'blue' },
-    { label: '已生成成片', value: data.stats.videos, sub: `累计 ${formatDuration(data.stats.totalDuration)} 影像`, icon: Video, tone: 'violet' },
-    { label: '生成中任务', value: data.stats.active, sub: data.stats.active ? '任务正在片场运转' : '片场目前很安静', icon: RadioTower, tone: 'amber' },
+    { label: '短剧项目', value: stats.projects, sub: `共 ${stats.shots} 个片段`, icon: Layers3, tone: 'blue' },
+    { label: '已生成成片', value: stats.videos, sub: `累计 ${formatDuration(stats.totalDuration)} 影像`, icon: Video, tone: 'violet' },
+    { label: '生成中任务', value: stats.active, sub: stats.active ? '任务正在片场运转' : '片场目前很安静', icon: RadioTower, tone: 'amber' },
     { label: '可用算力', value: formatCredits(user?.credits), sub: '用于提交新的生成任务', icon: Coins, tone: 'green' }
   ];
 
@@ -137,9 +144,9 @@ export default function HomePage() {
             <div><h2>最近项目</h2><p>接着上次的镜头，继续把故事讲完</p></div>
             <Link to="/projects" className="text-link">全部项目<ChevronRight size={15}/></Link>
           </div>
-          {data.projects.length ? (
+          {projects.length ? (
             <div className="home-project-grid">
-              {data.projects.map((p, i) => (
+              {projects.map((p, i) => (
                 <Link to={`/projects/${p.id}/script`} key={p.id} className="home-project-card">
                   <CoverArt project={p} index={i} className="home-project-cover"/>
                   <div className="home-project-info">
@@ -163,7 +170,7 @@ export default function HomePage() {
               {user?.role === 'admin' && <Link to="/admin/channels" className="text-link">管理<ChevronRight size={14}/></Link>}
             </div>
             <div className="home-channel-list">
-              {data.channels.map((ch) => (
+              {channels.map((ch) => (
                 <div className="home-channel-row" key={ch.id}>
                   <span className={`provider-logo provider-${ch.provider}`}>{PROVIDER_SHORT[ch.provider]?.slice(0, 1) || 'A'}</span>
                   <div className="home-channel-text">
@@ -173,7 +180,7 @@ export default function HomePage() {
                   <span className={`health-dot ${ch.enabled ? 'ok' : ''}`} title={ch.enabled ? '已启用' : '已停用'}/>
                 </div>
               ))}
-              {!data.channels.length && <EmptyState compact icon={<RadioTower size={22}/>} title="暂无可用渠道" description="请管理员先到后台配置 API 渠道。"/>}
+              {!channels.length && <EmptyState compact icon={<RadioTower size={22}/>} title="暂无可用渠道" description="请管理员先到后台配置 API 渠道。"/>}
             </div>
           </section>
           <section className="panel inspiration-panel">
@@ -182,7 +189,7 @@ export default function HomePage() {
               <Sparkles size={17} className="panel-spark"/>
             </div>
             <div className="inspiration-list">
-              {data.templates.slice(0, 4).map((t, i) => (
+              {templates.slice(0, 4).map((t, i) => (
                 <div className="inspiration-row" key={t.id}>
                   <span className="inspiration-no">{String(i + 1).padStart(2, '0')}</span>
                   <div className="inspiration-text"><strong>{t.title}</strong><span>{t.description}</span></div>
@@ -199,8 +206,8 @@ export default function HomePage() {
           <div><h2>最近生成</h2><p>最新提交的视频任务与成片</p></div>
           <Link to="/tasks" className="text-link">任务中心<ChevronRight size={15}/></Link>
         </div>
-        {data.recentGenerations.length ? (
-          <TaskTable generations={data.recentGenerations} compact onPreview={(g) => navigate('/tasks', { state: { previewId: g.id } })} onCancel={() => navigate('/tasks')} onRetry={() => navigate('/tasks')}/>
+        {recentGenerations.length ? (
+          <TaskTable generations={recentGenerations} compact onPreview={(g) => navigate('/tasks', { state: { previewId: g.id } })} onCancel={() => navigate('/tasks')} onRetry={() => navigate('/tasks')}/>
         ) : (
           <EmptyState compact title="还没有生成记录" description="进入项目创作台，选择 API 渠道生成第一支成片。" action={latest ? <Link to={`/studio/${latest.id}`} className="btn btn-primary btn-sm">去创作台</Link> : undefined}/>
         )}

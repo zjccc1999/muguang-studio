@@ -208,7 +208,7 @@ func (a *App) serveAgent(w http.ResponseWriter, r *http.Request, mux *http.Serve
 		agentUnauthorized("API Key 所属账号已停用")
 		return
 	}
-	allowed, retryAfter := consumeRateLimit("agent:"+str(keyRow, "id"), 180)
+	allowed, retryAfter := a.consumeRateLimit("agent:"+str(keyRow, "id"), 180)
 	w.Header().Set("X-RateLimit-Limit", "180")
 	if !allowed {
 		w.Header().Set("Retry-After", strconvItoa(retryAfter))

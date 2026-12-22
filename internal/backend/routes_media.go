@@ -302,23 +302,7 @@ func mediaNumber(v any) (float64, bool) {
 	}
 }
 
-func mediaEscapeLike(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if r == '\\' || r == '%' || r == '_' {
-			b.WriteByte('\\')
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
-func mediaNullID(v int64) any {
-	if v <= 0 {
-		return nil
-	}
-	return v
-}
+func mediaEscapeLike(s string) string { return escapeLike(s) }
 
 func mediaRowID(row Row, key string) any {
 	if row == nil || row[key] == nil {

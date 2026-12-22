@@ -55,6 +55,25 @@ jobs:
       - name: Run Go tests
         run: go test ./...
 
+      # The race detector needs cgo, so it cannot run on the Windows dev boxes
+      # this project is built on (no C toolchain is installed there: enabling
+      # CGO and running `go test -race` fails with `cgo: C compiler "gcc" not
+      # found`). Linux CI is the only place a race run is possible, and races in
+      # the task workers, the rate limiter and the thumbnail backfill are exactly
+      # the class of bug ordinary tests do not catch.
+      - name: Run Go tests under the race detector
+        run: go test -race -count=1 ./...
+
+      # A repeated run catches state leaking between tests inside one process:
+      # package-level maps and counters survive across runs of the same test
+      # binary, so a single -count=1 pass reports green even when the second run
+      # would fail.
+      - name: Repeat backend tests to catch cross-test state leaks
+        run: go test -count=3 ./internal/backend
+
+      - name: go vet
+        run: go vet ./...
+
   build:
     name: Build ${{ matrix.goos }}-${{ matrix.goarch }}
     needs: test

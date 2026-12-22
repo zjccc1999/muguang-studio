@@ -82,8 +82,13 @@ export function statusLabel(status: string): string {
   return GEN_STATUS[status] || status;
 }
 
+// 'active' is not a generation status; it is what the server's `?status=` filter
+// takes for "queued|submitting|processing". Callers pass the same literal for
+// both, so the predicate has to agree or live rows look terminal and polling stops.
+const ACTIVE_STATUSES = ['queued', 'submitting', 'processing', 'active'];
+
 export function isActiveStatus(status: string): boolean {
-  return ['queued', 'submitting', 'processing'].includes(status);
+  return ACTIVE_STATUSES.includes(status);
 }
 
 export function ratioValue(ratio?: string | null, fallback = '9:16'): { w: number; h: number } {
@@ -210,4 +215,44 @@ export function mergeById<T extends { id: string | number }>(previous: T[], next
 
 export function episodeRoman(n: number): string {
   return String(n).padStart(2, '0');
+}
+
+// Structural minimum of any polled generation row (video or image). Kept loose so
+// both row types satisfy it without a cast; only the rendered fields are named.
+export interface GenerationRow {
+  id: string | number;
+  status?: string;
+  progress?: number;
+  stage?: string;
+  updatedAt?: string;
+  completedAt?: string | null;
+  thumbUrl?: string;
+  errorMessage?: string;
+  elapsedMs?: number | null;
+  logs?: readonly { at?: string; message?: string }[];
+}
+
+const EMPTY_LOGS: { at?: string; message?: string }[] = [];
+
+/**
+ * Cheap change signature for a polled generation list.
+ *
+ * Everything the studio pages render is folded into one string so a poll that
+ * returns byte-identical rows can skip `setState` (and therefore the whole tree
+ * render) instead of comparing objects field by field. `fields` are the
+ * extra per-row values a given page renders; the shared core (status, progress,
+ * stage, timestamps, media URLs, error, elapsed, last log line) is always
+ * included. Order matters: two lists with the same rows in a different order
+ * produce different signatures, which is what the callers want.
+ */
+export function generationListSignature(list: ReadonlyArray<GenerationRow>, fields: ReadonlyArray<string> = []): string {
+  let sig = '';
+  for (const row of list) {
+    const logs = (row.logs as { at?: string; message?: string }[] | undefined) ?? EMPTY_LOGS;
+    const last = logs.length ? logs[logs.length - 1] : null;
+    sig += `${row.id}~${row.status}~${row.progress}~${row.stage}~${row.updatedAt}~${row.completedAt || ''}~${row.thumbUrl || ''}~${row.errorMessage || ''}~${row.elapsedMs ?? ''}~${logs.length}~${last ? `${last.at}:${last.message}` : ''}`;
+    for (const field of fields) sig += `~${(row as unknown as Record<string, unknown>)[field] ?? ''}`;
+    sig += '||';
+  }
+  return sig;
 }

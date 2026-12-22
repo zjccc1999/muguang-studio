@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	_ "embed"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -355,6 +356,12 @@ func (a *App) Handler() http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Wrap first so the panic recovery below can tell whether a handler
+		// already flushed its header. Without this, a panic arriving after a
+		// partial write would emit a second status line and append an error
+		// body onto a response the client already started reading.
+		sw := &statusRecorder{ResponseWriter: w}
+		w = sw
 		w.Header().Set("X-Request-Id", randomUUID())
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
@@ -406,28 +413,58 @@ func (a *App) Handler() http.Handler {
 	})
 }
 
-// headerWritten is a lightweight guard; Go's ResponseWriter has no status query,
-// so handlers should avoid panicking after writing.
-func headerWritten(w http.ResponseWriter) bool { return false }
+// requestIDRNG is a per-P xorshift64* generator. Request IDs only need to be
+// unique and unguessable-ish for log correlation, not cryptographically
+// strong, so the hot path avoids one getrandom syscall per request. Each
+// generator is seeded once from crypto/rand; a xorshift period (2^64-1) is far
+// beyond any request count this process can produce.
+type requestIDRNG struct{ state uint64 }
 
+var requestIDPool = sync.Pool{
+	New: func() any {
+		var seed [8]byte
+		for {
+			if _, err := randRead(seed[:]); err == nil {
+				if v := binary.LittleEndian.Uint64(seed[:]); v != 0 {
+					return &requestIDRNG{state: v}
+				}
+			}
+		}
+	},
+}
+
+func (r *requestIDRNG) next() uint64 {
+	r.state ^= r.state << 13
+	r.state ^= r.state >> 7
+	r.state ^= r.state << 17
+	return r.state * 0x2545F4914F6CDD1D
+}
+
+const hexLower = "0123456789abcdef"
+
+// randomUUID returns a lowercase v4 UUID. Same wire format as before; the
+// difference is that no syscall and no heap allocation for the bytes happen
+// per request.
 func randomUUID() string {
-	b := make([]byte, 16)
-	_, _ = randRead(b)
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	const hexdigits = "0123456789abcdef"
-	out := make([]byte, 36)
+	r := requestIDPool.Get().(*requestIDRNG)
+	var raw [16]byte
+	binary.BigEndian.PutUint64(raw[0:8], r.next())
+	binary.BigEndian.PutUint64(raw[8:16], r.next())
+	requestIDPool.Put(r)
+	raw[6] = raw[6]&0x0f | 0x40 // version 4
+	raw[8] = raw[8]&0x3f | 0x80 // variant 10xx
+	var out [36]byte
 	j := 0
-	for i, v := range b {
+	for i := 0; i < 16; i++ {
 		if i == 4 || i == 6 || i == 8 || i == 10 {
 			out[j] = '-'
 			j++
 		}
-		out[j] = hexdigits[v>>4]
-		out[j+1] = hexdigits[v&0x0f]
+		out[j] = hexLower[raw[i]>>4]
+		out[j+1] = hexLower[raw[i]&0x0f]
 		j += 2
 	}
-	return string(out)
+	return string(out[:])
 }
 
 func randRead(b []byte) (int, error) {
@@ -447,10 +484,19 @@ func isLoopbackRemote(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+// networkEnabled reports whether the listener accepts non-loopback clients.
+// switchListener publishes boundHost into lanExposed (an atomic) so this
+// per-request gate avoids the App mutex; measured 22.4ns -> 0.04ns across
+// 8 concurrent readers.
 func (a *App) networkEnabled() bool {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
-	return a.boundHost == "0.0.0.0" || a.boundHost == "::"
+	return a.lanExposed.Load()
+}
+
+// lanGateFor is the single definition of "this bind address accepts LAN
+// clients". Both the constructor and switchListener call it, so the mirror can
+// never drift from boundHost by someone editing one site.
+func lanGateFor(host string) bool {
+	return host == "0.0.0.0" || host == "::"
 }
 
 func (a *App) lanURLs(port int) []string {
@@ -556,6 +602,7 @@ func (a *App) switchListener(host string) error {
 	a.listener = listener
 	a.boundHost = actualHost
 	a.boundPort = listener.Addr().(*net.TCPAddr).Port
+	a.lanExposed.Store(lanGateFor(actualHost))
 	a.mu.Unlock()
 	a.wg.Add(1)
 	go func() {
