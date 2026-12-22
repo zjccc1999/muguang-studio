@@ -652,10 +652,10 @@ export default function StudioPage() {
       let targetShotId = shotId;
       let targetCode = '';
       if (regenerate) {
-        // 重新生成：用当前（已保存或手动修改）的提示词与参数新建一个片段，原片段及其成片保持不变。
+        // 重新生成：复制当前片段为「原编号-1 / -2 …」的新片段，再写入当前（已保存或手动修改）的提示词与参数并提交生成。
         const episodeId = activeShot.episodeId;
-        const created = await post<{ shot: Shot }>(`/episodes/${episodeId}/shots`, { title: snapshot.title || '新片段' });
-        targetShotId = created.shot.id;
+        const duplicated = await post<{ shot: Shot }>(`/shots/${shotId}/duplicate`);
+        targetShotId = duplicated.shot.id;
         const savedRes = await patch<{ shot: Shot }>(`/shots/${targetShotId}`, snapshot);
         targetCode = savedRes.shot.code;
         // 修改已写入新片段；清除旧片段的未保存草稿，旧片段保留原先保存的版本。
