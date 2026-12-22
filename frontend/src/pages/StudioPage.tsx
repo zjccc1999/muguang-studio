@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   AlertCircle, ArrowLeft, ArrowRight, AtSign, AudioLines, Check, ChevronRight, Clock3, Copy,
   Download, FileText, Film, FolderOpen, Image as ImageIcon, Images, Info, Layers3,
-  Maximize2, Play, Plus, RefreshCw, RotateCcw, Search, SlidersHorizontal, Sparkles, Trash2,
+  Maximize2, Play, Plus, RefreshCw, RotateCcw, Save, Search, SlidersHorizontal, Sparkles, Trash2,
   UploadCloud, Video, WandSparkles, X
 } from 'lucide-react';
 import { api, patch, post } from '../api';
@@ -189,7 +189,7 @@ export default function StudioPage() {
   const [gensLoading, setGensLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [duplicatingId, setDuplicatingId] = useState<number | null>(null);
-  const [saveState, setSaveState] = useState<'saved' | 'saving' | 'error'>('saved');
+  const [saveState, setSaveState] = useState<'saved' | 'dirty' | 'saving' | 'error'>('saved');
   const [promptError, setPromptError] = useState(false);
   const [showNegative, setShowNegative] = useState(false);
   const [mentionQuery, setMentionQuery] = useState<string | null>(null);
@@ -210,10 +210,10 @@ export default function StudioPage() {
   const [uploadingRef, setUploadingRef] = useState(false);
 
   const dirtyRef = useRef(false);
+  const saveBusyRef = useRef(false);
   const generationBusyRef = useRef(false);
   const duplicateBusyRef = useRef(false);
   const addShotBusyRef = useRef(false);
-  const saveTimerRef = useRef<number | null>(null);
   const saveFlightsRef = useRef(new Map<number, Promise<void>>());
   const draftVersionsRef = useRef<Record<number, number>>({});
   const formRef = useRef(form);
@@ -261,7 +261,8 @@ export default function StudioPage() {
   const model = channel?.models.find((m) => m.key === form.modelKey) || channel?.models[0] || null;
   const preview = generations.find((g) => g.id === previewId) || generations[0] || null;
   const anyActive = generations.some((g) => isActiveStatus(g.status));
-  const failedGeneration = activeShot?.status === 'failed' && !gensLoading ? generations.find((g) => g.status === 'failed') : null;
+  // Once a shot has been submitted at least once, the primary action becomes "重新生成" (branches a new shot).
+  const hasGeneratedBefore = Boolean(activeShot && (generations.length > 0 || activeShot.status !== 'draft'));
 
   // 资产选择器派生数据缓存：点选/轮询引起的重渲染不再反复扫描 100+ 素材 × 文件夹。
   const pickerFolderAssets = useMemo(() => {
@@ -294,7 +295,6 @@ export default function StudioPage() {
   }, [durationSyncKey, form.duration]);
 
   function applyLoadedDetail(d: ProjectDetail, chs: Channel[], preferredShotId?: number, preferredEpisodeId?: number, cfgOverride: typeof FALLBACK_CFG = cfg) {
-    if (saveTimerRef.current !== null) { window.clearTimeout(saveTimerRef.current); saveTimerRef.current = null; }
     setDetail(d);
     let ep: Episode | undefined;
     if (preferredShotId) {
@@ -326,9 +326,9 @@ export default function StudioPage() {
     setActiveShotId(shot.id);
     activeShotIdRef.current = shot.id;
     setForm(buildForm(merged, chs, cfgOverride));
-    // A leftover draft means an earlier save failed or was interrupted; keep it dirty so autosave retries it.
+    // An in-memory draft is an unsaved manual edit; keep it dirty until the user saves it explicitly.
     dirtyRef.current = Boolean(draft);
-    setSaveState(draft ? 'saving' : 'saved');
+    setSaveState(draft ? 'dirty' : 'saved');
     setPromptError(false);
     setLightbox(null);
     setAppliedStyleId(null);
@@ -383,7 +383,8 @@ export default function StudioPage() {
     if (!activeShotId) return;
     let alive = true;
     setGenerations([]);
-    pendingGensRef.current.clear();
+    // Keep only pending generations that belong to the shot being loaded; drop entries from previously viewed shots.
+    for (const [id, gen] of pendingGensRef.current) if (gen.shotId !== activeShotId) pendingGensRef.current.delete(id);
     lastGenerationSigRef.current = '';
     completionRefreshedRef.current = true;
     setPreviewId(null);
@@ -447,6 +448,9 @@ export default function StudioPage() {
         if ((draftVersionsRef.current[shotId] || 0) === version) {
           delete shotDraftsRef.current[shotId];
           if (activeShotIdRef.current === shotId) { dirtyRef.current = false; setSaveState('saved'); }
+        } else if (activeShotIdRef.current === shotId) {
+          // The user kept editing while the request was in flight; the newer text is still unsaved.
+          setSaveState('dirty');
         }
       } catch (error) {
         if (activeShotIdRef.current === shotId) setSaveState('error');
@@ -459,33 +463,6 @@ export default function StudioPage() {
     return pending;
   }
 
-  // Debounced saves and explicit saves share one ordered queue per shot.
-  useEffect(() => {
-    if (!activeShotId || !dirtyRef.current) return;
-    const shotId = activeShotId;
-    const snapshot = shotPatchFromForm(form);
-    const version = draftVersionsRef.current[shotId] || 0;
-    setSaveState('saving');
-    saveTimerRef.current = window.setTimeout(() => {
-      saveTimerRef.current = null;
-      saveShotDraft(shotId, snapshot, version).catch(() => {});
-    }, 900);
-    return () => { if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current); saveTimerRef.current = null; };
-  }, [form, activeShotId]);
-
-  // Flush a pending debounce when leaving the page through a plain link/browser back (unmount) so edits are not lost.
-  useEffect(() => () => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const shotId = activeShotIdRef.current;
-    if (!shotId || (!dirtyRef.current && !shotDraftsRef.current[shotId])) return;
-    const snapshot = shotDraftsRef.current[shotId] || shotPatchFromForm(formRef.current);
-    const version = draftVersionsRef.current[shotId] || 0;
-    saveShotDraft(shotId, snapshot, version).catch(() => {});
-  }, []);
-
   const updateForm = useCallback((patchFields: Partial<FormState>) => {
     const shotId = activeShotIdRef.current;
     if (shotId) draftVersionsRef.current[shotId] = (draftVersionsRef.current[shotId] || 0) + 1;
@@ -495,6 +472,34 @@ export default function StudioPage() {
       return next;
     });
     dirtyRef.current = true;
+    setSaveState((prev) => prev === 'saving' ? prev : 'dirty');
+  }, []);
+
+  // Manual-save mode never persists implicitly. Warn before closing/reloading or following a link with unsaved edits.
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!dirtyRef.current) return;
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    const onClickCapture = (event: MouseEvent) => {
+      if (!dirtyRef.current || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const target = event.target as Element | null;
+      const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const href = anchor.getAttribute('href') || '';
+      if (!href || href.startsWith('#') || anchor.target === '_blank') return;
+      if (!window.confirm('当前片段有未保存的修改，确定离开吗？未保存的修改将丢失。')) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    document.addEventListener('click', onClickCapture, true);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('click', onClickCapture, true);
+    };
   }, []);
 
   const copyPromptToClipboard = useCallback(async (text: string) => {
@@ -516,24 +521,31 @@ export default function StudioPage() {
     } else notify('原渠道或模型已不可用，无法载入该版本参数', 'info');
   }, [channels, cfg, notify, updateForm]);
 
-  async function persistNow(): Promise<boolean> {
+  // Explicit save only: writes the active shot snapshot to the backend when the user clicks 保存提示词 or presses Ctrl+S.
+  async function saveCurrentShot(overrideSnapshot?: any): Promise<boolean> {
     const shotId = activeShotIdRef.current;
     if (!shotId) return true;
-    if (saveTimerRef.current !== null) { window.clearTimeout(saveTimerRef.current); saveTimerRef.current = null; }
+    if (saveBusyRef.current) {
+      if (!overrideSnapshot) return true;
+      try { await saveFlightsRef.current.get(shotId); } catch { return false; }
+    }
     try {
-      if (dirtyRef.current || shotDraftsRef.current[shotId]) {
-        const snapshot = shotDraftsRef.current[shotId] || shotPatchFromForm(formRef.current);
+      if (overrideSnapshot || dirtyRef.current || shotDraftsRef.current[shotId]) {
+        const snapshot = overrideSnapshot || shotDraftsRef.current[shotId] || shotPatchFromForm(formRef.current);
         const version = draftVersionsRef.current[shotId] || 0;
+        saveBusyRef.current = true;
         setSaveState('saving');
         await saveShotDraft(shotId, snapshot, version);
-      } else await saveFlightsRef.current.get(shotId);
+      } else {
+        await saveFlightsRef.current.get(shotId);
+      }
       return true;
     } catch (error: any) { notify(error.message || '片段保存失败，请重试', 'error'); return false; }
+    finally { saveBusyRef.current = false; }
   }
 
   function chooseShot(shot: Shot, episodeId = shot.episodeId, fromList?: Channel[]) {
     if (shot.id === activeShotIdRef.current) return;
-    persistNow();
     const draft = shotDraftsRef.current[shot.id];
     const merged = { ...shot, ...(draft || {}) };
     setActiveEpisodeId(episodeId);
@@ -542,9 +554,9 @@ export default function StudioPage() {
     activeEpisodeIdRef.current = episodeId;
     const next = buildForm(merged, fromList || channels, cfg);
     setForm(next);
-    // Leftover draft on the target shot: keep it dirty so the debounced save retries it.
+    // Unsaved edits stay as an in-memory draft when switching back to this shot; nothing is written until manual save.
     dirtyRef.current = Boolean(draft);
-    setSaveState(draft ? 'saving' : 'saved');
+    setSaveState(draft ? 'dirty' : 'saved');
     setPromptError(false);
     setAppliedStyleId(null);
   }
@@ -612,13 +624,7 @@ export default function StudioPage() {
   async function handleGenerate() {
     if (generationBusyRef.current || submitting) return;
     const shotId = activeShotIdRef.current;
-    if (!shotId) return;
-    if (activeShot?.status === 'failed') {
-      if (gensLoading) return;
-      if (failedGeneration) return handleRetryGeneration(failedGeneration);
-      notify('没有找到原失败任务，暂时无法按原参数再次生成', 'info');
-      return;
-    }
+    if (!shotId || !activeShot) return;
     if (!channel || !model) { notify('暂无可用 API 渠道，请先到管理后台配置并启用渠道', 'error'); return; }
     if (form.prompt.trim().length < 2) {
       setPromptError(true);
@@ -641,17 +647,38 @@ export default function StudioPage() {
     generationBusyRef.current = true;
     setSubmitting(true);
     try {
-      const body = {
-        shotId, channelId: channel.id, modelKey: model.key, mode: form.mode,
+      const regenerate = hasGeneratedBefore;
+      const snapshot = shotPatchFromForm({ ...form, duration: submitDuration });
+      let targetShotId = shotId;
+      let targetCode = '';
+      if (regenerate) {
+        // 重新生成：用当前（已保存或手动修改）的提示词与参数新建一个片段，原片段及其成片保持不变。
+        const episodeId = activeShot.episodeId;
+        const created = await post<{ shot: Shot }>(`/episodes/${episodeId}/shots`, { title: snapshot.title || '新片段' });
+        targetShotId = created.shot.id;
+        const savedRes = await patch<{ shot: Shot }>(`/shots/${targetShotId}`, snapshot);
+        targetCode = savedRes.shot.code;
+        // 修改已写入新片段；清除旧片段的未保存草稿，旧片段保留原先保存的版本。
+        delete shotDraftsRef.current[shotId];
+        delete draftVersionsRef.current[shotId];
+        const fresh = await api<ProjectDetail>(`/projects/${projectId}`);
+        setDetail(fresh);
+        chooseShot(savedRes.shot, episodeId, channels);
+      } else {
+        // 首次「生成视频」：先自动保存当前片段，再提交生成。
+        const saved = await saveCurrentShot(snapshot);
+        if (!saved) return;
+      }
+      const res = await post<{ generation: Generation }>('/generations', {
+        shotId: targetShotId, channelId: channel.id, modelKey: model.key, mode: form.mode,
         prompt: form.prompt.trim(), negativePrompt: form.negativePrompt.trim(),
         duration: submitDuration, resolution: form.resolution, ratio: form.ratio,
         references: submitRefs(), voice: '', options: { generateAudio: true }
-      };
-      const res = await post<{ generation: Generation }>('/generations', body);
+      });
+      pendingGensRef.current.set(res.generation.id, res.generation);
       // The user may have switched shots while the request was in flight; never prepend into another shot's history.
-      if (activeShotIdRef.current === shotId) {
+      if (activeShotIdRef.current === targetShotId) {
         completionRefreshedRef.current = false;
-        pendingGensRef.current.set(res.generation.id, res.generation);
         setGenerations((prev) => {
           const next = [res.generation, ...prev.filter((g) => g.id !== res.generation.id)];
           lastGenerationSigRef.current = generationListSignature(next);
@@ -661,9 +688,11 @@ export default function StudioPage() {
       }
       setDetail((prev) => prev ? {
         ...prev,
-        episodes: prev.episodes.map((ep) => ({ ...ep, shots: ep.shots.map((s) => s.id === shotId ? { ...s, status: 'generating' } : s) }))
+        episodes: prev.episodes.map((ep) => ({ ...ep, shots: ep.shots.map((s) => s.id === targetShotId ? { ...s, status: 'generating' } : s) }))
       } : prev);
-      notify(channel.provider === 'demo' ? '演示渲染已开始，几秒后即可在右侧预览' : `已提交到「${channel.name}」，生成过程会实时同步`);
+      notify(regenerate
+        ? `已新建片段 ${targetCode} 并提交到「${channel.name}」，生成过程会实时同步`
+        : (channel.provider === 'demo' ? '演示渲染已开始，几秒后即可在右侧预览' : `已提交到「${channel.name}」，生成过程会实时同步`));
       refreshUser();
     } catch (e: any) {
       notify(e.message || '提交失败', 'error');
@@ -703,7 +732,6 @@ export default function StudioPage() {
 
   async function retryFailedShot(shot: Shot) {
     if (generationBusyRef.current) return;
-    if (shot.id === activeShotIdRef.current && failedGeneration) { await handleRetryGeneration(failedGeneration); return; }
     generationBusyRef.current = true;
     setSubmitting(true);
     try {
@@ -878,7 +906,6 @@ export default function StudioPage() {
     addShotBusyRef.current = true;
     setAddingShot(true);
     try {
-      persistNow();
       const res = await post<{ shot: Shot }>(`/episodes/${activeEpisodeId}/shots`, { title: '新片段' });
       const d = await api<ProjectDetail>(`/projects/${projectId}`);
       setDetail(d);
@@ -894,8 +921,10 @@ export default function StudioPage() {
     duplicateBusyRef.current = true;
     setDuplicatingId(shot.id);
     try {
-      if (!await persistNow()) return;
-      if (shotDraftsRef.current[shot.id]) await saveShotDraft(shot.id, shotDraftsRef.current[shot.id], draftVersionsRef.current[shot.id] || 0);
+      if (dirtyRef.current || shotDraftsRef.current[shot.id]) {
+        notify('当前片段有未保存的修改，请先点击「保存提示词」再复制片段', 'info');
+        return;
+      }
       await saveFlightsRef.current.get(shot.id);
       const res = await post<{ shot: Shot }>(`/shots/${shot.id}/duplicate`);
       const d = await api<ProjectDetail>(`/projects/${projectId}`);
@@ -908,7 +937,6 @@ export default function StudioPage() {
       finally { duplicateBusyRef.current = false; setDuplicatingId(null); }
   }
   function openDeleteShot(shot: Shot) {
-    if (shot.id !== activeShotIdRef.current) persistNow();
     shotDeletion.requestDelete(shot);
   }
 
@@ -1054,17 +1082,25 @@ export default function StudioPage() {
     notify(style ? `已套用「${style.name}」预设风格` : '已清除预设风格', 'info');
   }
   return (
-    <div className="studio-page">
+    <div
+      className="studio-page"
+      onKeyDown={(e) => {
+        if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
+          e.preventDefault();
+          void saveCurrentShot();
+        }
+      }}
+    >
       <input ref={fileInputRef} type="file" hidden onChange={(e) => { handleRefFiles(e.target.files); e.target.value = ''; }}/>
       <div className="studio-topbar">
         <div className="studio-breadcrumb">
-          <button type="button" className="icon-btn soft" onClick={() => { persistNow(); navigate(`/studio/${projectId}`); }} title="返回分集文件夹" aria-label="返回分集文件夹"><ArrowLeft size={16}/></button>
+          <button type="button" className="icon-btn soft" onClick={() => { if (dirtyRef.current && !window.confirm('当前片段有未保存的修改，确定离开吗？未保存的修改将丢失。')) return; navigate(`/studio/${projectId}`); }} title="返回分集文件夹" aria-label="返回分集文件夹"><ArrowLeft size={16}/></button>
           <Link to="/studio">视频台</Link><ChevronRight size={14}/><Link to={`/studio/${projectId}`}>{detail.project.title}</Link><ChevronRight size={14}/><span className="current">{activeEpisode.title}</span>
         </div>
         <div className="studio-top-actions">
           <span className={`save-state ${saveState}`}>
-            {saveState === 'saving' ? <Spinner size={13}/> : saveState === 'error' ? <AlertCircle size={14}/> : <Check size={14}/>}
-            {saveState === 'saving' ? '正在保存…' : saveState === 'error' ? '保存失败' : '已自动保存'}
+            {saveState === 'saving' ? <Spinner size={13}/> : saveState === 'error' ? <AlertCircle size={14}/> : saveState === 'dirty' ? <Clock3 size={14}/> : <Check size={14}/>}
+            {saveState === 'saving' ? '正在保存…' : saveState === 'error' ? '保存失败' : saveState === 'dirty' ? '有未保存修改' : '已保存'}
           </span>
           <Link to={`/projects/${projectId}/script`} className="btn btn-soft btn-sm"><Sparkles size={14}/>剧本 · 提示词</Link>
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => duplicateShot(activeShot)} disabled={duplicatingId !== null}>{duplicatingId === activeShot.id ? <Spinner size={14}/> : <Copy size={14}/>}复制当前片段</button>
@@ -1108,12 +1144,12 @@ export default function StudioPage() {
                     {isAdmin && <button type="button" className="danger" title="删除片段（仅管理员）" aria-label={`删除片段 ${shot.title}（仅管理员）`} onClick={(e) => { e.stopPropagation(); openDeleteShot(shot); }}><Trash2 size={12}/></button>}
                   </div>
                 </div>
-                {shot.status === 'failed' && <div className="shot-failed-actions"><span><AlertCircle size={12}/>失败 · 点击再次生成</span><button type="button" className="btn btn-soft btn-xs" disabled={submitting} onClick={(e) => { e.stopPropagation(); retryFailedShot(shot); }}>{submitting ? <Spinner size={12}/> : <RotateCcw size={12}/>}再次生成</button></div>}
+                {shot.status === 'failed' && <div className="shot-failed-actions"><span><AlertCircle size={12}/>失败 · 点击按原参数重试</span><button type="button" className="btn btn-soft btn-xs" disabled={submitting} onClick={(e) => { e.stopPropagation(); retryFailedShot(shot); }}>{submitting ? <Spinner size={12}/> : <RotateCcw size={12}/>}重试</button></div>}
               </div>
             ))}
           </div>
           <button type="button" className="add-shot-btn" onClick={addShot} disabled={addingShot} aria-label="添加片段">{addingShot ? <Spinner size={16}/> : <Plus size={16}/>}添加片段</button>
-          <div className="studio-side-foot"><Info size={13}/><span>修改会自动保存到当前片段</span></div>
+          <div className="studio-side-foot"><Info size={13}/><span>修改后请点击「保存提示词」手动保存</span></div>
         </aside>
 
         {/* center editor */}
@@ -1335,9 +1371,7 @@ export default function StudioPage() {
 
           <div className="generate-bar">
             <div className="generate-estimate">
-              {activeShot.status === 'failed' ? (
-                <div className="estimate-main"><span className="estimate-icon"><RotateCcw size={17}/></span><div><strong>再次生成将复用失败任务的原参数与参考素材</strong><span>{failedGeneration ? `${failedGeneration.channelName} · ${failedGeneration.modelName} · ${failedGeneration.duration}s · ${failedGeneration.resolution} · ${failedGeneration.ratio}` : gensLoading ? '正在读取原失败任务…' : '原失败任务已不可用'}</span></div></div>
-              ) : channel && model ? (
+              {channel && model ? (
                 <>
                   <div className="estimate-main">
                     <span className="estimate-icon"><WandSparkles size={17}/></span>
@@ -1350,8 +1384,18 @@ export default function StudioPage() {
                 </>
               ) : <div className="estimate-empty">选择 API 渠道后即可开始生成</div>}
             </div>
-            <button type="button" className="btn btn-primary btn-xl generate-btn" onClick={handleGenerate} disabled={submitting || (activeShot.status === 'failed' ? gensLoading || !failedGeneration : !channel || !model)}>
-              {submitting ? <Spinner size={18}/> : activeShot.status === 'failed' ? <RotateCcw size={18}/> : <Sparkles size={18}/>}<span>{submitting ? '正在提交…' : activeShot.status === 'failed' ? '再次生成' : '生成视频'}</span>{!submitting && <kbd>Ctrl ↵</kbd>}
+            <button
+              type="button"
+              className="btn btn-secondary btn-xl manual-save-btn"
+              onClick={() => { void saveCurrentShot(); }}
+              disabled={saveState === 'saved' || saveState === 'saving'}
+              title="保存当前片段的标题、提示词、参考素材和参数（Ctrl+S）"
+              aria-label="保存提示词"
+            >
+              {saveState === 'saving' ? <Spinner size={16}/> : <Save size={16}/>}<span>{saveState === 'saving' ? '正在保存…' : '保存提示词'}</span>
+            </button>
+            <button type="button" className="btn btn-primary btn-xl generate-btn" onClick={handleGenerate} disabled={submitting || !channel || !model} title={hasGeneratedBefore ? '用当前提示词与参数新建一个片段并生成视频' : '自动保存当前提示词并生成视频'}>
+              {submitting ? <Spinner size={18}/> : hasGeneratedBefore ? <RotateCcw size={18}/> : <Sparkles size={18}/>}<span>{submitting ? '正在提交…' : hasGeneratedBefore ? '重新生成' : '生成视频'}</span>{!submitting && <kbd>Ctrl ↵</kbd>}
             </button>
           </div>
         </section>
