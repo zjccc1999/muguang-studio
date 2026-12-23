@@ -845,27 +845,33 @@ func TestGoCoreThumbConcurrentEnsureAndBombBackfill(t *testing.T) {
 		url string
 		ok  bool
 	}
-	results := make(chan result, 8)
-	for i := 0; i < 6; i++ {
+	// The number of writers must equal the number of results drained below.
+	// Draining fewer leaves goroutines still writing while the test reads the
+	// thumbnails, which reads a half-written JPEG and reports "unexpected EOF"
+	// on slower runners.
+	const sameIDWriters = 6
+	distinctIDs := []int64{100, 101, 102, 103}
+	totalWriters := sameIDWriters + len(distinctIDs)
+	results := make(chan result, totalWriters)
+	for i := 0; i < sameIDWriters; i++ {
 		go func() {
 			u, ok := app.mediaEnsureAssetThumb(42, src)
 			results <- result{u, ok}
 		}()
 	}
-	for i := int64(100); i < 104; i++ {
-		id := i
+	for _, id := range distinctIDs {
 		go func() {
 			u, ok := app.mediaEnsureAssetThumb(id, src)
 			results <- result{u, ok}
 		}()
 	}
-	for i := 0; i < 8; i++ {
+	for i := 0; i < totalWriters; i++ {
 		res := <-results
 		if !res.ok || res.url == "" {
 			t.Fatalf("concurrent mediaEnsureAssetThumb failed: %+v", res)
 		}
 	}
-	for _, id := range []int64{42, 100, 101, 102, 103} {
+	for _, id := range append([]int64{42}, distinctIDs...) {
 		thumb := app.mediaURLToPath("/media/thumbs/" + assetThumbName(id))
 		data, err := os.ReadFile(thumb)
 		if err != nil {
