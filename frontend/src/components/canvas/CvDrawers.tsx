@@ -1,11 +1,11 @@
 // language: TypeScript, file: frontend/src/components/canvas/CvDrawers.tsx
-// 画布抽屉 / 浮层：素材库（从资产库添加）、模板库、画布 Agent · 快捷指令。
+// 画布抽屉 / 浮层：素材库（从资产库添加）、模板库、画布 Agent 对话。
 // 视觉皮肤在 styles/canvas-drawers.css（cvd-* 类），对齐参考站画布的深色资产弹窗与右侧 Agent 面板。
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  Box, Check, Clapperboard, FileText, FolderOpen, Image as ImageIcon, Images, Layers, Mic, Mountain, Plus,
-  RefreshCw, Scan, Search, Send, Sparkles, Trash2, Upload, User, Workflow, X,
+  Box, Check, FileText, FolderOpen, Images, Layers, Mic, Mountain, Plus,
+  RefreshCw, Search, Upload, User, X,
 } from 'lucide-react';
 import { EmptyState, Spinner } from '../ui';
 import { api } from '../../api';
@@ -13,7 +13,8 @@ import { useDebounced } from '../../hooks';
 import { assetToRef, RefMedia } from '../studio/refMedia';
 import type { Asset, AssetRef, PromptTemplate } from '../../types';
 import type { AgentLogEntry, AssetFilterType, CanvasNode, ComposerMode, DrawerState } from './cvTypes';
-import { clockSeconds, nodeLabel } from './cvDoc';
+import { CvAgentChat } from './CvAgentChat';
+import type { AgentChatMessage } from './cvAgent';
 import '../../styles/canvas-drawers.css';
 
 // ---------- shared helpers ----------
@@ -451,169 +452,48 @@ function TemplateDrawer({ nonce, onClose, onUseTemplate }: TemplateDrawerProps) 
   );
 }
 
-// ---------- 画布 Agent · 快捷指令 ----------
+// ---------- 画布 Agent · 对话 ----------
 
 export type AgentAction = 'layout' | 'fit' | 'useText' | 'videoFromRef' | 'imageFromRef' | 'clear';
 
 interface AgentDrawerProps {
-  nodes: CanvasNode[];
-  edgeCount: number;
-  selectedNode: CanvasNode | null;
-  mode: ComposerMode;
-  modelName: string;
-  assetCount: number;
-  templateCount: number;
+  messages: AgentChatMessage[];
+  busy: boolean;
+  modelName?: string;
   log: AgentLogEntry[];
   onClose: () => void;
+  onSend: (text: string) => void;
   onAction: (action: AgentAction) => void;
 }
 
-// 底部指令栏的本地关键词 → 既有 AgentAction 映射（不引入任何远端调用或新业务）。
-const AGENT_KEYWORDS: Record<AgentAction, string[]> = {
-  layout: ['整理', '排版', '布局', '对齐', 'layout'],
-  fit: ['适配', '居中', '缩放', 'fit', 'zoom'],
-  useText: ['文本', '提示词', '填入', 'use text'],
-  videoFromRef: ['视频', 'video'],
-  imageFromRef: ['图片', '图像', 'image'],
-  clear: ['清空', '清除', '删除全部', 'clear'],
-};
-
 function AgentDrawer(props: AgentDrawerProps) {
-  const { nodes, edgeCount, selectedNode, mode, modelName, assetCount, templateCount, log, onClose, onAction } = props;
-  const [cmd, setCmd] = useState('');
-  const [cmdNote, setCmdNote] = useState('');
+  const { messages, busy, modelName, log, onClose, onSend, onAction } = props;
   useEscapeClose(onClose);
 
-  const stats = useMemo(() => {
-    const counts = { text: 0, image: 0, video: 0, audio: 0, image_gen: 0, video_gen: 0 };
-    for (const n of nodes) counts[n.type] += 1;
-    return counts;
-  }, [nodes]);
-
-  const selType = selectedNode ? selectedNode.type : null;
-  const selUsableRef = selType === 'image' || selType === 'video' || selType === 'audio'
-    || ((selType === 'image_gen' || selType === 'video_gen') && selectedNode?.genStatus === 'succeeded');
-
-  const actions: { key: AgentAction; label: string; desc: string; icon: ReactNode; disabled?: boolean; danger?: boolean }[] = [
-    { key: 'layout', label: '自动整理画布', desc: '按连线从左到右分层排版', icon: <Workflow size={15} />, disabled: nodes.length === 0 },
-    { key: 'fit', label: '适配视图', desc: '缩放并居中全部节点', icon: <Scan size={15} />, disabled: nodes.length === 0 },
-    { key: 'useText', label: '把选中文本节点填入提示词', desc: selType === 'text' ? '将文本内容写入下方输入框' : '请先选中一个文本节点', icon: <FileText size={15} />, disabled: selType !== 'text' },
-    { key: 'videoFromRef', label: '用选中素材开始视频生成', desc: selUsableRef ? '加入参考素材并切到视频模式' : '请先选中图片、视频、音频或已完成的生成节点', icon: <Clapperboard size={15} />, disabled: !selUsableRef },
-    { key: 'imageFromRef', label: '用选中素材开始图片生成', desc: selUsableRef ? '加入参考素材并切到图片模式' : '请先选中图片、视频、音频或已完成的生成节点', icon: <ImageIcon size={15} />, disabled: !selUsableRef },
-    { key: 'clear', label: '清空画布', desc: '移除全部节点与连线（可撤销）', icon: <Trash2 size={15} />, disabled: nodes.length === 0, danger: true },
-  ];
-
-  const submitCmd = (): void => {
-    const raw = cmd.trim();
-    if (!raw) return;
-    const q = raw.toLowerCase();
-    const matches = (a: { key: AgentAction; label: string }): boolean => a.label.toLowerCase().includes(q) || AGENT_KEYWORDS[a.key].some((k) => q.includes(k));
-    const hit = actions.find((a) => !a.disabled && matches(a));
-    if (hit) {
-      setCmdNote('');
-      setCmd('');
-      onAction(hit.key);
-      return;
-    }
-    const blocked = actions.find((a) => a.disabled && matches(a));
-    setCmdNote(blocked ? `「${blocked.label}」暂不可用：${blocked.desc}` : '没识别到这条指令，可以试试：整理画布、适配视图、清空画布。');
+  // 对话面板里的次要快捷操作直接复用画布既有的本地动作。
+  const handleQuickAction = (action: 'layout' | 'fit' | 'clear'): void => {
+    onAction(action);
   };
 
   return (
-    <aside className="cv-drawer cvd-agent" role="complementary" aria-label="画布 Agent · 快捷指令">
-      <div className="cvd-agent-head">
-        <div className="cvd-agent-brand">
-          <span className="cvd-agent-pill"><Sparkles size={14} /><span>画布 Agent</span></span>
-          <span className="cvd-agent-tag">快捷指令</span>
-        </div>
-        <button type="button" className="cvd-close" onClick={onClose} title="关闭画布 Agent" aria-label="关闭画布 Agent"><X size={16} /></button>
-      </div>
-
-      <div className="cvd-agent-scroll">
-        <div className="cvd-agent-greet">
-          <div className="cvd-agent-hello"><Sparkles size={13} /><span>本地快捷指令</span></div>
-          <h2>今天想对画布做点什么？</h2>
-        </div>
-
-        <div className="cvd-agent-bubble">
-          <span className="cvd-agent-bubble-ico"><Sparkles size={13} /></span>
-          <p>本地快捷指令面板：直接读取画布状态并执行操作，不调用云端模型。</p>
-        </div>
-
-        <div className="cvd-agent-sec">画布概览</div>
-        <div className="cvd-stats">
-          <div className="cvd-stat cvd-stat-wide">
-            <span className="cvd-stat-label">节点总数</span>
-            <span className="cvd-stat-value">{nodes.length}</span>
-          </div>
-          <div className="cvd-stat"><span className="cvd-stat-label">文本</span><span className="cvd-stat-value">{stats.text}</span></div>
-          <div className="cvd-stat"><span className="cvd-stat-label">图片</span><span className="cvd-stat-value">{stats.image}</span></div>
-          <div className="cvd-stat"><span className="cvd-stat-label">视频</span><span className="cvd-stat-value">{stats.video}</span></div>
-          <div className="cvd-stat"><span className="cvd-stat-label">音频</span><span className="cvd-stat-value">{stats.audio}</span></div>
-          <div className="cvd-stat"><span className="cvd-stat-label">图片生成</span><span className="cvd-stat-value">{stats.image_gen}</span></div>
-          <div className="cvd-stat"><span className="cvd-stat-label">视频生成</span><span className="cvd-stat-value">{stats.video_gen}</span></div>
-          <div className="cvd-stat"><span className="cvd-stat-label">连线数</span><span className="cvd-stat-value">{edgeCount}</span></div>
-          <div className="cvd-stat"><span className="cvd-stat-label">素材库</span><span className="cvd-stat-value">{assetCount}</span></div>
-          <div className="cvd-stat"><span className="cvd-stat-label">模板库</span><span className="cvd-stat-value">{templateCount}</span></div>
-        </div>
-
-        <div className="cvd-current">
-          <div className="cvd-kv"><span>当前模式</span><strong>{mode === 'image' ? '图片生成' : '视频生成'}</strong></div>
-          <div className="cvd-kv"><span>模型</span><strong>{modelName || '未选择'}</strong></div>
-        </div>
-        <div className="cvd-current">
-          <div className="cvd-kv"><span>选中节点</span><strong>{selectedNode ? nodeLabel(selectedNode.type) : '未选中'}</strong></div>
-        </div>
-
-        <div className="cvd-agent-sec">快捷指令</div>
-        <div className="cvd-actions">
-          {actions.map((a) => (
-            <button
-              key={a.key}
-              type="button"
-              className={`cvd-act${a.danger ? ' is-danger' : ''}`}
-              disabled={a.disabled}
-              onClick={() => onAction(a.key)}
-              title={a.desc}
-            >
-              <span className="cvd-act-ico">{a.icon}</span>
-              <span className="cvd-act-text">
-                <span className="cvd-act-label">{a.label}</span>
-                <span className="cvd-act-desc">{a.desc}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-
-        <div className="cvd-agent-sec">最近操作</div>
-        <div className="cvd-log">
-          {log.length === 0 && <div className="cvd-log-empty">暂无操作记录，执行快捷指令后会显示在这里。</div>}
-          {log.map((entry, i) => (
-            <div className="cvd-log-row" key={`${entry.at}-${i}`}>
-              <span className="cvd-log-time">{clockSeconds(new Date(entry.at))}</span>
-              <span className="cvd-log-text">{entry.text}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <footer className="cvd-agent-foot">
-        <form className="cvd-composer" onSubmit={(e) => { e.preventDefault(); submitCmd(); }}>
-          <textarea
-            className="cvd-composer-input"
-            rows={2}
-            value={cmd}
-            placeholder="描述你想对画布做的操作，例如：整理画布、适配视图…"
-            aria-label="快捷指令输入"
-            onChange={(e) => { setCmd(e.target.value); if (cmdNote) setCmdNote(''); }}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submitCmd(); } }}
-          />
-          <div className="cvd-composer-row">
-            <span className={`cvd-composer-hint${cmdNote ? ' is-warn' : ''}`}>{cmdNote || '本地执行 · 不调用云端模型'}</span>
-            <button type="submit" className="cvd-send" disabled={!cmd.trim()} title="执行指令" aria-label="发送并执行"><Send size={15} /></button>
-          </div>
-        </form>
-      </footer>
+    <aside className="cv-drawer cvd-agent" role="complementary" aria-label="画布 Agent">
+      <button
+        type="button"
+        className="cvd-close cv-agent-close"
+        onClick={onClose}
+        title="关闭画布 Agent"
+        aria-label="关闭画布 Agent"
+      >
+        <X size={16} />
+      </button>
+      <CvAgentChat
+        messages={messages}
+        busy={busy}
+        modelName={modelName}
+        onSend={onSend}
+        onQuickAction={handleQuickAction}
+        log={log}
+      />
     </aside>
   );
 }
@@ -632,6 +512,10 @@ export interface CvDrawersProps {
   assetCount: number;
   templateCount: number;
   log: AgentLogEntry[];
+  agentMessages?: AgentChatMessage[];
+  agentBusy?: boolean;
+  agentModelName?: string;
+  onAgentSend?: (text: string) => void;
   onClose: () => void;
   onPickAsset: (asset: Asset) => void;
   onUploadFiles: (files: File[]) => void;
@@ -663,15 +547,12 @@ export default function CvDrawers(props: CvDrawersProps) {
   }
   return (
     <AgentDrawer
-      nodes={props.nodes}
-      edgeCount={props.edgeCount}
-      selectedNode={props.selectedNode}
-      mode={props.mode}
-      modelName={props.modelName}
-      assetCount={props.assetCount}
-      templateCount={props.templateCount}
+      messages={props.agentMessages ?? []}
+      busy={!!props.agentBusy}
+      modelName={props.agentModelName}
       log={props.log}
       onClose={props.onClose}
+      onSend={props.onAgentSend ?? (() => {})}
       onAction={props.onAgentAction}
     />
   );

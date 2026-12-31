@@ -239,3 +239,147 @@
 .cv-composer-anchor .cv-mention-item.is-upstream .cv-mention-type { color: #e49f53; }
 .cv-composer-anchor .cv-mention-ico { background: #26262a; color: #c4c4cb; }
 .cv-composer-anchor .cv-mention-name { color: #ececef; }
+
+/* ---------- prompt wrapper, 展开 pill, full-screen editor modal ---------- */
+
+.cv-composer-anchor .cv-composer-textwrap {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.cv-composer-anchor .cv-composer-textwrap .cv-composer-input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.cv-composer-anchor .cv-composer-expand {
+  position: absolute;
+  right: 4px;
+  bottom: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, .12);
+  background: #242428;
+  color: #c9c9d1;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, .5);
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+
+.cv-composer-anchor .cv-composer-expand:hover { background: #303036; color: #fff; }
+
+.cv-composer-anchor .cv-composer-expand.is-overflow {
+  border-color: rgba(228, 159, 83, .45);
+  background: #2a2117;
+  color: #f3c590;
+}
+
+.cv-composer-anchor .cv-composer-expand.is-overflow:hover {
+  background: #e49f53;
+  border-color: #e49f53;
+  color: #16130e;
+}
+
+.cv-expand-overlay.modal-overlay {
+  z-index: 1400;
+  background: rgba(4, 4, 6, .68);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.cv-expand-modal {
+  width: min(920px, 92vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px 16px;
+  background: #161618;
+  border: 1px solid rgba(255, 255, 255, .1);
+  border-radius: 22px;
+  box-shadow: 0 36px 90px rgba(0, 0, 0, .72), 0 2px 10px rgba(0, 0, 0, .5);
+  animation: cv-expand-in .18s cubic-bezier(.2, .8, .3, 1);
+}
+
+@keyframes cv-expand-in {
+  from { opacity: 0; transform: translateY(10px) scale(.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.cv-expand-head { display: flex; align-items: center; gap: 10px; }
+.cv-expand-title { font-size: 15px; font-weight: 600; color: #f2f2f4; letter-spacing: .01em; }
+.cv-expand-count { margin-left: auto; font-size: 12px; color: #7c7c86; font-variant-numeric: tabular-nums; }
+
+.cv-expand-close {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: #9a9aa4;
+  transition: background .15s ease, color .15s ease;
+}
+.cv-expand-close:hover { background: rgba(255, 255, 255, .08); color: #fff; }
+
+.cv-expand-input {
+  width: 100%;
+  flex: 1 1 auto;
+  min-height: 320px;
+  height: 52vh;
+  max-height: 60vh;
+  resize: none;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, .08);
+  background: #101012;
+  color: #f1f1f3;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.75;
+  caret-color: #e49f53;
+  outline: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.cv-expand-input:focus { border-color: rgba(228, 159, 83, .45); box-shadow: 0 0 0 3px rgba(228, 159, 83, .1); }
+.cv-expand-input::placeholder { color: #6f6f78; }
+
+.cv-expand-foot { display: flex; align-items: center; gap: 12px; }
+.cv-expand-tip { font-size: 12px; color: #7c7c86; }
+
+.cv-expand-done {
+  margin-left: auto;
+  height: 36px;
+  padding: 0 20px;
+  border-radius: 999px;
+  border: 0;
+  background: #f2f2f4;
+  color: #111113;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background .15s ease, transform .12s ease;
+}
+.cv-expand-done:hover { background: #fff; }
+.cv-expand-done:active { transform: scale(.97); }
+
+/* Panorama 360° toggle inside the image-mode composer row */
+.cv-pano-toggle {
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px;
+  border-radius: 8px; border: 1px solid rgba(255, 255, 255, .1); background: transparent;
+  color: rgba(224, 224, 224, .72); font-size: 12px; line-height: 1; white-space: nowrap; cursor: pointer;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.cv-pano-toggle:hover { background: rgba(255, 255, 255, .06); color: #e8e8e8; }
+.cv-pano-toggle.is-on { background: #e8e8e8; border-color: #e8e8e8; color: #111; }

@@ -69,6 +69,7 @@ export default function CvSearch({ nodes, onPick, onClose }: CvSearchProps) {
             placeholder="搜索节点：标题、提示词、文本内容…"
             onChange={(e) => setQ(e.target.value)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
               if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); }
               if (e.key === 'Enter' && list.length > 0) { e.preventDefault(); onPick(list[0].id); }
             }}

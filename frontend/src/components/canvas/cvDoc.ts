@@ -3,7 +3,7 @@
 import type { AssetRef, Channel, VideoModel } from '../../types';
 import { videoCreditsFor } from '../../videoPricing';
 import type {
-  CanvasDoc, CanvasEdge, CanvasFull, CanvasNode, CanvasNodeType, CanvasSummary, ComposerMode, ComposerState,
+  CanvasDoc, CanvasEdge, CanvasFull, CanvasGroup, CanvasNode, CanvasNodeType, CanvasSummary, ComposerMode, ComposerState,
   FlatModel, GenStatus, Viewport, VideoMode,
 } from './cvTypes';
 
@@ -30,9 +30,10 @@ const NODE_LABELS: Record<CanvasNodeType, string> = {
   audio: '音频',
   image_gen: '图片生成',
   video_gen: '视频生成',
+  panorama: '全景图',
 };
 
-const NODE_TYPES: CanvasNodeType[] = ['text', 'image', 'video', 'audio', 'image_gen', 'video_gen'];
+const NODE_TYPES: CanvasNodeType[] = ['text', 'image', 'video', 'audio', 'image_gen', 'video_gen', 'panorama'];
 
 export function clone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
@@ -61,7 +62,18 @@ export function isGenNodeType(type: string): type is 'image_gen' | 'video_gen' {
 }
 
 export function isMediaNodeType(type: string): boolean {
-  return type === 'image' || type === 'video' || type === 'audio';
+  return type === 'image' || type === 'video' || type === 'audio' || type === 'panorama';
+}
+
+// Widest aspect ratio the model accepts — used by panorama (360°) generation, which needs the widest canvas.
+export function widestRatio(ratios?: string[] | null): string {
+  let best = '';
+  let bestVal = 0;
+  for (const r of ratios || []) {
+    const v = aspectValue(r);
+    if (v > bestVal) { bestVal = v; best = r; }
+  }
+  return best || (ratios && ratios[0]) || '16:9';
 }
 
 export function aspectValue(ratio?: string | null): number {
@@ -85,7 +97,9 @@ export function ratioLabel(ratio?: string | null): string {
 export function estimateNodeHeight(node: CanvasNode): number {
   if (node.type === 'text') return 240;
   if (node.type === 'audio') return 132;
+  if (node.type === 'panorama') return 206;
   if (node.type === 'image' || node.type === 'video') return 268;
+  if (node.type === 'image_gen' && node.panorama) return MEDIA_WIDTH / 2 + 150;
   const a = aspectValue(node.ratio);
   const boxH = a < 1 ? 320 : MEDIA_WIDTH / a;
   return boxH + 150;
@@ -195,7 +209,7 @@ export function emptyViewport(): Viewport {
 }
 
 export function emptyDoc(): CanvasDoc {
-  return { version: 1, nodes: [], edges: [], viewport: emptyViewport() };
+  return { version: 1, nodes: [], edges: [], viewport: emptyViewport(), groups: [] };
 }
 
 function sanitizeNode(raw: unknown): CanvasNode | null {
@@ -210,6 +224,11 @@ function sanitizeNode(raw: unknown): CanvasNode | null {
   if (isGenNodeType(type)) {
     if (!node.genStatus) node.genStatus = node.genId ? normalizeGenStatus(undefined) : 'draft';
     else if (node.genStatus !== 'draft') node.genStatus = normalizeGenStatus(node.genStatus);
+    // An active job without a pollable id can never finish — surface it as retryable instead of spinning forever.
+    if ((node.genStatus === 'queued' || node.genStatus === 'processing') && (typeof node.genId !== 'string' || !node.genId)) {
+      node.genStatus = 'failed';
+      node.genError = '任务标识丢失，请重新生成';
+    }
   }
   return node;
 }
@@ -254,11 +273,30 @@ export function normalizeDoc(raw: unknown): CanvasDoc {
     y: Number.isFinite(vy) ? vy : 0,
     zoom: Number.isFinite(vz) && vz > 0 ? clamp(vz, MIN_ZOOM, MAX_ZOOM) : 1,
   };
-  return { version: 1, nodes, edges, viewport };
+  const rawGroups = Array.isArray(obj.groups) ? obj.groups : [];
+  const groups: CanvasGroup[] = [];
+  const groupIds = new Set<string>();
+  const claimed = new Set<string>();
+  for (const rg of rawGroups) {
+    if (!rg || typeof rg !== 'object') continue;
+    const r = rg as Record<string, unknown>;
+    if (typeof r.id !== 'string' || !r.id || groupIds.has(r.id)) continue;
+    const mids: string[] = [];
+    for (const m of Array.isArray(r.memberIds) ? r.memberIds : []) {
+      if (typeof m !== 'string' || !ids.has(m) || claimed.has(m) || mids.includes(m)) continue;
+      mids.push(m);
+    }
+    if (mids.length === 0) continue;
+    for (const m of mids) claimed.add(m);
+    groupIds.add(r.id);
+    const title = typeof r.title === 'string' && r.title.trim() ? r.title.trim().slice(0, 40) : '分组';
+    groups.push({ id: r.id, title, memberIds: mids });
+  }
+  return { version: 1, nodes, edges, viewport, groups };
 }
 
-export function serializeDoc(nodes: CanvasNode[], edges: CanvasEdge[], viewport: Viewport): CanvasDoc {
-  return { version: 1, nodes, edges, viewport: { x: viewport.x, y: viewport.y, zoom: viewport.zoom } };
+export function serializeDoc(nodes: CanvasNode[], edges: CanvasEdge[], viewport: Viewport, groups: CanvasGroup[] = []): CanvasDoc {
+  return { version: 1, nodes, edges, viewport: { x: viewport.x, y: viewport.y, zoom: viewport.zoom }, groups };
 }
 
 export function summaryOf(canvas: CanvasFull): CanvasSummary {
@@ -297,13 +335,14 @@ export function refKey(ref: AssetRef): string {
 
 export function nodeToAssetRef(node: CanvasNode | null | undefined): AssetRef | null {
   if (!node) return null;
-  if (node.type === 'image' || node.type === 'video' || node.type === 'audio') {
+  if (node.type === 'image' || node.type === 'video' || node.type === 'audio' || node.type === 'panorama') {
     const url = node.url || '';
     if (!node.assetId && !url) return null;
+    const mediaType = node.type === 'panorama' ? 'image' : node.type;
     return {
       assetId: node.assetId,
-      name: node.name || (node.type === 'image' ? '图片' : node.type === 'video' ? '视频' : '音频'),
-      mediaType: node.type,
+      name: node.name || (node.type === 'image' || node.type === 'panorama' ? (node.type === 'panorama' ? '全景图' : '图片') : node.type === 'video' ? '视频' : '音频'),
+      mediaType,
       category: node.category,
       filePath: url,
       url,
@@ -382,8 +421,10 @@ export function pickModelDefaults(model: VideoModel, mode: ComposerMode, prev?: 
     const resolution = prev?.resolution && model.resolutions.includes(prev.resolution)
       ? prev.resolution
       : (model.resolutions.includes('1K') ? '1K' : (model.resolutions[0] || '1K'));
-    const preferred = ['3:4', '1:1', '9:16', '16:9'];
-    const ratio = prev?.ratio && model.ratios.includes(prev.ratio)
+    const preferred = prev?.panorama ? ['21:9', '16:9', '4:3'] : ['3:4', '1:1', '9:16', '16:9'];
+    const ratio = prev?.panorama
+      ? widestRatio(model.ratios)
+      : prev?.ratio && model.ratios.includes(prev.ratio)
       ? prev.ratio
       : (preferred.find((r) => model.ratios.includes(r)) || model.ratios[0] || '1:1');
     const qualityOpts = model.qualityOptions?.length ? model.qualityOptions : ['auto', 'low', 'medium', 'high'];
@@ -465,7 +506,7 @@ export function checkComposer(c: ComposerState, model: VideoModel | null, hasMod
 export function createDefaultComposer(mode: ComposerMode = 'image'): ComposerState {
   return {
     mode, prompt: '', refs: [], channelId: 0, modelKey: '', videoMode: '', ratio: '', resolution: '',
-    duration: 5, outputFormat: 'png', quality: '', transparent: false,
+    duration: 5, outputFormat: 'png', quality: '', transparent: false, panorama: false,
   };
 }
 
@@ -497,6 +538,10 @@ export function reconcileComposer(c: ComposerState, channels: Channel[]): Compos
     const patch: Partial<ComposerState> = {};
     if (next.quality && !sel.model.supportsQuality) patch.quality = '';
     if (next.transparent && !sel.model.supportsTransparent) patch.transparent = false;
+    if (next.panorama) {
+      const widest = widestRatio(sel.model.ratios);
+      if (widest && next.ratio !== widest) patch.ratio = widest;
+    }
     if (Object.keys(patch).length) next = { ...next, ...patch };
   } else {
     const modes = sel.model.modes || [];
@@ -522,11 +567,12 @@ export function buildNodeComposer(node: CanvasNode, channels: Channel[]): Compos
     const hit = flatModels(channels, mode).find((f) => f.channelId === node.channelId && f.model.key === node.modelKey);
     if (hit) c = { ...c, channelId: hit.channelId, modelKey: hit.model.key };
     if (node.references && node.references.length > 0) c = { ...c, refs: clone(node.references) };
+    if (node.type === 'image_gen' && node.panorama) c = { ...c, panorama: true };
     c = reconcileComposer(c, channels);
     c.prompt = (node.prompt || '').slice(0, MAX_PROMPT_LEN);
     const model = flatModels(channels, mode).find((f) => f.channelId === c.channelId && f.model.key === c.modelKey)?.model;
     if (model) {
-      if (node.ratio && model.ratios.includes(node.ratio)) c.ratio = node.ratio;
+      if (node.ratio && model.ratios.includes(node.ratio) && !(c.panorama)) c.ratio = node.ratio;
       if (node.resolution && model.resolutions.includes(node.resolution)) c.resolution = node.resolution;
       if (mode === 'video') {
         if (node.duration && model.durations.includes(node.duration)) c.duration = node.duration;

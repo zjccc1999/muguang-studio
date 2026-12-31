@@ -31,6 +31,7 @@ export interface CvToolbarProps {
   onAddImage: () => void;
   onAddVideo: () => void;
   onOpenAudio: () => void;
+  onAddPanorama: () => void;
   onUpload: () => void;
   onOpenAssets: () => void;
   onOpenAll: () => void;
@@ -49,7 +50,7 @@ interface ToolBtn {
 export default function CvToolbar(props: CvToolbarProps) {
   const {
     tool, canUndo, canRedo, showGrid, initial, addOpen, onAddOpenChange, onTool, onSearch, onLayout, onUndo, onRedo,
-    onToggleGrid, onFit, onClear, onHome, onAddText, onAddImage, onAddVideo, onOpenAudio, onUpload, onOpenAssets, onOpenAll,
+  onToggleGrid, onFit, onClear, onHome, onAddText, onAddImage, onAddVideo, onOpenAudio, onAddPanorama, onUpload, onOpenAssets, onOpenAll,
   } = props;
   const [confirmClear, setConfirmClear] = useState(false);
 
@@ -116,6 +117,7 @@ export default function CvToolbar(props: CvToolbarProps) {
           onAddImage={onAddImage}
           onAddVideo={onAddVideo}
           onOpenAudio={onOpenAudio}
+          onAddPanorama={onAddPanorama}
           onUpload={onUpload}
           onOpenAssets={onOpenAssets}
           onOpenAll={onOpenAll}

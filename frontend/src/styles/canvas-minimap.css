@@ -1,0 +1,56 @@
+/* language: CSS, file: frontend/src/styles/canvas-minimap.css
+   Bottom-right minimap: monochrome overview of every node plus a bright viewport frame. */
+
+.cv-minimap {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  z-index: 44;
+  width: 190px;
+  height: 120px;
+  border-radius: 14px;
+  background: rgba(20, 20, 22, .84);
+  border: 1px solid rgba(255, 255, 255, .08);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, .34), 0 4px 12px rgba(0, 0, 0, .24), inset 0 1px 0 rgba(255, 255, 255, .05);
+  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+  backdrop-filter: blur(16px) saturate(1.2);
+  overflow: hidden;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  font-family: var(--cvh-font, 'Public Sans', 'Inter', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif);
+}
+
+.cv-minimap-tag {
+  position: absolute;
+  left: 8px;
+  top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  line-height: 1;
+  letter-spacing: .04em;
+  color: rgba(232, 232, 234, .5);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.cv-minimap-node {
+  position: absolute;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, .32);
+  pointer-events: none;
+}
+.cv-minimap-node.is-text { background: rgba(255, 255, 255, .22); }
+.cv-minimap-node.is-gen { background: rgba(255, 255, 255, .5); }
+
+.cv-minimap-view {
+  position: absolute;
+  border: 1px solid rgba(255, 255, 255, .92);
+  border-radius: 3px;
+  background: rgba(255, 255, 255, .07);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .45);
+  pointer-events: none;
+  z-index: 2;
+}

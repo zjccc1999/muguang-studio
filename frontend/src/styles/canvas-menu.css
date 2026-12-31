@@ -1,0 +1,149 @@
+/* language: CSS, file: frontend/src/styles/canvas-menu.css
+   Canvas right-click menu + submenu. Every selector is prefixed cv-ctx- (portalled to body, outside .cv-root). */
+
+.cv-ctx-menu {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  min-width: 208px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  background: #1c1c1c;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  color: #dadada;
+  font-family: 'Public Sans', 'Inter', 'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.2;
+  text-align: left;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+  outline: none;
+  animation: cv-ctx-in 90ms ease-out;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+.cv-ctx-menu:focus,
+.cv-ctx-menu:focus-visible { outline: none; }
+
+/* Second-level menu shares the surface; it is a sibling of the root menu in the portal. */
+.cv-ctx-submenu { animation: cv-ctx-in 90ms ease-out; }
+
+.cv-ctx-menu::-webkit-scrollbar { width: 6px; }
+.cv-ctx-menu::-webkit-scrollbar-track { background: transparent; }
+.cv-ctx-menu::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border-radius: 999px; }
+.cv-ctx-menu::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.22); }
+
+@keyframes cv-ctx-in {
+  from { opacity: 0; transform: translateY(-3px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* ── Row ─────────────────────────────────────────────────────────────────── */
+.cv-ctx-item {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: #dadada;
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+.cv-ctx-item:hover,
+.cv-ctx-item.is-active { background: rgba(255, 255, 255, 0.08); }
+
+.cv-ctx-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(218, 218, 218, 0.6);
+}
+.cv-ctx-icon > svg { width: 15px; height: 15px; flex: none; }
+.cv-ctx-item:hover .cv-ctx-icon,
+.cv-ctx-item.is-active .cv-ctx-icon { color: rgba(218, 218, 218, 0.85); }
+
+.cv-ctx-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cv-ctx-shortcut {
+  flex: none;
+  margin-left: 16px;
+  color: rgba(218, 218, 218, 0.4);
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.cv-ctx-check,
+.cv-ctx-arrow {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: rgba(218, 218, 218, 0.72);
+}
+.cv-ctx-check { margin-left: 2px; }
+.cv-ctx-arrow { margin-left: 2px; color: rgba(218, 218, 218, 0.5); }
+.cv-ctx-item:hover .cv-ctx-arrow,
+.cv-ctx-item.is-active .cv-ctx-arrow { color: rgba(218, 218, 218, 0.8); }
+
+/* ── Danger ──────────────────────────────────────────────────────────────── */
+.cv-ctx-item.is-danger { color: #ff8a8a; }
+.cv-ctx-item.is-danger:hover,
+.cv-ctx-item.is-danger.is-active { background: rgba(255, 80, 80, 0.14); color: #ff8a8a; }
+.cv-ctx-item.is-danger .cv-ctx-icon { color: inherit; opacity: 0.85; }
+.cv-ctx-item.is-danger .cv-ctx-shortcut { color: rgba(255, 138, 138, 0.5); }
+.cv-ctx-item.is-danger .cv-ctx-arrow { color: rgba(255, 138, 138, 0.6); }
+
+/* ── Disabled: dimmed, never highlights ──────────────────────────────────── */
+.cv-ctx-item.is-disabled { opacity: 0.38; cursor: not-allowed; }
+.cv-ctx-item.is-disabled:hover,
+.cv-ctx-item.is-disabled.is-active { background: transparent; }
+.cv-ctx-item.is-disabled:hover .cv-ctx-icon,
+.cv-ctx-item.is-disabled.is-active .cv-ctx-icon { color: rgba(218, 218, 218, 0.6); }
+.cv-ctx-item.is-danger.is-disabled:hover .cv-ctx-icon,
+.cv-ctx-item.is-danger.is-disabled.is-active .cv-ctx-icon { color: inherit; }
+.cv-ctx-item.is-disabled:hover .cv-ctx-arrow,
+.cv-ctx-item.is-disabled.is-active .cv-ctx-arrow { color: rgba(218, 218, 218, 0.5); }
+.cv-ctx-item.is-danger.is-disabled:hover .cv-ctx-arrow,
+.cv-ctx-item.is-danger.is-disabled.is-active .cv-ctx-arrow { color: rgba(255, 138, 138, 0.6); }
+
+/* ── Separator ───────────────────────────────────────────────────────────── */
+.cv-ctx-sep {
+  height: 1px;
+  margin: 5px 6px;
+  background: rgba(255, 255, 255, 0.08);
+  flex: none;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cv-ctx-menu,
+  .cv-ctx-submenu { animation: none; }
+  .cv-ctx-item { transition: none; }
+}

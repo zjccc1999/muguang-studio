@@ -2,7 +2,7 @@
 // Shared canvas document / composer / generation types for the 幕光 Studio 2.0 infinite canvas.
 import type { AssetRef } from '../../types';
 
-export type CanvasNodeType = 'text' | 'image' | 'video' | 'audio' | 'image_gen' | 'video_gen';
+export type CanvasNodeType = 'text' | 'image' | 'video' | 'audio' | 'image_gen' | 'video_gen' | 'panorama';
 export type GenNodeType = 'image_gen' | 'video_gen';
 export type ComposerMode = 'image' | 'video';
 export type VideoMode = 'text' | 'omniref' | 'first_last';
@@ -26,6 +26,8 @@ export interface CanvasNode {
   thumbPath?: string;
   name?: string;
   mediaType?: string;
+  // panorama: a 2:1 equirectangular image viewed in 360°; also flags image_gen nodes that should render as panorama
+  panorama?: boolean;
   category?: string;
   mime?: string;
   size?: number;
@@ -70,11 +72,18 @@ export interface Viewport {
   zoom: number;
 }
 
+export interface CanvasGroup {
+  id: string;
+  title: string;
+  memberIds: string[];
+}
+
 export interface CanvasDoc {
   version: 1;
   nodes: CanvasNode[];
   edges: CanvasEdge[];
   viewport: Viewport;
+  groups: CanvasGroup[];
 }
 
 export interface CanvasSummary {
@@ -103,6 +112,8 @@ export interface ComposerState {
   outputFormat: string;
   quality: string;
   transparent: boolean;
+  /** 全景 360° 模式：仅 image 模式有效，比例锁定为模型允许的最宽画幅 */
+  panorama?: boolean;
 }
 
 export interface FlatModel {

@@ -265,6 +265,7 @@ export default function CvHub(props: CvHubProps) {
                       placeholder="画布名称"
                       onChange={(e) => setRenameValue(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
                         if (e.key === 'Enter') { e.preventDefault(); commitRename(); }
                         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setEditing(false); }
                       }}

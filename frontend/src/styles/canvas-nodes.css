@@ -33,6 +33,9 @@
 }
 .cv-root .cv-node-image .cv-node-card,
 .cv-root .cv-node-video .cv-node-card { background: #000; box-shadow: none; }
+/* 整张卡片都可拖拽：startNodeDrag 内部已跳过 button / textarea / input / video / audio 等交互元素 */
+.cv-root .cv-node-card { cursor: grab; }
+.cv-root .cv-node:active .cv-node-card { cursor: grabbing; }
 
 /* 标签行：位于卡片上方 -32px，与参考站 absolute -top-8 right-1 left-1 h-6 一致 */
 .cv-root .cv-node-label {

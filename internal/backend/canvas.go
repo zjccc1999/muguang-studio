@@ -35,6 +35,8 @@ func (a *App) registerCanvasRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /api/canvases/{id}", a.handleCanvasPatch)
 	mux.HandleFunc("DELETE /api/canvases/{id}", a.handleCanvasDelete)
 	mux.HandleFunc("POST /api/canvases/{id}/duplicate", a.handleCanvasDuplicate)
+	mux.HandleFunc("POST /api/canvas-agent/chat", a.handleCanvasAgentChat)
+	mux.HandleFunc("GET /api/canvas-agent/status", a.handleCanvasAgentStatus)
 }
 
 func canvasCleanTitle(raw string, fallback string) string {

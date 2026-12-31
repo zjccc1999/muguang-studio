@@ -1,0 +1,189 @@
+/* language: CSS, file: frontend/src/styles/canvas-panorama.css
+   Panorama viewer (CvPanoramaViewer) + the 2:1 panorama box / fullscreen button used inside CvNode cards.
+   Viewer selectors are all prefixed with .cv-panorama; node-card presentation lives under .cv-pano-*. */
+
+/* ═════════════ 1. Viewer shell ═════════════ */
+.cv-panorama {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: #0a0a0a;
+  border-radius: inherit;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  cursor: grab;
+  isolation: isolate;
+}
+.cv-panorama:active { cursor: grabbing; }
+.cv-panorama.is-static,
+.cv-panorama.is-static:active { cursor: default; }
+
+.cv-panorama-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: #0a0a0a;
+  touch-action: none;
+  outline: none;
+}
+.cv-panorama-canvas[hidden] { display: none; }
+
+/* Fallback image (no WebGL) + defensive override for legacy .cv-node img rules. */
+.cv-panorama img,
+.cv-panorama .cv-panorama-fallback,
+.cv-root .cv-node .cv-panorama .cv-panorama-fallback {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border-radius: 0;
+  object-fit: contain;
+  background: #111;
+}
+.cv-panorama .cv-panorama-fallback {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* ═════════════ 2. Overlays ═════════════ */
+.cv-panorama-loading,
+.cv-panorama-err {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px;
+  text-align: center;
+  pointer-events: none;
+  font-size: 12px;
+  line-height: 1.5;
+  letter-spacing: .02em;
+}
+.cv-panorama-loading {
+  background: #111;
+  color: rgba(218, 218, 218, .55);
+}
+.cv-panorama-loading.is-lost { background: #111; }
+.cv-panorama-err {
+  background: #111;
+  color: rgba(255, 176, 176, .82);
+}
+
+.cv-panorama-spinner {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, .12);
+  border-top-color: rgba(218, 218, 218, .78);
+  animation: cv-panorama-spin .9s linear infinite;
+}
+@keyframes cv-panorama-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cv-panorama-spinner { animation-duration: 2.4s; }
+}
+
+.cv-panorama-note {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  z-index: 3;
+  transform: translateX(-50%);
+  max-width: calc(100% - 24px);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, .6);
+  color: rgba(218, 218, 218, .55);
+  font-size: 12px;
+  line-height: 1.5;
+  letter-spacing: .02em;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* ═════════════ 3. Node presentation: 2:1 box + fullscreen button ═════════════ */
+.cv-root .cv-node .cv-pano-box,
+.cv-pano-box {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 2 / 1;
+  overflow: hidden;
+  background: #0a0a0a;
+  border-radius: 0;
+}
+.cv-root .cv-node .cv-pano-box .cv-node-missing {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border-radius: 0;
+  background: #141414;
+  color: rgba(218, 218, 218, .25);
+}
+.cv-root .cv-node-panorama .cv-node-card { background: #0a0a0a; box-shadow: none; }
+.cv-root .cv-node-image_gen.is-panorama .cv-node-card { background: #1f1f1f; }
+
+.cv-root .cv-node .cv-pano-expand {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 5;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  margin: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(255, 255, 255, .14);
+  background: rgba(0, 0, 0, .65);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0;
+  transform: scale(.94);
+  pointer-events: none;
+  transition: opacity .16s ease, transform .16s ease, background .15s ease, border-color .15s ease;
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+}
+.cv-root .cv-node .cv-pano-expand svg { display: block; flex: none; }
+.cv-root .cv-node:hover .cv-pano-expand,
+.cv-root .cv-node.is-selected .cv-pano-expand,
+.cv-root .cv-node:focus-within .cv-pano-expand,
+.cv-root .cv-node .cv-pano-expand:focus-visible {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.cv-root .cv-node .cv-pano-expand:hover {
+  background: rgba(0, 0, 0, .85);
+  border-color: rgba(255, 255, 255, .32);
+}
+.cv-root .cv-node .cv-pano-expand:active { transform: scale(.94); }
+
+/* Fullscreen 360 viewer overlay (CanvasPage portal) */
+.cv-pano-overlay { position: fixed; inset: 0; z-index: 1400; background: #000; outline: none; }
+.cv-pano-overlay .cv-pano-full { width: 100%; height: 100%; border-radius: 0; }
+.cv-pano-overlay-close { position: absolute; top: 18px; right: 18px; z-index: 3; width: 40px; height: 40px; border-radius: 50%; border: 1px solid rgba(255,255,255,.18); background: rgba(20,20,20,.72); color: #f2f2f2; font-size: 17px; line-height: 1; cursor: pointer; display: grid; place-items: center; backdrop-filter: blur(8px); }
+.cv-pano-overlay-close:hover { background: #fff; color: #111; }
+.cv-pano-overlay-empty { position: absolute; inset: 0; display: grid; place-items: center; color: rgba(255,255,255,.6); font-size: 14px; }

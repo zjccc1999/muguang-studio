@@ -6,17 +6,19 @@ import { memo, useLayoutEffect, useRef } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import {
   AlertTriangle, AudioLines, BookmarkPlus, Clapperboard, Copy, FileText, Film, GalleryHorizontal,
-  Image as ImageIcon, ImagePlus, ImageUpscale, Layers, Plus, RefreshCw, RotateCcw, Sparkles, Trash2, Upload,
+  Image as ImageIcon, ImagePlus, ImageUpscale, Layers, Maximize2, Plus, RefreshCw, RotateCcw, Sparkles, Trash2, Upload,
 } from 'lucide-react';
 import type { CanvasNode, GenNodeType } from './cvTypes';
 import { Spinner } from '../ui';
 import { MiniAudioPlayer } from '../RefPreview';
 import { RefMedia } from '../studio/refMedia';
 import CvVideoPlayer from './CvVideoPlayer';
+import { CvPanoramaViewer } from './CvPanoramaViewer';
 import { removeNodeHeight, reportNodeHeight } from './cvNodeMetrics';
 import { aspectValue, nodeLabel, nodeToAssetRef, nodeWidth, ratioLabel } from './cvDoc';
 import { creditsToYuan } from '../../utils';
 import '../../styles/canvas-nodes.css';
+import '../../styles/canvas-panorama.css';
 
 export interface CvNodeProps {
   node: CanvasNode;
@@ -24,7 +26,7 @@ export interface CvNodeProps {
   linking: boolean;
   busy: boolean;
   onHeaderPointerDown: (e: ReactPointerEvent, nodeId: string) => void;
-  onSelect: (nodeId: string) => void;
+  onSelect?: (nodeId: string) => void;
   onTextChange: (nodeId: string, text: string) => void;
   onTextFocus: (nodeId: string) => void;
   onDuplicate: (nodeId: string) => void;
@@ -33,6 +35,8 @@ export interface CvNodeProps {
   onUseAsRef: (nodeId: string) => void;
   onSaveAsset: (nodeId: string) => void;
   onRetry: (nodeId: string) => void;
+  /** Opens the 360° fullscreen overlay for a panorama card (panorama node, or image_gen with panorama=true). */
+  onOpenPanorama?: (node: CanvasNode) => void;
 }
 
 function headerIcon(node: CanvasNode): ReactNode {
@@ -43,6 +47,7 @@ function headerIcon(node: CanvasNode): ReactNode {
     case 'audio': return <AudioLines size={16} />;
     case 'image_gen': return <Sparkles size={16} />;
     case 'video_gen': return <Film size={16} />;
+    case 'panorama': return <GalleryHorizontal size={16} />;
     default: return null;
   }
 }
@@ -93,11 +98,37 @@ function clampedAspect(node: CanvasNode, fallback: number, min: number, max: num
 const CvNode = memo(function CvNode(props: CvNodeProps) {
   const {
     node, selected, linking, busy,
-    onHeaderPointerDown, onSelect, onTextChange, onTextFocus, onDuplicate, onDelete,
-    onOutputPointerDown, onUseAsRef, onSaveAsset, onRetry,
+    onHeaderPointerDown, onTextChange, onTextFocus, onDuplicate, onDelete,
+    onOutputPointerDown, onUseAsRef, onSaveAsset, onRetry, onOpenPanorama,
   } = props;
   const rootRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
+
+  // A panorama is either its own node type, or an image generation card flagged as 360°.
+  const isPanorama = node.type === 'panorama' || (node.type === 'image_gen' && node.panorama === true);
+  // 360° surface to show: panorama nodes use url/thumbUrl; image_gen only counts once the generation succeeded.
+  const panoramaUrl = isPanorama
+    ? node.type === 'panorama'
+      ? (node.url || node.thumbUrl || '')
+      : (node.genStatus || 'draft') === 'succeeded'
+        ? (node.imageUrl || node.thumbUrl || '')
+        : ''
+    : '';
+
+  // Top-right of the 2:1 box. Sits above the viewer canvas so it stays clickable; its pointerdown never reaches
+  // the canvas (no orbit) nor the node root (no node drag / selection toggle).
+  const expandBtn = (): ReactNode => (
+    <button
+      type="button"
+      className="cv-pano-expand"
+      title="全屏查看全景"
+      aria-label="全屏查看全景"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => { e.stopPropagation(); onOpenPanorama?.(node); }}
+    >
+      <Maximize2 size={14} />
+    </button>
+  );
 
   // Publish the rendered card height so CvEdges can anchor wires at the real vertical center (the label floats above).
   useLayoutEffect(() => {
@@ -132,11 +163,27 @@ const CvNode = memo(function CvNode(props: CvNodeProps) {
             placeholder="写下画面、台词或提示词…"
             spellCheck={false}
             aria-label="文本节点内容"
-            onPointerDown={(e) => e.stopPropagation()}
+            onPointerDown={(e) => {
+              // Ctrl/Cmd+click bubbles to the node root so it joins / leaves the multi-selection.
+              if (e.ctrlKey || e.metaKey) return;
+              e.stopPropagation();
+              onHeaderPointerDown(e, node.id);
+            }}
             onFocus={() => onTextFocus(node.id)}
             onChange={(e) => onTextChange(node.id, e.target.value)}
           />
         </>
+      );
+    }
+
+    if (node.type === 'panorama') {
+      return (
+        <div className="cv-pano-box">
+          {panoramaUrl
+            ? <CvPanoramaViewer url={panoramaUrl} ariaLabel={node.name || node.title || '360° 全景图'} />
+            : <div className="cv-node-missing"><ImageIcon size={28} /></div>}
+          {panoramaUrl && expandBtn()}
+        </div>
       );
     }
 
@@ -188,6 +235,8 @@ const CvNode = memo(function CvNode(props: CvNodeProps) {
     const tips = DRAFT_TIPS[kind];
     // Draft with a live prompt needs two extra lines for it — show the first three hints so the box never overflows.
     const shownTips = promptText ? tips.slice(0, 3) : tips;
+    // image_gen + panorama: the succeeded card becomes a 2:1 360° viewer; other states keep the generation UI.
+    const showPano = isPanorama && node.type === 'image_gen' && status === 'succeeded' && Boolean(panoramaUrl);
 
     let box: ReactNode;
     if (status === 'draft') {
@@ -221,11 +270,18 @@ const CvNode = memo(function CvNode(props: CvNodeProps) {
             : <div className="cv-gen-draft-inner"><Clapperboard size={26} /><span>视频地址缺失</span></div>}
         </div>
       ) : (
-        <div className="cv-gen-box is-result" style={boxStyle}>
-          {(node.imageUrl || node.thumbUrl)
-            ? <img className="cv-gen-img" src={node.imageUrl || node.thumbUrl} alt={node.prompt || '生成结果'} draggable={false} />
-            : <div className="cv-gen-draft-inner"><ImageIcon size={26} /><span>图片地址缺失</span></div>}
-        </div>
+        showPano ? (
+          <div className="cv-pano-box">
+            <CvPanoramaViewer url={panoramaUrl} ariaLabel={node.name || node.title || '360° 全景图'} />
+            {expandBtn()}
+          </div>
+        ) : (
+          <div className="cv-gen-box is-result" style={boxStyle}>
+            {(node.imageUrl || node.thumbUrl)
+              ? <img className="cv-gen-img" src={node.imageUrl || node.thumbUrl} alt={node.prompt || '生成结果'} draggable={false} />
+              : <div className="cv-gen-draft-inner"><ImageIcon size={26} /><span>图片地址缺失</span></div>}
+          </div>
+        )
       );
     } else if (status === 'failed') {
       box = (
@@ -275,7 +331,7 @@ const CvNode = memo(function CvNode(props: CvNodeProps) {
     );
   };
 
-  const cls = ['cv-node', `cv-node-${node.type}`, selected ? 'is-selected' : '', linking ? 'is-linking' : ''].filter(Boolean).join(' ');
+  const cls = ['cv-node', `cv-node-${node.type}`, isPanorama ? 'is-panorama' : '', selected ? 'is-selected' : '', linking ? 'is-linking' : ''].filter(Boolean).join(' ');
   const labelText = nodeLabel(node.type);
   const labelTitle = node.name || node.title || labelText;
 
@@ -286,7 +342,7 @@ const CvNode = memo(function CvNode(props: CvNodeProps) {
       style={{ left: node.x, top: node.y, width: nodeWidth(node.type), zIndex: selected ? 5 : 1 }}
       data-node-id={node.id}
       data-node-type={node.type}
-      onPointerDown={() => onSelect(node.id)}
+      onPointerDown={(e) => { onHeaderPointerDown(e, node.id); }}
     >
       <div className="cv-node-label">
         <div className="cv-node-label-main" title={labelTitle} onPointerDown={(e) => onHeaderPointerDown(e, node.id)}>

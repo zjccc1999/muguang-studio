@@ -1,0 +1,73 @@
+/* language: CSS, file: frontend/src/styles/canvas-selection.css */
+/* Floating multi-selection toolbar: Run all (N) / Group / Ask AI. */
+
+.cv-selbar {
+  position: fixed;
+  z-index: 700;
+  transform: translate(-50%, -100%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 46px;
+  padding: 5px 6px;
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 16px;
+  background: rgba(25, 25, 27, 0.96);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  white-space: nowrap;
+  color: #dadada;
+  font-family: inherit;
+  animation: cv-selbar-in 0.14s ease-out;
+}
+@keyframes cv-selbar-in {
+  from { opacity: 0; transform: translate(-50%, calc(-100% + 6px)); }
+  to { opacity: 1; transform: translate(-50%, -100%); }
+}
+.cv-selbar-btn {
+  height: 34px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  border-radius: 11px;
+  background: transparent;
+  color: #dadada;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+.cv-selbar-btn:hover { background: rgba(255, 255, 255, 0.09); color: #fff; }
+.cv-selbar-btn:active { background: rgba(255, 255, 255, 0.14); }
+.cv-selbar-btn.is-run {
+  background: #f1f1f1;
+  color: #111;
+  padding: 0 13px 0 12px;
+}
+.cv-selbar-btn.is-run:hover { background: #fff; color: #000; }
+.cv-selbar-btn.is-run em {
+  font-style: normal;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.72;
+  margin-left: -1px;
+}
+.cv-selbar-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.cv-selbar-btn.is-run:disabled:hover { background: #f1f1f1; color: #111; }
+.cv-selbar-sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.12);
+  flex: none;
+}

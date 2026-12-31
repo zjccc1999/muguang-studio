@@ -1,0 +1,430 @@
+/* language: CSS, file: frontend/src/styles/canvas-crop.css
+   画布「裁剪图片」对话框（CvCropDialog.tsx，portalled to <body>，独立配色，不依赖 .cv-root 变量）。
+   Palette: card #1f1f1f, hairline rgba(255,255,255,.1), text #dadada, secondary rgba(218,218,218,.55),
+   primary button white-on-black. No accent hue. z-index 10050 sits above canvas-groups (9990). */
+
+.cv-crop-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 10050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  background: rgba(0, 0, 0, .6);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+  color: #dadada;
+  font-family: 'Inter', 'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  animation: cv-crop-mask-in .15s ease;
+}
+
+.cv-crop-mask *,
+.cv-crop-mask *::before,
+.cv-crop-mask *::after { box-sizing: border-box; }
+
+.cv-crop-dialog {
+  position: relative;
+  width: min(92vw, 960px);
+  height: min(92vh, 760px);
+  max-width: 960px;
+  max-height: 92vh;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #1f1f1f;
+  color: #dadada;
+  border: 1px solid rgba(255, 255, 255, .1);
+  border-radius: 16px;
+  box-shadow: 0 32px 90px rgba(0, 0, 0, .62), 0 8px 24px rgba(0, 0, 0, .4);
+  overflow: hidden;
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+  animation: cv-crop-dialog-in .18s ease;
+}
+.cv-crop-dialog:focus { outline: none; }
+
+/* Zero-specificity control reset so every .cv-crop-* button class below can set its own surface. */
+.cv-crop-dialog :where(button) {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.cv-crop-dialog :where(button:disabled) { cursor: not-allowed; opacity: .42; }
+.cv-crop-dialog :where(button:focus-visible) { outline: 2px solid rgba(255, 255, 255, .62); outline-offset: 2px; }
+
+/* ───────────── header ───────────── */
+
+.cv-crop-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 14px 16px 14px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, .08);
+  background: #1f1f1f;
+}
+.cv-crop-head-icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, .06);
+  border: 1px solid rgba(255, 255, 255, .08);
+  color: #e4e4e4;
+}
+.cv-crop-head-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cv-crop-head h2 {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 650;
+  letter-spacing: -.005em;
+  line-height: 1.3;
+  color: #f1f1f1;
+}
+.cv-crop-filename {
+  margin: 0;
+  max-width: 100%;
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.4;
+  color: rgba(218, 218, 218, .55);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cv-crop-close {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(218, 218, 218, .7);
+  transition: background .14s ease, color .14s ease, border-color .14s ease;
+}
+.cv-crop-close:hover { background: rgba(255, 255, 255, .08); border-color: rgba(255, 255, 255, .08); color: #fff; }
+
+/* ───────────── stage / image / loading states ───────────── */
+
+.cv-crop-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: #111;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+.cv-crop-img {
+  position: absolute;
+  display: block;
+  max-width: none;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+.cv-crop-state {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  padding: 20px;
+  text-align: center;
+  color: rgba(218, 218, 218, .66);
+  font-size: 13px;
+}
+.cv-crop-state svg { color: rgba(218, 218, 218, .72); }
+.cv-crop-state-text { margin: 0; }
+.cv-crop-state-text.is-error { color: #dadada; font-size: 13.5px; font-weight: 550; }
+.cv-crop-state .cv-crop-btn { margin-top: 2px; min-width: 76px; }
+
+/* ───────────── crop overlay ───────────── */
+
+.cv-crop-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: hidden;
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.cv-crop-overlay.is-locked { pointer-events: none; cursor: default; }
+
+.cv-crop-shade {
+  position: absolute;
+  background: rgba(0, 0, 0, .55);
+  pointer-events: none;
+}
+
+.cv-crop-rect {
+  position: absolute;
+  border: 1.5px solid #fff;
+  cursor: move;
+  touch-action: none;
+  pointer-events: auto;
+  will-change: left, top, width, height;
+}
+.cv-crop-rect.is-full { cursor: crosshair; }
+.cv-crop-rect.is-dragging { cursor: grabbing; }
+
+.cv-crop-grid {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.cv-crop-grid-line {
+  position: absolute;
+  display: block;
+  background: rgba(255, 255, 255, .35);
+  pointer-events: none;
+}
+.cv-crop-grid-line.is-v { top: 0; bottom: 0; width: 1px; }
+.cv-crop-grid-line.is-h { left: 0; right: 0; height: 1px; }
+
+.cv-crop-handle {
+  --cv-crop-hs: 12px;
+  --cv-crop-edge: 1.5px;
+  position: absolute;
+  z-index: 2;
+  display: block;
+  width: var(--cv-crop-hs);
+  height: var(--cv-crop-hs);
+  background: #fff;
+  border-radius: 3px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .5), 0 0 0 1px rgba(0, 0, 0, .28);
+  touch-action: none;
+}
+.cv-crop-handle.is-nw { left: calc(var(--cv-crop-hs) / -2 - var(--cv-crop-edge)); top: calc(var(--cv-crop-hs) / -2 - var(--cv-crop-edge)); cursor: nwse-resize; }
+.cv-crop-handle.is-n { left: 50%; top: calc(var(--cv-crop-hs) / -2 - var(--cv-crop-edge)); transform: translateX(-50%); cursor: ns-resize; }
+.cv-crop-handle.is-ne { right: calc(var(--cv-crop-hs) / -2 - var(--cv-crop-edge)); top: calc(var(--cv-crop-hs) / -2 - var(--cv-crop-edge)); cursor: nesw-resize; }
+.cv-crop-handle.is-e { right: calc(var(--cv-crop-hs) / -2 - var(--cv-crop-edge)); top: 50%; transform: translateY(-50%); cursor: ew-resize; }
+.cv-crop-handle.is-se { right: calc(var(--cv-crop-hs) / -2 - var(--cv-crop-edge)); bottom: calc(var(--cv-crop-hs) / -2 - var(--cv-crop-edge)); cursor: nwse-resize; }
+.cv-crop-handle.is-s { left: 50%; bottom: calc(var(--cv-crop-hs) / -2 - var(--cv-crop-edge)); transform: translateX(-50%); cursor: ns-resize; }
+.cv-crop-handle.is-sw { left: calc(var(--cv-crop-hs) / -2 - var(--cv-crop-edge)); bottom: calc(var(--cv-crop-hs) / -2 - var(--cv-crop-edge)); cursor: nesw-resize; }
+.cv-crop-handle.is-w { left: calc(var(--cv-crop-hs) / -2 - var(--cv-crop-edge)); top: 50%; transform: translateY(-50%); cursor: ew-resize; }
+
+/* ───────────── controls: ratio chips + tools ───────────── */
+
+.cv-crop-controls {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 18px 12px;
+  border-top: 1px solid rgba(255, 255, 255, .07);
+  background: #1f1f1f;
+}
+.cv-crop-ratios {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cv-crop-label {
+  flex: none;
+  margin-right: 2px;
+  font-size: 11.5px;
+  color: rgba(218, 218, 218, .55);
+  white-space: nowrap;
+}
+.cv-crop-chip {
+  height: 28px;
+  padding: 0 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  background: rgba(255, 255, 255, .03);
+  color: rgba(218, 218, 218, .76);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+}
+.cv-crop-chip:hover:not(:disabled):not(.is-active) {
+  background: rgba(255, 255, 255, .08);
+  border-color: rgba(255, 255, 255, .18);
+  color: #fff;
+}
+.cv-crop-chip.is-active {
+  background: #fff;
+  border-color: #fff;
+  color: #111;
+  font-weight: 650;
+}
+.cv-crop-dialog :where(.cv-crop-chip.is-active:disabled) { opacity: .55; }
+
+.cv-crop-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cv-crop-tool {
+  height: 30px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  background: transparent;
+  color: rgba(218, 218, 218, .78);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+}
+.cv-crop-tool svg { flex: none; opacity: .9; }
+.cv-crop-tool:hover:not(:disabled) {
+  background: rgba(255, 255, 255, .07);
+  border-color: rgba(255, 255, 255, .18);
+  color: #fff;
+}
+.cv-crop-tool.is-reset { margin-left: auto; }
+
+/* ───────────── footer ───────────── */
+
+.cv-crop-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 18px;
+  border-top: 1px solid rgba(255, 255, 255, .08);
+  background: #1c1c1c;
+}
+.cv-crop-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.cv-crop-size {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: #dadada;
+  white-space: nowrap;
+}
+.cv-crop-size-label { font-size: 11.5px; color: rgba(218, 218, 218, .55); }
+.cv-crop-size-value {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  color: #ebebeb;
+  font-variant-numeric: tabular-nums;
+}
+.cv-crop-error { font-size: 11.5px; line-height: 1.35; color: #ff9a9a; }
+.cv-crop-actions { flex: none; display: flex; align-items: center; gap: 8px; }
+
+.cv-crop-btn {
+  height: 34px;
+  padding: 0 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  background: transparent;
+  color: #dadada;
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background .12s ease, color .12s ease, border-color .12s ease, opacity .12s ease;
+}
+.cv-crop-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, .07);
+  border-color: rgba(255, 255, 255, .22);
+  color: #fff;
+}
+.cv-crop-btn.is-primary {
+  min-width: 118px;
+  background: #fff;
+  border-color: #fff;
+  color: #111;
+  font-weight: 650;
+}
+.cv-crop-btn.is-primary:hover:not(:disabled) {
+  background: #ececec;
+  border-color: #ececec;
+  color: #111;
+}
+.cv-crop-dialog :where(.cv-crop-btn.is-primary:disabled) { opacity: .45; }
+
+/* ───────────── motion ───────────── */
+
+.cv-crop-spin { flex: none; animation: cv-crop-spin .8s linear infinite; }
+
+@keyframes cv-crop-mask-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes cv-crop-dialog-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes cv-crop-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cv-crop-mask,
+  .cv-crop-dialog { animation: none; }
+  .cv-crop-spin { animation-duration: 1.8s; }
+  .cv-crop-close,
+  .cv-crop-chip,
+  .cv-crop-tool,
+  .cv-crop-btn { transition: none; }
+}
+
+/* ───────────── responsive ───────────── */
+
+@media (max-width: 640px) {
+  .cv-crop-head { padding: 12px 12px 12px 14px; gap: 9px; }
+  .cv-crop-head-icon { width: 30px; height: 30px; }
+  .cv-crop-controls { padding: 10px 12px; gap: 8px; }
+  .cv-crop-foot { padding: 10px 12px; gap: 10px; flex-wrap: wrap; }
+  .cv-crop-actions { margin-left: auto; }
+  .cv-crop-chip { height: 26px; padding: 0 9px; }
+  .cv-crop-tool { height: 28px; padding: 0 8px; gap: 5px; }
+  .cv-crop-tool.is-reset { margin-left: 0; }
+  .cv-crop-btn { height: 32px; padding: 0 12px; }
+  .cv-crop-btn.is-primary { min-width: 0; }
+  .cv-crop-label { display: none; }
+}
+
+@media (max-height: 560px) {
+  .cv-crop-head { padding-top: 10px; padding-bottom: 10px; }
+  .cv-crop-controls { padding-top: 8px; padding-bottom: 8px; gap: 6px; }
+  .cv-crop-foot { padding-top: 8px; padding-bottom: 8px; }
+}

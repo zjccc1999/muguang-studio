@@ -3,13 +3,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  AudioLines, Clapperboard, FileText, Film, FolderOpen, Grid3x3, Image as ImageIcon, Images, Layers,
+  AudioLines, Clapperboard, FileText, Film, FolderOpen, Globe, Grid3x3, Image as ImageIcon, Images, Layers,
   Plus, Redo2, Save, Scan, Search, Trash2, Undo2, Upload, Workflow, X,
 } from 'lucide-react';
 import { Modal } from '../ui';
 
 export type FeatureKey =
-  | 't2i' | 'i2i' | 't2v' | 'i2v' | 'omniref'
+  | 't2i' | 'i2i' | 't2v' | 'i2v' | 'omniref' | 'panorama'
   | 'text' | 'image' | 'video' | 'audio' | 'upload' | 'assets' | 'templates'
   | 'layout' | 'fit' | 'grid' | 'undo' | 'redo' | 'clear' | 'new' | 'save';
 
@@ -34,8 +34,9 @@ const GROUPS: { label: string; items: FeatureItem[] }[] = [
       { key: 't2i', title: '文生图', desc: '用文字描述生成图片', icon: <ImageIcon size={18} />, tone: 'blue' },
       { key: 'i2i', title: '图生图', desc: '参考图片改写画面', icon: <Images size={18} />, tone: 'violet' },
       { key: 't2v', title: '文生视频', desc: '文字直接生成视频', icon: <Clapperboard size={18} />, tone: 'teal' },
-      { key: 'i2v', title: '图生视频', desc: '以图片作首帧生成视频', icon: <Film size={18} />, tone: 'amber' },
-      { key: 'omniref', title: '全能参考视频', desc: '图片、视频、音频混合参考', icon: <Layers size={18} />, tone: 'green' },
+  { key: 'i2v', title: '图生视频', desc: '以图片作首帧生成视频', icon: <Film size={18} />, tone: 'amber' },
+  { key: 'omniref', title: '全能参考视频', desc: '图片、视频、音频混合参考', icon: <Layers size={18} />, tone: 'green' },
+  { key: 'panorama', title: '全景图 360°', desc: '按最宽画幅生成可环视的全景图', icon: <Globe size={18} />, tone: 'teal' },
     ],
   },
   {

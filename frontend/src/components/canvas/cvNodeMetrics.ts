@@ -7,10 +7,22 @@ type Listener = () => void;
 const heights = new Map<string, number>();
 const listeners = new Set<Listener>();
 let version = 0;
+let notifyScheduled = false;
+
+function flushListeners(): void {
+  notifyScheduled = false;
+  // Snapshot: a listener may unsubscribe synchronously while we iterate.
+  for (const l of Array.from(listeners)) l();
+}
 
 function emit(): void {
   version += 1;
-  for (const l of listeners) l();
+  // ResizeObserver + per-node layout effects report in bursts (N reports on mount, several per drag frame).
+  // Coalesce subscriber wake-ups into one microtask so every consumer (CvEdges, CvGroupFrame) re-renders
+  // at most once per burst, still before the browser paints.
+  if (notifyScheduled) return;
+  notifyScheduled = true;
+  queueMicrotask(flushListeners);
 }
 
 export function reportNodeHeight(id: string, height: number): void {

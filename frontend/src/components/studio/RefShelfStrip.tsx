@@ -1,6 +1,6 @@
 // language: TypeScript (React TSX), file: frontend/src/components/studio/RefShelfStrip.tsx
-// Compact 参考素材 strip for StudioPage: 46px rounded thumbnails, click → lightbox,
-// hover × → remove, "+" add menu (upload / asset picker), "+N" overflow popover.
+// Compact 参考素材 shelf for StudioPage: responsive square tiles (grid auto-fill, ≥104px),
+// click → lightbox, hover × → remove, "+" add menu (upload / asset picker), "+N" overflow popover.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import { Image as ImageIcon, Images, Plus, UploadCloud, X } from 'lucide-react';
 import type { AssetRef } from '../../types';
@@ -135,7 +135,7 @@ export function RefShelfStrip({ refs, uploading = false, onOpen, onRemove, onUpl
               aria-label={`放大查看 ${ref.name}`}
               title={`${ref.name} · 点击放大查看`}
             >
-              <RefMedia item={ref} iconSize={18}/>
+              <RefMedia item={ref} iconSize={30}/>
             </button>
             <button
               type="button"
@@ -144,7 +144,7 @@ export function RefShelfStrip({ refs, uploading = false, onOpen, onRemove, onUpl
               aria-label={`移除 ${ref.name}`}
               title="移除"
             >
-              <X size={11}/>
+              <X size={13}/>
             </button>
           </div>
         );
@@ -161,7 +161,7 @@ export function RefShelfStrip({ refs, uploading = false, onOpen, onRemove, onUpl
           aria-label="添加参考素材"
           title="添加参考素材"
         >
-          {uploading ? <Spinner size={18}/> : <Plus size={18}/>}
+          {uploading ? <Spinner size={30}/> : <Plus size={28}/>}
         </button>
         {menuOpen && (
           <div
@@ -214,7 +214,7 @@ export function RefShelfStrip({ refs, uploading = false, onOpen, onRemove, onUpl
                       title={`${ref.name} · 点击放大查看`}
                     >
                       <span className={`ref-more-thumb type-${ref.mediaType || 'image'}`}>
-                        <RefMedia item={ref} iconSize={15}/>
+                        <RefMedia item={ref} iconSize={20}/>
                       </span>
                       <span className="ref-more-text"><strong>{ref.name}</strong><small>{typeLabel(ref)}</small></span>
                     </button>

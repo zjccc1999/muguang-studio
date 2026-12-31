@@ -699,6 +699,17 @@
   from { opacity: 0; transform: translateY(-50%) translateX(-6px) scale(.98); }
   to { opacity: 1; transform: translateY(-50%) translateX(0) scale(1); }
 }
+/* Quick-add variant: pinned at the double-click point in viewport coordinates (portalled to body). */
+.cvh-addnode-floating {
+  position: fixed;
+  transform: none;
+  z-index: 600;
+  animation: cvh-add-float-in .16s cubic-bezier(.2, .8, .3, 1);
+}
+@keyframes cvh-add-float-in {
+  from { opacity: 0; transform: translateY(6px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
 .cvh-addnode-head {
   display: flex;
   align-items: center;
@@ -782,6 +793,8 @@
   font-family: var(--cvh-font);
   line-height: 1.2;
 }
+
+.cvh-zoombar.has-extras { width: 429px; }
 
 .cvh-zb-btn {
   width: 32px;

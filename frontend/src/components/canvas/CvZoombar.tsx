@@ -1,7 +1,7 @@
 // language: TypeScript, file: frontend/src/components/canvas/CvZoombar.tsx
 // Bottom-left chrome bar: undo/redo, grid toggle, fit view, and zoom controls driven entirely by props.
 import type { CSSProperties } from 'react';
-import { Grid3x3, Minus, Plus, Redo2, Scan, Undo2 } from 'lucide-react';
+import { Grid3x3, Keyboard, Map as MapIcon, Minus, Plus, Redo2, Scan, Undo2 } from 'lucide-react';
 import '../../styles/canvas-chrome.css';
 
 export interface CvZoombarProps {
@@ -18,12 +18,16 @@ export interface CvZoombarProps {
   onZoomIn(): void;
   onZoomTo(z: number): void;
   onFit(): void;
+  minimapOn?: boolean;
+  onToggleMinimap?: () => void;
+  onHelp?: () => void;
 }
 
 export default function CvZoombar(props: CvZoombarProps) {
   const {
     canUndo, canRedo, onUndo, onRedo, showGrid, onToggleGrid,
     zoom, minZoom, maxZoom, onZoomOut, onZoomIn, onZoomTo, onFit,
+    minimapOn, onToggleMinimap, onHelp,
   } = props;
 
   const lo = Number.isFinite(minZoom) && minZoom > 0 ? minZoom : 0.2;
@@ -38,7 +42,7 @@ export default function CvZoombar(props: CvZoombarProps) {
   const resetTo = Math.min(hi, Math.max(lo, 1));
 
   return (
-    <div className="cvh-zoombar" role="group" aria-label="视图缩放">
+    <div className={`cvh-zoombar${onToggleMinimap || onHelp ? ' has-extras' : ''}`} role="group" aria-label="视图缩放">
       <button type="button" className="cvh-zb-btn" onClick={onUndo} disabled={!canUndo} title="撤销 (Ctrl+Z)" aria-label="撤销">
         <Undo2 size={16} />
       </button>
@@ -61,6 +65,18 @@ export default function CvZoombar(props: CvZoombarProps) {
       <button type="button" className="cvh-zb-btn" onClick={onFit} title="适配视图" aria-label="适配视图">
         <Scan size={16} />
       </button>
+      {onToggleMinimap && (
+        <button
+          type="button"
+          className={`cvh-zb-btn${minimapOn ? ' is-active' : ''}`}
+          onClick={onToggleMinimap}
+          title={minimapOn ? '隐藏小地图' : '显示小地图'}
+          aria-label={minimapOn ? '隐藏小地图' : '显示小地图'}
+          aria-pressed={!!minimapOn}
+        >
+          <MapIcon size={16} />
+        </button>
+      )}
 
       <span className="cvh-zb-div" aria-hidden="true" />
 
@@ -91,6 +107,14 @@ export default function CvZoombar(props: CvZoombarProps) {
       <button type="button" className="cvh-zb-step" onClick={onZoomIn} disabled={atMax} title="放大" aria-label="放大">
         <Plus size={15} />
       </button>
+      {onHelp && (
+        <>
+          <span className="cvh-zb-div" aria-hidden="true" />
+          <button type="button" className="cvh-zb-btn" onClick={onHelp} title="快捷键 (?)" aria-label="快捷键帮助">
+            <Keyboard size={16} />
+          </button>
+        </>
+      )}
     </div>
   );
 }

@@ -2,26 +2,28 @@
    Loaded from StudioPage.tsx. Overrides of studio.css rules use the .studio-page
    prefix so they win regardless of stylesheet order. */
 
-/* ---------- 素材与参考: compact thumbnail strip (RefShelfStrip) ---------- */
-.ref-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.ref-thumb { position: relative; width: 46px; height: 46px; flex-shrink: 0; }
+/* ---------- 素材与参考: thumbnail grid (RefShelfStrip) ----------
+   Tiles fill the card width: auto-fill columns, 104px minimum, square with a 16px radius.
+   Typical rendered tile is ~110-130px (was a fixed 46px strip). */
+.ref-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 12px; align-items: start; }
+.ref-thumb { position: relative; aspect-ratio: 1 / 1; min-width: 0; }
 .ref-thumb-open {
-  width: 46px; height: 46px; padding: 0; border-radius: 12px; overflow: hidden;
+  width: 100%; height: 100%; padding: 0; border-radius: 16px; overflow: hidden;
   display: flex; align-items: center; justify-content: center;
   background: #f1f4fa; border: 1px solid #e3e9f6; color: #6b7a99; cursor: zoom-in;
-  transition: border-color .16s, box-shadow .16s;
+  transition: border-color .16s, box-shadow .16s, transform .16s;
 }
 .ref-thumb-open img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.ref-thumb-open:hover { border-color: #a9b9ee; box-shadow: 0 2px 8px rgba(52, 87, 245, .14); }
+.ref-thumb-open:hover { border-color: #a9b9ee; box-shadow: 0 6px 18px rgba(52, 87, 245, .16); transform: translateY(-1px); }
 .ref-thumb-open:focus-visible { outline: none; border-color: #849cff; box-shadow: 0 0 0 3px rgba(52, 87, 245, .16); }
 .ref-thumb.type-video .ref-thumb-open { background: #232b3d; border-color: #2c3750; color: #c7d4f5; }
 .ref-thumb.type-video .ref-thumb-open:hover { border-color: #6f8cff; }
 .ref-thumb.type-audio .ref-thumb-open { background: #fff4e3; border-color: #f3cf9b; color: #b26a12; }
-.ref-thumb.type-audio .ref-thumb-open:hover { border-color: #eab56a; box-shadow: 0 4px 12px rgba(178, 106, 18, .18); }
+.ref-thumb.type-audio .ref-thumb-open:hover { border-color: #eab56a; box-shadow: 0 6px 18px rgba(178, 106, 18, .18); }
 .ref-thumb-remove {
-  position: absolute; top: -5px; right: -5px; z-index: 2;
-  width: 18px; height: 18px; padding: 0; border-radius: 50%;
-  border: 1.5px solid #fff; background: rgba(15, 23, 42, .72); color: #fff;
+  position: absolute; top: -7px; right: -7px; z-index: 2;
+  width: 24px; height: 24px; padding: 0; border-radius: 50%;
+  border: 2px solid #fff; background: rgba(15, 23, 42, .72); color: #fff;
   display: flex; align-items: center; justify-content: center; cursor: pointer;
   opacity: 0; transform: scale(.85); transition: opacity .14s, transform .14s, background .14s;
 }
@@ -29,9 +31,9 @@
 .ref-thumb-remove:hover { background: #d64545; }
 .ref-thumb-remove:focus-visible { outline: 2px solid #849cff; outline-offset: 1px; }
 
-.ref-add-wrap { position: relative; width: 46px; height: 46px; flex-shrink: 0; }
+.ref-add-wrap { position: relative; aspect-ratio: 1 / 1; min-width: 0; }
 .ref-add {
-  width: 46px; height: 46px; padding: 0; border-radius: 12px;
+  width: 100%; height: 100%; padding: 0; border-radius: 16px;
   border: 1.5px dashed #b9c6e6; background: #f8faff; color: #5a6c93;
   display: flex; align-items: center; justify-content: center; cursor: pointer;
   transition: border-color .16s, color .16s, background .16s, box-shadow .16s;
@@ -55,18 +57,18 @@
 .ref-strip-menu button small { margin-left: auto; padding-left: 14px; font-size: 10px; font-weight: 500; color: #8b96a9; }
 .ref-strip-menu button:disabled { opacity: .55; cursor: default; }
 
-.ref-more-wrap { position: relative; width: 46px; height: 46px; flex-shrink: 0; }
+.ref-more-wrap { position: relative; aspect-ratio: 1 / 1; min-width: 0; }
 .ref-more-chip {
-  width: 46px; height: 46px; padding: 0; border-radius: 12px;
+  width: 100%; height: 100%; padding: 0; border-radius: 16px;
   border: 1px solid #d9e2fb; background: #eef2ff; color: #3457f5;
-  font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums;
+  font-size: 22px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums;
   display: flex; align-items: center; justify-content: center; cursor: pointer;
   transition: background .16s, border-color .16s, box-shadow .16s;
 }
 .ref-more-chip:hover, .ref-more-chip[aria-expanded="true"] { background: #e2e9ff; border-color: #a9b9ee; box-shadow: 0 4px 12px rgba(52, 87, 245, .14); }
 .ref-more-chip:focus-visible { outline: 2px solid #849cff; outline-offset: 2px; }
 .ref-more-pop {
-  position: fixed; z-index: 96; width: 320px; max-height: 280px; overflow-y: auto; overscroll-behavior: contain;
+  position: fixed; z-index: 96; width: 360px; max-height: 340px; overflow-y: auto; overscroll-behavior: contain;
   padding: 8px; background: #fff; border: 1px solid #e3e9f6; border-radius: 14px;
   box-shadow: 0 18px 46px rgba(15, 25, 55, .18); animation: fadeUp .14s ease;
 }
@@ -75,10 +77,10 @@
 .ref-more-head span { font-size: 10.5px; color: #8b96a9; }
 .ref-more-row { display: flex; align-items: center; gap: 4px; border-radius: 10px; }
 .ref-more-row:hover { background: #f5f8ff; }
-.ref-more-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px; padding: 4px 6px; border: none; border-radius: 9px; background: transparent; cursor: zoom-in; text-align: left; }
+.ref-more-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 11px; padding: 6px 8px; border: none; border-radius: 9px; background: transparent; cursor: zoom-in; text-align: left; }
 .ref-more-open:focus-visible { outline: 2px solid #849cff; outline-offset: -2px; }
 .ref-more-thumb {
-  width: 32px; height: 32px; border-radius: 8px; overflow: hidden; flex-shrink: 0;
+  width: 44px; height: 44px; border-radius: 11px; overflow: hidden; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
   background: #f1f4fa; border: 1px solid #e3e9f6; color: #6b7a99;
 }
@@ -86,16 +88,17 @@
 .ref-more-thumb.type-video { background: #232b3d; border-color: #2c3750; color: #c7d4f5; }
 .ref-more-thumb.type-audio { background: #fff4e3; border-color: #f3cf9b; color: #b26a12; }
 .ref-more-text { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.ref-more-text strong { font-size: 12px; font-weight: 600; color: #1c2438; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
-.ref-more-text small { font-size: 10px; color: #8b96a9; }
-.ref-more-remove { width: 26px; height: 26px; padding: 0; flex-shrink: 0; border: none; border-radius: 7px; background: transparent; color: #98a4b8; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.ref-more-text strong { font-size: 13px; font-weight: 600; color: #1c2438; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 230px; }
+.ref-more-text small { font-size: 11px; color: #8b96a9; }
+.ref-more-remove { width: 30px; height: 30px; padding: 0; flex-shrink: 0; border: none; border-radius: 8px; background: transparent; color: #98a4b8; display: flex; align-items: center; justify-content: center; cursor: pointer; }
 .ref-more-remove:hover { background: #feecec; color: #d64545; }
 .ref-more-remove:focus-visible { outline: 2px solid #849cff; outline-offset: 1px; }
 
 .ref-shelf-empty-compact {
-  display: inline-flex; align-items: center; gap: 6px; height: 34px; max-width: 100%;
-  padding: 0 12px; border-radius: 999px; border: 1px dashed #cdd8ef; background: #f8faff;
-  color: #7c89a1; font-size: 11.5px; line-height: 1; white-space: nowrap;
+  grid-column: span 3; align-self: center; justify-self: start;
+  display: inline-flex; align-items: center; gap: 7px; height: 40px; max-width: 100%;
+  padding: 0 14px; border-radius: 999px; border: 1px dashed #cdd8ef; background: #f8faff;
+  color: #7c89a1; font-size: 12.5px; line-height: 1; white-space: nowrap;
 }
 .ref-shelf-empty-compact svg { flex-shrink: 0; color: #93a4c6; }
 .ref-shelf-empty-compact span { overflow: hidden; text-overflow: ellipsis; }

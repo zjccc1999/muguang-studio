@@ -3,8 +3,9 @@
 // thumbnails (own + upstream edge materials) with hover previews, @ mentions, model/params, submit.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  ArrowUp, AudioLines, Film, Image as ImageIcon, Plus, X,
+  ArrowUp, AudioLines, Film, Globe, Image as ImageIcon, Maximize2, Plus, X,
 } from 'lucide-react';
 import { RefPreviewPopup } from '../RefPreview';
 import type { PreviewHover } from '../RefPreview';
@@ -72,6 +73,7 @@ export default function CvComposer(props: CvComposerProps) {
     onAddSelectedNode, onOpenAssetPick, onUploadFiles, modeLocked = false, upstream = NO_REFS,
   } = props;
   const { mode, prompt, refs } = composer;
+  const pano = mode === 'image' && composer.panorama === true;
   const taRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const addWrapRef = useRef<HTMLDivElement>(null);
@@ -81,6 +83,9 @@ export default function CvComposer(props: CvComposerProps) {
   const [caret, setCaret] = useState(0);
   const [mentionMuted, setMentionMuted] = useState(false);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+  const [overflowing, setOverflowing] = useState(false);
+  const expandRef = useRef<HTMLTextAreaElement>(null);
 
   // ----- models -----
   const list = useMemo(() => flatModels(channels, mode), [channels, mode]);
@@ -127,7 +132,11 @@ export default function CvComposer(props: CvComposerProps) {
     const el = taRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 196)}px`;
+    const full = el.scrollHeight;
+    el.style.height = `${Math.min(full, 196)}px`;
+    // Only offer 展开 when the prompt really is clipped by the inline height cap.
+    const next = full > 198;
+    setOverflowing((prev) => (prev === next ? prev : next));
   }, [prompt]);
 
   const lastFocus = useRef(0);
@@ -142,6 +151,22 @@ export default function CvComposer(props: CvComposerProps) {
       }
     }
   }, [focusSignal]);
+
+  // ----- expanded editor modal: Esc closes, full prompt scrolled to the top -----
+  useEffect(() => {
+    if (!expanded) return;
+    const el = expandRef.current;
+    if (el) {
+      el.focus({ preventScroll: true });
+      try { el.setSelectionRange(0, 0); } catch { /* not focusable yet */ }
+      el.scrollTop = 0;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.stopPropagation(); setExpanded(false); }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [expanded]);
 
   // ----- add-ref menu outside click -----
   useEffect(() => {
@@ -216,6 +241,7 @@ export default function CvComposer(props: CvComposerProps) {
   };
 
   const onTextKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (showMention) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -386,6 +412,17 @@ export default function CvComposer(props: CvComposerProps) {
         </div>
 
         <span className="cv-composer-tip">输入 @ 可引用素材</span>
+        {mode === 'image' && (
+          <button
+            type="button"
+            className={`cv-pano-toggle${pano ? ' is-on' : ''}`}
+            aria-pressed={pano}
+            title="全景 360°：按模型支持的最宽画幅生成环视全景图"
+            onClick={() => onChange({ panorama: !pano })}
+          >
+            <Globe size={13} /><span>全景</span>
+          </button>
+        )}
         <input
           ref={fileRef}
           type="file"
@@ -397,21 +434,34 @@ export default function CvComposer(props: CvComposerProps) {
       </div>
 
       {/* Row 2: prompt */}
-      <textarea
-        ref={taRef}
-        className="cv-composer-input"
-        value={prompt}
-        rows={2}
-        maxLength={MAX_PROMPT_LEN}
-        spellCheck={false}
-        placeholder={mode === 'image' ? '描述你想要生成的画面…' : '描述镜头：主体、动作、场景、光线与运镜…'}
-        onChange={(e) => { onChange({ prompt: e.target.value }); syncCaret(e.target); }}
-        onSelect={(e) => syncCaret(e.currentTarget)}
-        onClick={(e) => syncCaret(e.currentTarget)}
-        onKeyDown={onTextKeyDown}
-        onBlur={() => { window.setTimeout(() => setMentionMuted(true), 120); }}
-        aria-label={mode === 'image' ? '图片生成提示词' : '视频生成提示词'}
-      />
+      <div className="cv-composer-textwrap">
+        <textarea
+          ref={taRef}
+          className="cv-composer-input"
+          value={prompt}
+          rows={2}
+          maxLength={MAX_PROMPT_LEN}
+          spellCheck={false}
+          placeholder={mode === 'image' ? (pano ? '描述全景画面：环绕四周的景物、光线与气氛…' : '描述你想要生成的画面…') : '描述镜头：主体、动作、场景、光线与运镜…'}
+          onChange={(e) => { onChange({ prompt: e.target.value }); syncCaret(e.target); }}
+          onSelect={(e) => syncCaret(e.currentTarget)}
+          onClick={(e) => syncCaret(e.currentTarget)}
+          onKeyDown={onTextKeyDown}
+          onBlur={() => { window.setTimeout(() => setMentionMuted(true), 120); }}
+          aria-label={mode === 'image' ? '图片生成提示词' : '视频生成提示词'}
+        />
+        {(overflowing || prompt.length > 0) && (
+          <button
+            type="button"
+            className={`cv-composer-expand${overflowing ? ' is-overflow' : ''}`}
+            title="展开查看完整提示词"
+            aria-label="展开提示词"
+            onClick={() => setExpanded(true)}
+          >
+            <Maximize2 size={12} /><span>展开</span>
+          </button>
+        )}
+      </div>
 
       {hint && <div className="cv-composer-hint">{hint}</div>}
 
@@ -443,7 +493,7 @@ export default function CvComposer(props: CvComposerProps) {
           value={composer.ratio || null}
           onChange={(v) => onChange({ ratio: String(v) })}
           options={ratioOptions}
-          disabled={!model}
+          disabled={!model || pano}
           ariaLabel="画面比例"
           emptyText="暂无比例"
           menuClassName="cv-pop"
@@ -485,6 +535,45 @@ export default function CvComposer(props: CvComposerProps) {
           {submitting ? <Spinner size={18} /> : <ArrowUp size={19} />}
         </button>
       </div>
+
+      {expanded && createPortal(
+        <div
+          className="cv-expand-overlay modal-overlay"
+          onPointerDown={(e) => { if (e.target === e.currentTarget) setExpanded(false); }}
+        >
+          <div className="cv-expand-modal" role="dialog" aria-modal="true" aria-label="展开编辑提示词">
+            <div className="cv-expand-head">
+              <span className="cv-expand-title">{mode === 'image' ? '图片生成提示词' : '视频生成提示词'}</span>
+              <span className="cv-expand-count">{prompt.length} / {MAX_PROMPT_LEN}</span>
+              <button type="button" className="cv-expand-close" title="收起 (Esc)" aria-label="收起" onClick={() => setExpanded(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <textarea
+              ref={expandRef}
+              className="cv-expand-input"
+              value={prompt}
+              maxLength={MAX_PROMPT_LEN}
+              spellCheck={false}
+              placeholder={mode === 'image' ? '描述你想要生成的画面…' : '描述镜头：主体、动作、场景、光线与运镜…'}
+              onChange={(e) => onChange({ prompt: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  if (check.canSubmit && !submitting) { setExpanded(false); onSubmit(); }
+                }
+              }}
+              aria-label={mode === 'image' ? '图片生成提示词（展开）' : '视频生成提示词（展开）'}
+            />
+            <div className="cv-expand-foot">
+              <span className="cv-expand-tip">Esc 收起 · Ctrl / ⌘ + Enter {check.canSubmit && !submitting ? '生成' : '提交'}</span>
+              <button type="button" className="cv-expand-done" onClick={() => setExpanded(false)}>完成</button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
 
       {hover && (
         <RefPreviewPopup hover={hover} onEnter={cancelClose} onLeave={scheduleClose} />
