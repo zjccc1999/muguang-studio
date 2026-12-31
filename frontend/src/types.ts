@@ -29,6 +29,18 @@ export interface VideoModel {
   modes: string[];
   supportsAudio: boolean;
   pricePerSecond: number;
+  /** Per-resolution CNY per-second overrides (keys upper-case, e.g. "720P"). Falls back to pricePerSecond. */
+  pricePerSecondByResolution?: Record<string, number>;
+  /** Flat CNY per second when a generation includes a reference video (视频参考档). Absent = same as pricePerSecond. */
+  pricePerSecondWithVideoRef?: number;
+  /** Per-resolution CNY per-second overrides for generations that include a reference video. Falls back to pricePerSecondWithVideoRef. */
+  pricePerSecondByResolutionWithVideoRef?: Record<string, number>;
+  /** "video" = one flat CNY price per generated video (按条, duration-independent); otherwise per second. */
+  billingUnit?: 'second' | 'video' | string;
+  /** Flat CNY price per generated video when billingUnit is "video". */
+  pricePerVideo?: number;
+  /** Per-resolution CNY per-video overrides (keys upper-case). Falls back to pricePerVideo. */
+  pricePerVideoByResolution?: Record<string, number>;
   supportsEdit?: boolean;
   maxRefs?: number;
   outputFormats?: string[];
@@ -94,6 +106,8 @@ export interface AssetRef {
   thumbPath?: string;
   mime?: string;
   size?: number;
+  width?: number | null;
+  height?: number | null;
   slot?: 'first' | 'last';
   color?: string;
 }

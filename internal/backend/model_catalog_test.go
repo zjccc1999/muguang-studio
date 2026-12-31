@@ -143,7 +143,7 @@ func TestModelCatalogFreshSeedIncludesZhenzhenV2Models(t *testing.T) {
 	standardRatios := []string{"9:16", "16:9", "1:1", "4:3", "3:4", "21:9", "自适应"}
 	videoWants := []videoWant{
 		{"seedance-2.0-discount-multi", "seedance-2.0-discount-multi", []string{"omniref"}, []string{"480P", "720P", "1080P", "2K", "4K"}, []int{4, 5, 6, 8, 10, 12, 15}, 0.28, 15, standardRatios, true},
-		{"seedance-2.5-discount-multi", "seedance-2.5-discount-multi", []string{"omniref"}, []string{"480P", "720P"}, []int{4, 5, 6, 8, 10, 12, 15, 20, 25, 30}, 0.40, 30, standardRatios, true},
+		{"seedance-2.5-discount-multi", "seedance-2.5-discount-multi", []string{"omniref"}, []string{"480P", "720P", "1080P", "2K", "4K"}, []int{4, 5, 6, 8, 10, 12, 15, 20, 25, 30}, 0.428571, 30, standardRatios, true},
 		{"seedance-2.6-flash-multi", "seedance-2.6-flash-multi", []string{"omniref"}, []string{"720P", "1080P"}, []int{4, 5, 6, 8, 10, 12, 15, 20, 25, 30}, 0.97, 30, standardRatios, true},
 		{"seedance-2.6-standard-multi", "seedance-2.6-standard-multi", []string{"omniref"}, []string{"720P", "1080P", "4K"}, []int{4, 5, 6, 8, 10, 12, 15, 20, 25, 30}, 0.45, 30, standardRatios, true},
 		{"zhenzhen-video-muse", "zhenzhen-video-muse", []string{"omniref", "text"}, []string{"720P"}, []int{4, 5, 6, 8, 10}, 0.10, 10, []string{"9:16", "16:9", "1:1", "4:3", "3:4", "3:2", "2:3", "自适应"}, true},
@@ -174,7 +174,20 @@ func TestModelCatalogFreshSeedIncludesZhenzhenV2Models(t *testing.T) {
 				t.Fatalf("%s durations = %v, want %v", want.key, durations, want.durations)
 			}
 		}
-		if got := toFloat(m["pricePerSecond"], -1); got != want.pricePerSecond {
+		if rate, ok := seedVideoRateFor(want.key); ok {
+			if got := toFloat(m["pricePerSecond"], -1); got != rate.base {
+				t.Fatalf("%s pricePerSecond = %v, want %v", want.key, got, rate.base)
+			}
+			byRes := provMap(m["pricePerSecondByResolution"])
+			if len(byRes) != len(rate.byRes) {
+				t.Fatalf("%s pricePerSecondByResolution = %v, want %v", want.key, byRes, rate.byRes)
+			}
+			for res, wantRate := range rate.byRes {
+				if got := toFloat(byRes[res], -1); got != wantRate {
+					t.Fatalf("%s pricePerSecondByResolution[%s] = %v, want %v", want.key, res, got, wantRate)
+				}
+			}
+		} else if got := toFloat(m["pricePerSecond"], -1); got != want.pricePerSecond {
 			t.Fatalf("%s pricePerSecond = %v, want %v", want.key, got, want.pricePerSecond)
 		}
 		if !toBool(m["supportsAudio"]) {

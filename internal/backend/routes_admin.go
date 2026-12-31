@@ -668,67 +668,25 @@ func (a *App) adminSyncDefaultChannelLocked() any {
 
 func (a *App) adminChannelInput(body map[string]any, existing Row) (adminChannelInput, *adminHTTPError) {
 	var out adminChannelInput
-	provider := "seedance"
-	if existing != nil {
-		provider = str(existing, "provider")
-	}
-	if v, ok := body["provider"]; ok && v != nil {
-		provider = adminJSString(v)
-	}
+	provider := adminInputField(body, "provider", existing, "provider", "seedance", str, adminJSString)
 	if !adminContains(adminProviders, provider) {
 		return out, adminErr(400, "不支持的渠道协议")
 	}
-	name := ""
-	if existing != nil {
-		name = str(existing, "name")
-	}
-	if v, ok := body["name"]; ok && v != nil {
-		name = adminJSString(v)
-	}
-	name = strings.TrimSpace(name)
+	name := strings.TrimSpace(adminInputField(body, "name", existing, "name", "", str, adminJSString))
 	if n := adminRuneLen(name); n < 1 || n > 40 {
 		return out, adminErr(400, "渠道名称需为 1–40 个字符")
 	}
-	baseURL := ""
-	if existing != nil {
-		baseURL = str(existing, "base_url")
-	}
-	if v, ok := body["baseUrl"]; ok && v != nil {
-		baseURL = adminJSString(v)
-	}
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	baseURL := strings.TrimRight(strings.TrimSpace(adminInputField(body, "baseUrl", existing, "base_url", "", str, adminJSString)), "/")
 	if provider != "demo" && !adminHTTPURLRe.MatchString(baseURL) {
 		return out, adminErr(400, "Base URL 需以 http:// 或 https:// 开头")
 	}
 
-	var modelsInput any
-	if v, ok := body["models"]; ok && v != nil {
-		modelsInput = v
-	} else if existing != nil {
-		modelsInput = jsonValue(str(existing, "models_json"), []any{})
-	} else {
-		modelsInput = []any{}
-	}
-	models, mErr := adminNormalizeModels(modelsInput)
+	models, mErr := adminNormalizeModels(adminJSONField(body, "models", existing, "models_json", []any{}))
 	if mErr != nil {
 		return out, mErr
 	}
 
-	enabled := 1
-	if existing != nil {
-		if rowBool(existing, "enabled") {
-			enabled = 1
-		} else {
-			enabled = 0
-		}
-	}
-	if v, ok := body["enabled"]; ok {
-		if adminTruthy(v) {
-			enabled = 1
-		} else {
-			enabled = 0
-		}
-	}
+	enabled := adminInputEnabled(body, existing)
 
 	priority := 10
 	if existing != nil {
@@ -738,41 +696,10 @@ func (a *App) adminChannelInput(body map[string]any, existing Row) (adminChannel
 		priority = adminIntJS(v, 10)
 	}
 
-	concurrency := 2
-	if existing != nil {
-		concurrency = int(rowInt(existing, "concurrency_limit"))
-	}
-	if v, ok := body["concurrencyLimit"]; ok && v != nil {
-		concurrency = adminIntJS(v, 2)
-	}
-	concurrency = adminClampInt(concurrency, 1, 20)
-
-	timeout := 1800
-	if existing != nil {
-		timeout = int(rowInt(existing, "timeout_seconds"))
-	}
-	if v, ok := body["timeoutSeconds"]; ok && v != nil {
-		timeout = adminIntJS(v, 1800)
-	}
-	timeout = adminClampInt(timeout, 60, 86400)
-
-	proxyURL := ""
-	if existing != nil {
-		proxyURL = str(existing, "proxy_url")
-	}
-	if v, ok := body["proxyUrl"]; ok && v != nil {
-		proxyURL = adminJSString(v)
-	}
-	proxyURL = strings.TrimSpace(proxyURL)
-
-	notes := ""
-	if existing != nil {
-		notes = str(existing, "notes")
-	}
-	if v, ok := body["notes"]; ok && v != nil {
-		notes = adminJSString(v)
-	}
-	notes = truncateRunes(strings.TrimSpace(notes), 800)
+	concurrency := adminClampInt(adminInputField(body, "concurrencyLimit", existing, "concurrency_limit", 2, adminRowInt, func(v any) int { return adminIntJS(v, 2) }), 1, 20)
+	timeout := adminClampInt(adminInputField(body, "timeoutSeconds", existing, "timeout_seconds", 1800, adminRowInt, func(v any) int { return adminIntJS(v, 1800) }), 60, 86400)
+	proxyURL := strings.TrimSpace(adminInputField(body, "proxyUrl", existing, "proxy_url", "", str, adminJSString))
+	notes := truncateRunes(strings.TrimSpace(adminInputField(body, "notes", existing, "notes", "", str, adminJSString)), 800)
 
 	out = adminChannelInput{
 		name: name, provider: provider, baseURL: "", modelsJSON: jsonText(models),
@@ -820,34 +747,8 @@ func adminNormalizeModels(input any) ([]map[string]any, *adminHTTPError) {
 		}
 		description := strings.TrimSpace(adminOrEmpty(m["description"]))
 		if kind == "image" {
-			resolutions := []string{}
-			if rawList, okList := adminStringList(m["resolutions"]); okList {
-				for _, r := range rawList {
-					upper := strings.ToUpper(r)
-					if adminContains(adminImageRes, upper) {
-						resolutions = append(resolutions, upper)
-					}
-				}
-			}
-			resolutions = adminUniqueStrings(resolutions)
-			if len(resolutions) == 0 {
-				resolutions = []string{"1K"}
-			}
-			ratios := []string{}
-			if rawList, okList := adminStringList(m["ratios"]); okList {
-				for _, r := range rawList {
-					if r == "自适应" {
-						r = "auto"
-					}
-					if adminContains(adminImageRatios, r) {
-						ratios = append(ratios, r)
-					}
-				}
-			}
-			ratios = adminUniqueStrings(ratios)
-			if len(ratios) == 0 {
-				ratios = []string{"1:1"}
-			}
+			resolutions := adminFilterChoices(m["resolutions"], adminImageRes, []string{"1K"}, true, nil)
+			ratios := adminFilterChoices(m["ratios"], adminImageRatios, []string{"1:1"}, false, map[string]string{"自适应": "auto"})
 			outputFormats := []string{}
 			rawFormats, hasFormats := adminStringList(m["outputFormats"])
 			if !hasFormats {
@@ -932,56 +833,117 @@ func adminNormalizeModels(input any) ([]map[string]any, *adminHTTPError) {
 		if len(durations) == 0 {
 			durations = []int{5, 10}
 		}
-		resolutions := []string{}
-		if rawList, okList := adminStringList(m["resolutions"]); okList {
-			for _, r := range rawList {
-				upper := strings.ToUpper(r)
-				if adminContains(adminResolutions, upper) {
-					resolutions = append(resolutions, upper)
-				}
-			}
-		}
-		resolutions = adminUniqueStrings(resolutions)
-		if len(resolutions) == 0 {
-			resolutions = []string{"720P"}
-		}
-		ratios := []string{}
-		if rawList, okList := adminStringList(m["ratios"]); okList {
-			for _, r := range rawList {
-				if adminContains(adminRatios, r) {
-					ratios = append(ratios, r)
-				}
-			}
-		}
-		ratios = adminUniqueStrings(ratios)
-		if len(ratios) == 0 {
-			ratios = []string{"9:16", "16:9", "自适应"}
-		}
-		modes := []string{}
-		if rawList, okList := adminStringList(m["modes"]); okList {
-			for _, mode := range rawList {
-				if adminContains(adminModes, mode) {
-					modes = append(modes, mode)
-				}
-			}
-		}
-		modes = adminUniqueStrings(modes)
-		if len(modes) == 0 {
-			modes = []string{"text"}
-		}
+		resolutions := adminFilterChoices(m["resolutions"], adminResolutions, []string{"720P"}, true, nil)
+		ratios := adminFilterChoices(m["ratios"], adminRatios, []string{"9:16", "16:9", "自适应"}, false, nil)
+		modes := adminFilterChoices(m["modes"], adminModes, []string{"text"}, false, nil)
 		supportsAudio := true
 		if b, isBool := m["supportsAudio"].(bool); isBool && !b {
 			supportsAudio = false
+		}
+		billingUnit := "second"
+		if v, isStr := m["billingUnit"].(string); isStr {
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "video", "generation":
+				billingUnit = "video"
+			}
+		}
+		if billingUnit == "video" {
+			rawVideoPrice := adminNumberJS(m["pricePerVideo"], 0)
+			if math.IsNaN(rawVideoPrice) || math.IsInf(rawVideoPrice, 0) || rawVideoPrice < 0 || rawVideoPrice > adminMaxVideoRate {
+				return nil, adminErr(400, "视频模型每条价格必须在 0–1000000 之间")
+			}
+			videoPriceByResolution := map[string]any{}
+			if byRes := adminMapOf(m["pricePerVideoByResolution"]); byRes != nil {
+				for _, r := range resolutions {
+					upper := strings.ToUpper(r)
+					for k, rawPrice := range byRes {
+						if strings.ToUpper(strings.TrimSpace(k)) != upper {
+							continue
+						}
+						v := adminNumberJS(rawPrice, rawVideoPrice)
+						if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > adminMaxVideoRate {
+							return nil, adminErr(400, "视频模型每条价格必须在 0–1000000 之间")
+						}
+						videoPriceByResolution[upper] = v
+						break
+					}
+				}
+			}
+			videoModel := map[string]any{
+				"kind": "video", "key": key, "id": id, "name": name, "description": description,
+				"durations": durations, "resolutions": resolutions, "ratios": ratios, "modes": modes,
+				"supportsAudio": supportsAudio, "billingUnit": "video", "pricePerSecond": float64(0), "pricePerVideo": rawVideoPrice,
+			}
+			if len(videoPriceByResolution) > 0 {
+				videoModel["pricePerVideoByResolution"] = videoPriceByResolution
+			}
+			out = append(out, videoModel)
+			continue
 		}
 		rawVideoRate := adminNumberJS(m["pricePerSecond"], 0)
 		if math.IsNaN(rawVideoRate) || math.IsInf(rawVideoRate, 0) || rawVideoRate < 0 || rawVideoRate > adminMaxVideoRate {
 			return nil, adminErr(400, "视频模型每秒价格必须在 0–1000000 之间")
 		}
-		out = append(out, map[string]any{
+		videoRateByResolution := map[string]any{}
+		if byRes := adminMapOf(m["pricePerSecondByResolution"]); byRes != nil {
+			for _, r := range resolutions {
+				upper := strings.ToUpper(r)
+				for k, rawRate := range byRes {
+					if strings.ToUpper(strings.TrimSpace(k)) != upper {
+						continue
+					}
+					v := adminNumberJS(rawRate, rawVideoRate)
+					if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > adminMaxVideoRate {
+						return nil, adminErr(400, "视频模型每秒价格必须在 0–1000000 之间")
+					}
+					videoRateByResolution[upper] = v
+					break
+				}
+			}
+		}
+		videoModel := map[string]any{
 			"kind": "video", "key": key, "id": id, "name": name, "description": description,
 			"durations": durations, "resolutions": resolutions, "ratios": ratios, "modes": modes,
 			"supportsAudio": supportsAudio, "pricePerSecond": rawVideoRate,
-		})
+		}
+		if len(videoRateByResolution) > 0 {
+			videoModel["pricePerSecondByResolution"] = videoRateByResolution
+		}
+		// 参考视频档：仅当请求显式给出 pricePerSecondWithVideoRef 时写入；留空/缺省即不启用。
+		if rawRef, exists := m["pricePerSecondWithVideoRef"]; exists && rawRef != nil {
+			blankString := false
+			if s, isStr := rawRef.(string); isStr && strings.TrimSpace(s) == "" {
+				blankString = true
+			}
+			if !blankString {
+				refRate := adminNumberJS(rawRef, math.NaN())
+				if math.IsNaN(refRate) || math.IsInf(refRate, 0) || refRate < 0 || refRate > adminMaxVideoRate {
+					return nil, adminErr(400, "视频模型参考视频每秒价格必须在 0–1000000 之间")
+				}
+				refRateByResolution := map[string]any{}
+				if byRes := adminMapOf(m["pricePerSecondByResolutionWithVideoRef"]); byRes != nil {
+					for _, r := range resolutions {
+						upper := strings.ToUpper(r)
+						for k, rawPrice := range byRes {
+							if strings.ToUpper(strings.TrimSpace(k)) != upper {
+								continue
+							}
+							v := adminNumberJS(rawPrice, refRate)
+							if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > adminMaxVideoRate {
+								return nil, adminErr(400, "视频模型参考视频每秒价格必须在 0–1000000 之间")
+							}
+							refRateByResolution[upper] = v
+							break
+						}
+					}
+				}
+				videoModel["pricePerSecondWithVideoRef"] = refRate
+				if len(refRateByResolution) > 0 {
+					videoModel["pricePerSecondByResolutionWithVideoRef"] = refRateByResolution
+				}
+			}
+		}
+		out = append(out, videoModel)
 	}
 	return out, nil
 }
@@ -1541,12 +1503,9 @@ func (a *App) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 			a.fail(w, 400, "无效的角色")
 			return
 		}
-		if str(existing, "role") == "admin" && str(existing, "status") == "active" && role != "admin" {
-			countRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND status = 'active'")
-			if rowInt(countRow, "n") <= 1 {
-				a.fail(w, 400, "至少保留一个启用的管理员")
-				return
-			}
+		if role != "admin" && a.adminWouldRemoveLastAdmin(existing) {
+			a.fail(w, 400, "至少保留一个启用的管理员")
+			return
 		}
 		push("role", role)
 	}
@@ -1560,12 +1519,9 @@ func (a *App) adminUpdateUser(w http.ResponseWriter, r *http.Request) {
 			a.fail(w, 400, "不能停用当前登录的管理员账号")
 			return
 		}
-		if str(existing, "role") == "admin" && str(existing, "status") == "active" && status == "disabled" {
-			countRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM users WHERE role = 'admin' AND status = 'active'")
-			if rowInt(countRow, "n") <= 1 {
-				a.fail(w, 400, "至少保留一个启用的管理员")
-				return
-			}
+		if status == "disabled" && a.adminWouldRemoveLastAdmin(existing) {
+			a.fail(w, 400, "至少保留一个启用的管理员")
+			return
 		}
 		push("status", status)
 	}
@@ -2564,58 +2520,23 @@ func (a *App) adminSyncDefaultLlmChannelLocked() any {
 
 func (a *App) adminLlmInput(body map[string]any, existing Row) (adminLlmInput, *adminHTTPError) {
 	var out adminLlmInput
-	name := ""
-	if existing != nil {
-		name = str(existing, "name")
-	}
-	if v, ok := body["name"]; ok && v != nil {
-		name = adminJSString(v)
-	}
-	name = strings.TrimSpace(name)
+	name := strings.TrimSpace(adminInputField(body, "name", existing, "name", "", str, adminJSString))
 	if n := adminRuneLen(name); n < 1 || n > 50 {
 		return out, adminErr(400, "渠道名称需为 1–50 个字符")
 	}
-	protocol := "openai"
-	if existing != nil {
-		protocol = str(existing, "protocol")
-	}
-	if v, ok := body["protocol"]; ok && v != nil {
-		protocol = adminJSString(v)
-	}
+	protocol := adminInputField(body, "protocol", existing, "protocol", "openai", str, adminJSString)
 	if !adminContains(adminLLMProtocols, protocol) {
 		return out, adminErr(400, "不支持的大语言协议")
 	}
-	baseURL := ""
-	if existing != nil {
-		baseURL = str(existing, "base_url")
-	}
-	if v, ok := body["baseUrl"]; ok && v != nil {
-		baseURL = adminJSString(v)
-	}
-	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	baseURL := strings.TrimRight(strings.TrimSpace(adminInputField(body, "baseUrl", existing, "base_url", "", str, adminJSString)), "/")
 	if !adminHTTPURLRe.MatchString(baseURL) {
 		return out, adminErr(400, "Base URL 需以 http:// 或 https:// 开头")
 	}
-	var modelsInput any
-	if v, ok := body["models"]; ok && v != nil {
-		modelsInput = v
-	} else if existing != nil {
-		modelsInput = jsonValue(str(existing, "models_json"), []any{})
-	} else {
-		modelsInput = []any{}
-	}
-	models, mErr := adminNormalizeLlmModels(modelsInput)
+	models, mErr := adminNormalizeLlmModels(adminJSONField(body, "models", existing, "models_json", []any{}))
 	if mErr != nil {
 		return out, mErr
 	}
-	defaultModel := ""
-	if existing != nil {
-		defaultModel = str(existing, "default_model")
-	}
-	if v, ok := body["defaultModel"]; ok && v != nil {
-		defaultModel = adminJSString(v)
-	}
-	defaultModel = strings.TrimSpace(defaultModel)
+	defaultModel := strings.TrimSpace(adminInputField(body, "defaultModel", existing, "default_model", "", str, adminJSString))
 	foundModel := false
 	for _, m := range models {
 		if adminJSString(m["id"]) == defaultModel {
@@ -2627,68 +2548,17 @@ func (a *App) adminLlmInput(body map[string]any, existing Row) (adminLlmInput, *
 		defaultModel = adminJSString(models[0]["id"])
 	}
 
-	temperature := 0.7
-	if existing != nil {
-		temperature = rowFloat(existing, "temperature")
-	}
-	if v, ok := body["temperature"]; ok && v != nil {
-		temperature = adminNumberJS(v, 0.7)
-	}
-	temperature = adminClampFloat(temperature, 0, 2)
-
-	maxTokens := 32000
-	if existing != nil {
-		maxTokens = int(rowInt(existing, "max_tokens"))
-	}
-	if v, ok := body["maxTokens"]; ok && v != nil {
-		maxTokens = adminIntJS(v, 32000)
-	}
-	maxTokens = adminClampInt(maxTokens, 256, 128000)
-
-	effort := "low"
-	if existing != nil {
-		effort = str(existing, "reasoning_effort")
-	}
-	if v, ok := body["reasoningEffort"]; ok && v != nil {
-		effort = adminJSString(v)
-	}
+	temperature := adminClampFloat(adminInputField(body, "temperature", existing, "temperature", 0.7, rowFloat, func(v any) float64 { return adminNumberJS(v, 0.7) }), 0, 2)
+	maxTokens := adminClampInt(adminInputField(body, "maxTokens", existing, "max_tokens", 32000, adminRowInt, func(v any) int { return adminIntJS(v, 32000) }), 256, 128000)
+	effort := adminInputField(body, "reasoningEffort", existing, "reasoning_effort", "low", str, adminJSString)
 	reasoningEffort := "low"
 	if adminContains([]string{"off", "low", "medium", "high"}, effort) {
 		reasoningEffort = effort
 	}
 
-	timeout := 600
-	if existing != nil {
-		timeout = int(rowInt(existing, "timeout_seconds"))
-	}
-	if v, ok := body["timeoutSeconds"]; ok && v != nil {
-		timeout = adminIntJS(v, 600)
-	}
-	timeout = adminClampInt(timeout, 30, 3600)
-
-	enabled := 1
-	if existing != nil {
-		if rowBool(existing, "enabled") {
-			enabled = 1
-		} else {
-			enabled = 0
-		}
-	}
-	if v, ok := body["enabled"]; ok {
-		if adminTruthy(v) {
-			enabled = 1
-		} else {
-			enabled = 0
-		}
-	}
-	notes := ""
-	if existing != nil {
-		notes = str(existing, "notes")
-	}
-	if v, ok := body["notes"]; ok && v != nil {
-		notes = adminJSString(v)
-	}
-	notes = truncateRunes(strings.TrimSpace(notes), 800)
+	timeout := adminClampInt(adminInputField(body, "timeoutSeconds", existing, "timeout_seconds", 600, adminRowInt, func(v any) int { return adminIntJS(v, 600) }), 30, 3600)
+	enabled := adminInputEnabled(body, existing)
+	notes := truncateRunes(strings.TrimSpace(adminInputField(body, "notes", existing, "notes", "", str, adminJSString)), 800)
 	return adminLlmInput{
 		name: name, protocol: protocol, baseURL: baseURL, modelsJSON: jsonText(models), defaultModel: defaultModel,
 		enabled: enabled, temperature: temperature, maxTokens: maxTokens, reasoningEffort: reasoningEffort,
@@ -3152,133 +3022,45 @@ type adminSkillInput struct {
 
 func (a *App) adminNormalizeSkillInput(body map[string]any, existing Row) (adminSkillInput, *adminHTTPError) {
 	var out adminSkillInput
-	name := ""
-	if existing != nil {
-		name = str(existing, "name")
-	}
-	if v, ok := body["name"]; ok && v != nil {
-		name = adminJSString(v)
-	}
-	name = strings.TrimSpace(name)
+	name := strings.TrimSpace(adminInputField(body, "name", existing, "name", "", str, adminJSString))
 	if n := adminRuneLen(name); n < 1 || n > 50 {
 		return out, adminErr(400, "技能名称需为 1–50 个字符")
 	}
-	shortName := name
-	if existing != nil {
-		shortName = str(existing, "short_name")
-	}
-	if v, ok := body["shortName"]; ok && v != nil {
-		shortName = adminJSString(v)
-	}
-	shortName = truncateRunes(strings.TrimSpace(shortName), 16)
+	shortName := truncateRunes(strings.TrimSpace(adminInputField(body, "shortName", existing, "short_name", name, str, adminJSString)), 16)
 	if shortName == "" {
 		shortName = truncateRunes(name, 16)
 	}
-	description := ""
-	if existing != nil {
-		description = str(existing, "description")
-	}
-	if v, ok := body["description"]; ok && v != nil {
-		description = adminJSString(v)
-	}
-	description = truncateRunes(strings.TrimSpace(description), 300)
-	content := ""
-	if existing != nil {
-		content = str(existing, "content")
-	}
-	if v, ok := body["content"]; ok && v != nil {
-		content = adminJSString(v)
-	}
-	content = strings.TrimSpace(content)
+	description := truncateRunes(strings.TrimSpace(adminInputField(body, "description", existing, "description", "", str, adminJSString)), 300)
+	content := strings.TrimSpace(adminInputField(body, "content", existing, "content", "", str, adminJSString))
 	if n := adminRuneLen(content); n < 20 {
 		return out, adminErr(400, "技能规范内容至少需要 20 个字符")
 	}
 	if adminRuneLen(content) > 400000 {
 		return out, adminErr(400, "技能规范内容不能超过 400,000 个字符")
 	}
-	outputRaw := any(nil)
-	if existing != nil {
-		outputRaw = str(existing, "output_type")
-	}
-	if v, ok := body["outputType"]; ok && v != nil {
-		outputRaw = v
-	}
+	outputRaw := adminRawField(body, "outputType", existing, "output_type")
 	outputType := "image"
 	if s, isStr := outputRaw.(string); isStr && adminContains(adminSkillOutputs, s) {
 		outputType = s
 	}
-	toneRaw := any(nil)
-	if existing != nil {
-		toneRaw = str(existing, "tone")
-	}
-	if v, ok := body["tone"]; ok && v != nil {
-		toneRaw = v
-	}
+	toneRaw := adminRawField(body, "tone", existing, "tone")
 	tone := "cobalt"
 	if s, isStr := toneRaw.(string); isStr && adminContains(adminSkillTones, s) {
 		tone = s
 	}
-	var fieldsRaw any = []any{}
-	if v, ok := body["fields"]; ok && v != nil {
-		fieldsRaw = v
-	} else if existing != nil {
-		fieldsRaw = jsonValue(str(existing, "fields_json"), []any{})
-	}
-	fields := adminNormalizeSkillFields(fieldsRaw)
+	fields := adminNormalizeSkillFields(adminJSONField(body, "fields", existing, "fields_json", []any{}))
 
-	badge := "自定义技能"
-	if existing != nil {
-		badge = str(existing, "badge")
-	}
-	if v, ok := body["badge"]; ok && v != nil {
-		badge = adminJSString(v)
-	}
-	badge = truncateRunes(strings.TrimSpace(badge), 30)
+	badge := truncateRunes(strings.TrimSpace(adminInputField(body, "badge", existing, "badge", "自定义技能", str, adminJSString)), 30)
 	if badge == "" {
 		badge = "自定义技能"
 	}
-	taskLabel := "本次任务"
-	if existing != nil {
-		taskLabel = str(existing, "task_label")
-	}
-	if v, ok := body["taskLabel"]; ok && v != nil {
-		taskLabel = adminJSString(v)
-	}
-	taskLabel = truncateRunes(strings.TrimSpace(taskLabel), 40)
+	taskLabel := truncateRunes(strings.TrimSpace(adminInputField(body, "taskLabel", existing, "task_label", "本次任务", str, adminJSString)), 40)
 	if taskLabel == "" {
 		taskLabel = "本次任务"
 	}
-	taskPlaceholder := ""
-	if existing != nil {
-		taskPlaceholder = str(existing, "task_placeholder")
-	}
-	if v, ok := body["taskPlaceholder"]; ok && v != nil {
-		taskPlaceholder = adminJSString(v)
-	}
-	taskPlaceholder = truncateRunes(strings.TrimSpace(taskPlaceholder), 300)
-	defaultInstruction := ""
-	if existing != nil {
-		defaultInstruction = str(existing, "default_instruction")
-	}
-	if v, ok := body["defaultInstruction"]; ok && v != nil {
-		defaultInstruction = adminJSString(v)
-	}
-	defaultInstruction = truncateRunes(strings.TrimSpace(defaultInstruction), 1000)
-	enabled := 1
-	if existing != nil {
-		if rowBool(existing, "enabled") {
-			enabled = 1
-		} else {
-			enabled = 0
-		}
-	}
-	if v, ok := body["enabled"]; ok {
-		if adminTruthy(v) {
-			enabled = 1
-		} else {
-			enabled = 0
-		}
-	}
+	taskPlaceholder := truncateRunes(strings.TrimSpace(adminInputField(body, "taskPlaceholder", existing, "task_placeholder", "", str, adminJSString)), 300)
+	defaultInstruction := truncateRunes(strings.TrimSpace(adminInputField(body, "defaultInstruction", existing, "default_instruction", "", str, adminJSString)), 1000)
+	enabled := adminInputEnabled(body, existing)
 	return adminSkillInput{
 		name: name, shortName: shortName, badge: badge, outputType: outputType, tone: tone,
 		description: description, taskLabel: taskLabel, taskPlaceholder: taskPlaceholder,

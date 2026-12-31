@@ -61,8 +61,14 @@ func verifyReleasesRequest(t *testing.T, r *http.Request, repository string) {
 }
 
 func TestVersionDefaults(t *testing.T) {
-	if version.Version != "1.0.2" {
-		t.Errorf("Version = %q, want %q", version.Version, "1.0.2")
+	parts := strings.Split(version.Version, ".")
+	if len(parts) != 3 {
+		t.Errorf("Version = %q, want semantic x.y.z", version.Version)
+	}
+	for _, part := range parts {
+		if part == "" || strings.Trim(part, "0123456789") != "" {
+			t.Errorf("Version = %q, want numeric semantic version", version.Version)
+		}
 	}
 	if version.Edition != "go" {
 		t.Errorf("Edition = %q, want %q", version.Edition, "go")

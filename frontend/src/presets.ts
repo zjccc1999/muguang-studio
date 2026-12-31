@@ -5,55 +5,66 @@ export const SEEDANCE_VIDEO_MODELS: VideoModel[] = [
     kind: 'video', key: 'seedance-2.5-standard', id: 'seedance-2.5-standard-{task}', name: 'Seedance 2.5 Standard',
     description: '全模态参考 · 最长 30 秒 · 支持 4K', durations: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
     resolutions: ['480P', '720P', '1080P', '2K', '4K'], ratios: ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9', '自适应'],
-    modes: ['omniref', 'first_last', 'text'], supportsAudio: true, pricePerSecond: 0.6
+    modes: ['omniref', 'first_last', 'text'], supportsAudio: true, pricePerSecond: 1.220424,
+    pricePerSecondByResolution: { '480P': 0.544879, '720P': 1.220424, '1080P': 1.476582, '2K': 1.576213, '4K': 1.690738 }
   },
   {
     kind: 'video', key: 'seedance-2.5-flash', id: 'seedance-2.5-flash-{task}', name: 'Seedance 2.5 Flash',
     description: '更快出片 · 最长 30 秒 · 480P / 720P', durations: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
     resolutions: ['480P', '720P'], ratios: ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9', '自适应'],
-    modes: ['omniref', 'first_last', 'text'], supportsAudio: true, pricePerSecond: 0.3
+    modes: ['omniref', 'first_last', 'text'], supportsAudio: true, pricePerSecond: 0.764141,
+    pricePerSecondByResolution: { '480P': 0.340098, '720P': 0.764141 }
   },
   {
     kind: 'video', key: 'seedance-2.0-fast', id: 'seedance-2.0-fast-{task}', name: 'Seedance 2.0 Fast',
     description: '4–15 秒 · 最高 4K · 高性价比', durations: [4, 5, 6, 8, 10, 12, 15],
     resolutions: ['480P', '720P', '1080P', '2K', '4K'], ratios: ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9', '自适应'],
-    modes: ['omniref', 'first_last', 'text'], supportsAudio: true, pricePerSecond: 0.25
+    modes: ['omniref', 'first_last', 'text'], supportsAudio: true, pricePerSecond: 1.016454,
+    pricePerSecondByResolution: { '480P': 0.316989, '720P': 0.681214, '1080P': 1.016454 }
   },
   {
     kind: 'video', key: 'seedance-2.0-mini', id: 'seedance-2.0-mini-{task}', name: 'Seedance 2.0 Mini',
     description: '轻量快速 · 4–15 秒 · 低成本试片', durations: [4, 5, 6, 8, 10, 12, 15],
     resolutions: ['480P', '720P', '1080P', '2K', '4K'], ratios: ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9', '自适应'],
-    modes: ['omniref', 'first_last', 'text'], supportsAudio: true, pricePerSecond: 0.12
+    modes: ['omniref', 'first_last', 'text'], supportsAudio: true, pricePerSecond: 0.754981,
+    pricePerSecondByResolution: { '480P': 0.196928, '720P': 0.423481, '1080P': 0.754981 }
   },
   {
     kind: 'video', key: 'seedance-2.0-discount-multi', id: 'seedance-2.0-discount-multi', name: 'Seedance 2.0 满血折扣版 · 多模态参考',
     description: '多模态参考 · 4–15 秒 · 最高 4K · 折扣版', durations: [4, 5, 6, 8, 10, 12, 15],
     resolutions: ['480P', '720P', '1080P', '2K', '4K'], ratios: ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9', '自适应'],
-    modes: ['omniref'], supportsAudio: true, pricePerSecond: 0.28
+    modes: ['omniref'], supportsAudio: true, pricePerSecond: 0.596667,
+    pricePerSecondByResolution: { '480P': 0.2775, '720P': 0.596667, '1080P': 0.62625, '2K': 0.646667, '4K': 0.696667 }
   },
   {
-    kind: 'video', key: 'seedance-2.5-discount-multi', id: 'seedance-2.5-discount-multi', name: 'Seedance 2.5 满血折扣版 · 多模态参考',
-    description: '多模态参考 · 4–30 秒（带参考视频 4–20 秒）· 480P / 720P · 折扣版', durations: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
-    resolutions: ['480P', '720P'], ratios: ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9', '自适应'],
-    modes: ['omniref'], supportsAudio: true, pricePerSecond: 0.4
+    kind: 'video', key: 'seedance-2.5-discount-multi', id: 'seedance-2.5-discount-multi', name: 'Seedance 2.5 按秒折扣版 · 多模态参考',
+    description: '支持图片、视频和音频 · 480P–4K · 4–30 秒（带参考视频 4–20 秒）· 按秒计费，无参考素材与含参考视频分档计价 · 折扣版', durations: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
+    resolutions: ['480P', '720P', '1080P', '2K', '4K'], ratios: ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9', '自适应'],
+    modes: ['omniref'], supportsAudio: true, pricePerSecond: 0.428571,
+    pricePerSecondByResolution: { '480P': 0.314286, '720P': 0.428571, '1080P': 0.458571, '2K': 0.478571, '4K': 0.528571 },
+    pricePerSecondWithVideoRef: 0.857143,
+    pricePerSecondByResolutionWithVideoRef: { '480P': 0.628571, '720P': 0.857143, '1080P': 0.887143, '2K': 0.907143, '4K': 0.957143 }
   },
   {
     kind: 'video', key: 'seedance-2.6-flash-multi', id: 'seedance-2.6-flash-multi', name: 'Seedance 2.6 Flash · 多模态参考',
     description: '多模态参考 · 4–30 秒 · 720P / 1080P · 最多 10 图 5 视频 5 音频', durations: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
     resolutions: ['720P', '1080P'], ratios: ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9', '自适应'],
-    modes: ['omniref'], supportsAudio: true, pricePerSecond: 0.97
+    modes: ['omniref'], supportsAudio: true, pricePerSecond: 0.483235,
+    pricePerSecondByResolution: { '720P': 0.483235, '1080P': 0.971611 }
   },
   {
     kind: 'video', key: 'seedance-2.6-standard-multi', id: 'seedance-2.6-standard-multi', name: 'Seedance 2.6 Standard · 多模态参考',
     description: '多模态参考 · 4–30 秒 · 最高 4K · 最多 30 图 10 视频 10 音频', durations: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30],
     resolutions: ['720P', '1080P', '4K'], ratios: ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9', '自适应'],
-    modes: ['omniref'], supportsAudio: true, pricePerSecond: 0.45
+    modes: ['omniref'], supportsAudio: true, pricePerSecond: 1.161821,
+    pricePerSecondByResolution: { '720P': 1.161821, '1080P': 2.868566, '4K': 4.62672 }
   },
   {
     kind: 'video', key: 'zhenzhen-video-muse', id: 'zhenzhen-video-muse', name: 'Muse Video',
     description: '文生视频 / 最多 9 张参考图 · 2–10 秒 · 720P · 带声音', durations: [4, 5, 6, 8, 10],
     resolutions: ['720P'], ratios: ['9:16', '16:9', '1:1', '4:3', '3:4', '3:2', '2:3', '自适应'],
-    modes: ['omniref', 'text'], supportsAudio: true, pricePerSecond: 0.1
+    modes: ['omniref', 'text'], supportsAudio: true, pricePerSecond: 0.098182,
+    pricePerSecondByResolution: { '720P': 0.098182 }
   }
 ];
 

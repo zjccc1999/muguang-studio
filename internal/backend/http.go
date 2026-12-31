@@ -260,6 +260,7 @@ func (a *App) Handler() http.Handler {
 	a.registerMediaRoutes(apiMux)
 	a.registerAdminRoutes(apiMux)
 	a.registerExtrasRoutes(apiMux)
+	a.registerCanvasRoutes(apiMux)
 	apiMux.HandleFunc("GET /api/openapi.json", func(w http.ResponseWriter, r *http.Request) {
 		a.serveOpenAPI(w)
 	})

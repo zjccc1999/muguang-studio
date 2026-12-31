@@ -338,6 +338,67 @@ func provAuthHeaders(apiKey string) map[string]string {
 	return map[string]string{"Authorization": "Bearer " + apiKey, "User-Agent": provVideoUA}
 }
 
+// provIdempotentHeaders returns auth headers plus the generation id as Idempotency-Key when present.
+func provIdempotentHeaders(apiKey string, payload map[string]any) map[string]string {
+	headers := provAuthHeaders(apiKey)
+	if gid := provText(payload["__generationId"]); gid != "" {
+		headers["Idempotency-Key"] = gid
+	}
+	return headers
+}
+
+// provPromptWithVoice appends the optional voice reference to the prompt.
+func provPromptWithVoice(payload map[string]any) string {
+	prompt := provText(payload["prompt"])
+	if voice := provText(payload["voice"]); voice != "" {
+		prompt += "\n音色参考：" + voice
+	}
+	return prompt
+}
+
+// provGenerateAudio reads options.generateAudio, defaulting to true.
+func provGenerateAudio(payload map[string]any) bool {
+	if opts := provMap(payload["options"]); opts != nil {
+		if v, ok := opts["generateAudio"].(bool); ok {
+			return v
+		}
+	}
+	return true
+}
+
+// provResolutionLower normalizes payload.resolution to lowercase with a provider default.
+func provResolutionLower(payload map[string]any, fallback string) string {
+	return strings.ToLower(defaultStr(provText(payload["resolution"]), fallback))
+}
+
+// provSeconds formats payload.duration as text for providers that take seconds as a string.
+func provSeconds(payload map[string]any, fallback int) string {
+	return fmt.Sprintf("%d", provInt(payload["duration"], fallback))
+}
+
+// provClampProgress bounds provider-reported progress to the in-flight range.
+func provClampProgress(progress int) int {
+	if progress < 5 {
+		return 5
+	}
+	if progress > 95 {
+		return 95
+	}
+	return progress
+}
+
+// provProgressPoll builds the in-flight poll result shared by the video providers.
+func provProgressPoll(data any, progress int, queued bool) provVideoPoll {
+	progress = provClampProgress(progress)
+	stage := fmt.Sprintf("模型生成中 %d%%", progress)
+	st := "processing"
+	if queued {
+		st = "queued"
+		stage = "渠道排队中"
+	}
+	return provVideoPoll{Status: st, Progress: progress, Raw: data, Stage: stage}
+}
+
 // ---------- video providers ----------
 
 type provVideoSubmit struct {
@@ -392,31 +453,25 @@ var (
 )
 
 func provAdaptSeedanceMentions(text string) string {
-	out := provMentionImageRe.ReplaceAllStringFunc(text, func(m string) string {
-		for _, sub := range provMentionImageRe.FindStringSubmatch(m) {
-			if sub != "" {
-				return "@Image " + sub
+	for _, rule := range []struct {
+		re     *regexp.Regexp
+		prefix string
+	}{
+		{provMentionImageRe, "@Image "},
+		{provMentionVideoRe, "@Video "},
+		{provMentionAudioRe, "@Audio "},
+	} {
+		re := rule.re
+		text = re.ReplaceAllStringFunc(text, func(m string) string {
+			for _, sub := range re.FindStringSubmatch(m) {
+				if sub != "" {
+					return rule.prefix + sub
+				}
 			}
-		}
-		return m
-	})
-	out = provMentionVideoRe.ReplaceAllStringFunc(out, func(m string) string {
-		for _, sub := range provMentionVideoRe.FindStringSubmatch(m) {
-			if sub != "" {
-				return "@Video " + sub
-			}
-		}
-		return m
-	})
-	out = provMentionAudioRe.ReplaceAllStringFunc(out, func(m string) string {
-		for _, sub := range provMentionAudioRe.FindStringSubmatch(m) {
-			if sub != "" {
-				return "@Audio " + sub
-			}
-		}
-		return m
-	})
-	return out
+			return m
+		})
+	}
+	return text
 }
 
 func provMimeOf(name string) string {
@@ -650,21 +705,11 @@ func provSubmitHappyWan(ctx context.Context, client *http.Client, a *App, channe
 	if len(videoURLs) > 10 || len(audioURLs) > 10 {
 		return provVideoSubmit{}, provErr("HappyWan 最多支持 10 段参考视频与 10 段参考音频", 400, false)
 	}
-	prompt := provText(payload["prompt"])
-	if voice := provText(payload["voice"]); voice != "" {
-		prompt += "\n音色参考：" + voice
-	}
-	opts := provMap(payload["options"])
-	generateAudio := true
-	if opts != nil {
-		if v, ok := opts["generateAudio"].(bool); ok {
-			generateAudio = v
-		}
-	}
+	prompt := provPromptWithVoice(payload)
 	metadata := map[string]any{
-		"resolution":          strings.ToLower(defaultStr(provText(payload["resolution"]), "1080P")),
+		"resolution":          provResolutionLower(payload, "1080P"),
 		"ratio":               provNormalizeRatio(provText(payload["ratio"])),
-		"generate_audio":      generateAudio,
+		"generate_audio":      provGenerateAudio(payload),
 		"reference_task_type": "reference",
 	}
 	if len(videoURLs) > 0 {
@@ -676,30 +721,17 @@ func provSubmitHappyWan(ctx context.Context, client *http.Client, a *App, channe
 	body := map[string]any{
 		"model":    provText(model["id"]),
 		"prompt":   prompt,
-		"seconds":  fmt.Sprintf("%d", provInt(payload["duration"], 5)),
+		"seconds":  provSeconds(payload, 5),
 		"metadata": metadata,
 	}
 	if len(images) > 0 {
 		body["images"] = images
 	}
-	headers := provAuthHeaders(apiKey)
-	if gid := provText(payload["__generationId"]); gid != "" {
-		headers["Idempotency-Key"] = gid
-	}
-	data, err := provRequestJSON(ctx, client, http.MethodPost, base+"/v1/video/generations", headers, body, "请求渠道超时，请检查网络或稍后重试")
+	data, err := provRequestJSON(ctx, client, http.MethodPost, base+"/v1/video/generations", provIdempotentHeaders(apiKey, payload), body, "请求渠道超时，请检查网络或稍后重试")
 	if err != nil {
 		return provVideoSubmit{}, err
 	}
-	taskID := provText(provNested(data, "task_id"))
-	if taskID == "" {
-		taskID = provText(provNested(data, "id"))
-	}
-	if taskID == "" {
-		taskID = provText(provNested(data, "data", "task_id"))
-	}
-	if taskID == "" {
-		taskID = provText(provNested(data, "data", "id"))
-	}
+	taskID := provSubmittedTaskID(data, "task_id", "id", "data.task_id", "data.id")
 	if taskID == "" {
 		return provVideoSubmit{}, provErr(provErrorFromPayload(data, nil, "HappyWan 渠道未返回任务 ID"), 502, false)
 	}
@@ -734,12 +766,13 @@ func provMuseSize(ratio string, allowed map[string]bool) string {
 }
 
 // provSubmittedTaskID extracts a task id from the common provider response shapes.
-func provSubmittedTaskID(data any) string {
-	for _, cand := range []any{
-		provNested(data, "id"), provNested(data, "task_id"),
-		provNested(data, "data", "id"), provNested(data, "data", "task_id"),
-	} {
-		if id := provText(cand); id != "" {
+// paths are dotted response paths in preference order; nil uses the default order.
+func provSubmittedTaskID(data any, paths ...string) string {
+	if len(paths) == 0 {
+		paths = []string{"id", "task_id", "data.id", "data.task_id"}
+	}
+	for _, p := range paths {
+		if id := provText(provNested(data, strings.Split(p, ".")...)); id != "" {
 			return id
 		}
 	}
@@ -754,65 +787,7 @@ func provSubmittedQueued(data any) bool {
 // provSubmitMuseVideo submits a Muse Video task to the legacy /v1/video/generations route.
 // Muse Video accepts only a prompt plus up to 9 ordered reference images (no video/audio, no first/last frame).
 func provSubmitMuseVideo(ctx context.Context, client *http.Client, a *App, base, apiKey, modelID string, payload map[string]any) (provVideoSubmit, error) {
-	mode := provText(payload["mode"])
-	if mode == "first_last" {
-		return provVideoSubmit{}, provErr("Muse Video 不支持首尾帧模式，请改用文生视频或多模态参考", 400, false)
-	}
-	prompt := provText(payload["prompt"])
-	if strings.TrimSpace(prompt) == "" {
-		return provVideoSubmit{}, provErr("Muse Video 提示词不能为空", 400, false)
-	}
-	refs := []map[string]any{}
-	if mode != "text" {
-		refs = provRefsFromPayload(payload)
-	}
-	if len(refs) > 9 {
-		return provVideoSubmit{}, provErr("Muse Video 最多支持 9 张参考图", 400, false)
-	}
-	for _, ref := range refs {
-		if provRefKind(ref) != "image" {
-			return provVideoSubmit{}, provErr("Muse Video 仅支持图片参考，不支持参考视频或音频", 400, false)
-		}
-	}
-	images := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		u, err := provResolveSeedanceRefURL(ctx, client, a, base, apiKey, ref)
-		if err != nil {
-			return provVideoSubmit{}, err
-		}
-		images = append(images, u)
-	}
-	duration := provInt(payload["duration"], 10)
-	if duration < 2 {
-		duration = 2
-	}
-	if duration > 10 {
-		duration = 10
-	}
-	body := map[string]any{
-		"model": modelID, "prompt": prompt,
-		"size": provMuseSize(provText(payload["ratio"]), provMuseVideoV1Ratios), "duration": duration, "resolution": "720p", "audio": true,
-	}
-	if len(images) > 0 {
-		body["images"] = images
-	}
-	headers := provAuthHeaders(apiKey)
-	if gid := provText(payload["__generationId"]); gid != "" {
-		headers["Idempotency-Key"] = gid
-	}
-	data, err := provRequestJSON(ctx, client, http.MethodPost, base+"/v1/video/generations", headers, body, "请求渠道超时，请检查网络或稍后重试")
-	if err != nil {
-		return provVideoSubmit{}, err
-	}
-	taskID := provSubmittedTaskID(data)
-	if taskID == "" {
-		return provVideoSubmit{}, provErr(provErrorFromPayload(data, nil, "Muse Video 渠道未返回任务 ID"), 502, false)
-	}
-	status := "processing"
-	if provSubmittedQueued(data) {
-		status = "queued"
-	}
-	return provVideoSubmit{ProviderTaskID: taskID, Status: status, Raw: data, Log: fmt.Sprintf("已提交到 Muse Video，模型 %s，任务 %s", modelID, taskID)}, nil
+	return provSubmitMuse(ctx, client, a, base, apiKey, modelID, payload, false)
 }
 
 // provSubmitMuseVideo2 submits a Muse Video 2 task to POST /v1/video/generations.
@@ -821,24 +796,35 @@ func provSubmitMuseVideo(ctx context.Context, client *http.Client, a *App, base,
 // or auto, and generation_type=reference for omni-reference requests. First/last
 // frame control is not supported by this model.
 func provSubmitMuseVideo2(ctx context.Context, client *http.Client, a *App, base, apiKey, modelID string, payload map[string]any) (provVideoSubmit, error) {
+	return provSubmitMuse(ctx, client, a, base, apiKey, modelID, payload, true)
+}
+
+// provSubmitMuse is the shared submit path for Muse Video v1 and v2. The two
+// models differ only in limits, ratio whitelist, and the v2-only n / generation_type fields.
+func provSubmitMuse(ctx context.Context, client *http.Client, a *App, base, apiKey, modelID string, payload map[string]any, v2 bool) (provVideoSubmit, error) {
+	label := "Muse Video"
+	allowedRatios, maxRefs, minDuration, maxDuration := provMuseVideoV1Ratios, 9, 2, 10
+	if v2 {
+		label, allowedRatios, maxRefs, minDuration, maxDuration = "Muse Video 2", provMuseVideoV2Ratios, 10, 4, 30
+	}
 	mode := provText(payload["mode"])
 	if mode == "first_last" {
-		return provVideoSubmit{}, provErr("Muse Video 2 不支持首尾帧模式，请改用文生视频或多模态参考", 400, false)
+		return provVideoSubmit{}, provErr(label+" 不支持首尾帧模式，请改用文生视频或多模态参考", 400, false)
 	}
 	prompt := provText(payload["prompt"])
 	if strings.TrimSpace(prompt) == "" {
-		return provVideoSubmit{}, provErr("Muse Video 2 提示词不能为空", 400, false)
+		return provVideoSubmit{}, provErr(label+" 提示词不能为空", 400, false)
 	}
 	refs := []map[string]any{}
 	if mode != "text" {
 		refs = provRefsFromPayload(payload)
 	}
-	if len(refs) > 10 {
-		return provVideoSubmit{}, provErr("Muse Video 2 最多支持 10 张参考图", 400, false)
+	if len(refs) > maxRefs {
+		return provVideoSubmit{}, provErr(fmt.Sprintf("%s 最多支持 %d 张参考图", label, maxRefs), 400, false)
 	}
 	for _, ref := range refs {
 		if provRefKind(ref) != "image" {
-			return provVideoSubmit{}, provErr("Muse Video 2 仅支持图片参考，不支持参考视频或音频", 400, false)
+			return provVideoSubmit{}, provErr(label+" 仅支持图片参考，不支持参考视频或音频", 400, false)
 		}
 	}
 	images := make([]string, 0, len(refs))
@@ -850,40 +836,38 @@ func provSubmitMuseVideo2(ctx context.Context, client *http.Client, a *App, base
 		images = append(images, u)
 	}
 	duration := provInt(payload["duration"], 10)
-	if duration < 4 {
-		duration = 4
+	if duration < minDuration {
+		duration = minDuration
 	}
-	if duration > 30 {
-		duration = 30
+	if duration > maxDuration {
+		duration = maxDuration
 	}
 	body := map[string]any{
 		"model": modelID, "prompt": prompt,
-		"size": provMuseSize(provText(payload["ratio"]), provMuseVideoV2Ratios), "duration": duration,
-		"resolution": "720p", "n": 1, "audio": true,
+		"size": provMuseSize(provText(payload["ratio"]), allowedRatios), "duration": duration, "resolution": "720p", "audio": true,
+	}
+	if v2 {
+		body["n"] = 1
 	}
 	if len(images) > 0 {
 		body["images"] = images
-		if mode != "text" {
+		if v2 && mode != "text" {
 			body["generation_type"] = "reference"
 		}
 	}
-	headers := provAuthHeaders(apiKey)
-	if gid := provText(payload["__generationId"]); gid != "" {
-		headers["Idempotency-Key"] = gid
-	}
-	data, err := provRequestJSON(ctx, client, http.MethodPost, base+"/v1/video/generations", headers, body, "请求渠道超时，请检查网络或稍后重试")
+	data, err := provRequestJSON(ctx, client, http.MethodPost, base+"/v1/video/generations", provIdempotentHeaders(apiKey, payload), body, "请求渠道超时，请检查网络或稍后重试")
 	if err != nil {
 		return provVideoSubmit{}, err
 	}
 	taskID := provSubmittedTaskID(data)
 	if taskID == "" {
-		return provVideoSubmit{}, provErr(provErrorFromPayload(data, nil, "Muse Video 2 渠道未返回任务 ID"), 502, false)
+		return provVideoSubmit{}, provErr(provErrorFromPayload(data, nil, label+" 渠道未返回任务 ID"), 502, false)
 	}
 	status := "processing"
 	if provSubmittedQueued(data) {
 		status = "queued"
 	}
-	return provVideoSubmit{ProviderTaskID: taskID, Status: status, Raw: data, Log: fmt.Sprintf("已提交到 Muse Video 2，模型 %s，任务 %s", modelID, taskID)}, nil
+	return provVideoSubmit{ProviderTaskID: taskID, Status: status, Raw: data, Log: fmt.Sprintf("已提交到 %s，模型 %s，任务 %s", label, modelID, taskID)}, nil
 }
 
 func provSubmitSeedance(ctx context.Context, client *http.Client, a *App, channel Row, apiKey string, model map[string]any, payload map[string]any) (provVideoSubmit, error) {
@@ -907,10 +891,7 @@ func provSubmitSeedance(ctx context.Context, client *http.Client, a *App, channe
 	if mode != "text" {
 		refs = provRefsFromPayload(payload)
 	}
-	prompt := provText(payload["prompt"])
-	if voice := provText(payload["voice"]); voice != "" {
-		prompt += "\n音色参考：" + voice
-	}
+	prompt := provPromptWithVoice(payload)
 	if mode == "omniref" {
 		prompt = provAdaptSeedanceMentions(prompt)
 	}
@@ -918,21 +899,14 @@ func provSubmitSeedance(ctx context.Context, client *http.Client, a *App, channe
 	if mode == "first_last" {
 		ratio = "adaptive"
 	}
-	opts := provMap(payload["options"])
-	generateAudio := true
-	if opts != nil {
-		if v, ok := opts["generateAudio"].(bool); ok {
-			generateAudio = v
-		}
-	}
 	body := map[string]any{
 		"model":   modelID,
 		"prompt":  prompt,
-		"seconds": fmt.Sprintf("%d", provInt(payload["duration"], 5)),
+		"seconds": provSeconds(payload, 5),
 		"metadata": map[string]any{
-			"resolution":     strings.ToLower(defaultStr(provText(payload["resolution"]), "720P")),
+			"resolution":     provResolutionLower(payload, "720P"),
 			"ratio":          ratio,
-			"generate_audio": generateAudio,
+			"generate_audio": provGenerateAudio(payload),
 		},
 	}
 	if mode == "first_last" {
@@ -975,10 +949,7 @@ func provSubmitSeedance(ctx context.Context, client *http.Client, a *App, channe
 		}
 		provMap(body["metadata"])["content"] = content
 	}
-	headers := provAuthHeaders(apiKey)
-	if gid := provText(payload["__generationId"]); gid != "" {
-		headers["Idempotency-Key"] = gid
-	}
+	headers := provIdempotentHeaders(apiKey, payload)
 	// Seedance 2.6 multi-modal models are served by the legacy /v1/video/generations route;
 	// discount multi models and older Seedance models keep /v1/videos.
 	endpoint := base + "/v1/videos"
@@ -1139,26 +1110,13 @@ func provPollSeedance(ctx context.Context, client *http.Client, channel Row, api
 		}
 		queued := rawStatus == "NOT_START" || rawStatus == "SUBMITTED" || rawStatus == "QUEUED" || rawStatus == "PENDING"
 		if hasProgress {
-			if progress < 5 {
-				progress = 5
-			}
-			if progress > 95 {
-				progress = 95
-			}
+			progress = provClampProgress(progress)
 		} else if queued {
 			progress = 8
 		} else {
 			progress = 44
 		}
-		stage := fmt.Sprintf("模型生成中 %d%%", progress)
-		if queued {
-			stage = "渠道排队中"
-		}
-		st := "processing"
-		if queued {
-			st = "queued"
-		}
-		return provVideoPoll{Status: st, Progress: progress, Raw: data, Stage: stage}, nil
+		return provProgressPoll(data, progress, queued), nil
 	}
 	rawStatus := strings.ToLower(provText(provNested(data, "status")))
 	if rawStatus == "" {
@@ -1188,19 +1146,7 @@ func provPollSeedance(ctx context.Context, client *http.Client, channel Row, api
 	if v, ok := provNum(provNested(data, "progress")); ok {
 		progress = int(math.Round(v))
 	}
-	if progress < 5 {
-		progress = 5
-	}
-	if progress > 95 {
-		progress = 95
-	}
-	stage := fmt.Sprintf("模型生成中 %d%%", progress)
-	st := "processing"
-	if rawStatus == "queued" {
-		st = "queued"
-		stage = "渠道排队中"
-	}
-	return provVideoPoll{Status: st, Progress: progress, Raw: data, Stage: stage}, nil
+	return provProgressPoll(data, progress, rawStatus == "queued"), nil
 }
 
 func provSubmitArk(ctx context.Context, client *http.Client, a *App, channel Row, apiKey string, model map[string]any, payload map[string]any) (provVideoSubmit, error) {
@@ -1208,10 +1154,7 @@ func provSubmitArk(ctx context.Context, client *http.Client, a *App, channel Row
 		return provVideoSubmit{}, provErr("渠道未配置 Base URL", 400, false)
 	}
 	root := provArkRoot(str(channel, "base_url"))
-	prompt := provText(payload["prompt"])
-	if voice := provText(payload["voice"]); voice != "" {
-		prompt += "\n音色参考：" + voice
-	}
+	prompt := provPromptWithVoice(payload)
 	content := []map[string]any{}
 	if prompt != "" {
 		content = append(content, map[string]any{"type": "text", "text": prompt})
@@ -1260,33 +1203,20 @@ func provSubmitArk(ctx context.Context, client *http.Client, a *App, channel Row
 		}
 		content = append(content, map[string]any{"type": kind, "role": role, kind: map[string]any{"url": refURL}})
 	}
-	opts := provMap(payload["options"])
-	generateAudio := true
-	if opts != nil {
-		if v, ok := opts["generateAudio"].(bool); ok {
-			generateAudio = v
-		}
-	}
 	body := map[string]any{
 		"model":          provResolveModelID(model, mode),
 		"content":        content,
-		"resolution":     strings.ToLower(defaultStr(provText(payload["resolution"]), "720P")),
+		"resolution":     provResolutionLower(payload, "720P"),
 		"ratio":          provNormalizeRatio(provText(payload["ratio"])),
 		"duration":       provInt(payload["duration"], 5),
-		"generate_audio": generateAudio,
+		"generate_audio": provGenerateAudio(payload),
 		"watermark":      false,
 	}
 	data, err := provRequestJSON(ctx, client, http.MethodPost, root+"/contents/generations/tasks", provAuthHeaders(apiKey), body, "请求渠道超时，请检查网络或稍后重试")
 	if err != nil {
 		return provVideoSubmit{}, err
 	}
-	taskID := provText(provNested(data, "id"))
-	if taskID == "" {
-		taskID = provText(provNested(data, "task_id"))
-	}
-	if taskID == "" {
-		taskID = provText(provNested(data, "data", "id"))
-	}
+	taskID := provSubmittedTaskID(data, "id", "task_id", "data.id")
 	if taskID == "" {
 		return provVideoSubmit{}, provErr(provErrorFromPayload(data, nil, "渠道未返回任务 ID"), 502, false)
 	}
@@ -1376,25 +1306,15 @@ func provSubmitOpenAI(ctx context.Context, client *http.Client, a *App, channel 
 	}
 	root := provOpenAIRoot(str(channel, "base_url"))
 	mode := provText(payload["mode"])
-	prompt := provText(payload["prompt"])
-	if voice := provText(payload["voice"]); voice != "" {
-		prompt += "\n音色参考：" + voice
-	}
-	opts := provMap(payload["options"])
-	generateAudio := true
-	if opts != nil {
-		if v, ok := opts["generateAudio"].(bool); ok {
-			generateAudio = v
-		}
-	}
+	prompt := provPromptWithVoice(payload)
 	body := map[string]any{
 		"model":   provResolveModelID(model, mode),
 		"prompt":  prompt,
-		"seconds": fmt.Sprintf("%d", provInt(payload["duration"], 5)),
+		"seconds": provSeconds(payload, 5),
 		"metadata": map[string]any{
-			"resolution":     strings.ToLower(defaultStr(provText(payload["resolution"]), "720P")),
+			"resolution":     provResolutionLower(payload, "720P"),
 			"ratio":          provNormalizeRatio(provText(payload["ratio"])),
-			"generate_audio": generateAudio,
+			"generate_audio": provGenerateAudio(payload),
 		},
 	}
 	if size := provPixelsFor(provText(payload["resolution"]), provText(payload["ratio"])); size != "" {
@@ -1411,21 +1331,11 @@ func provSubmitOpenAI(ctx context.Context, client *http.Client, a *App, channel 
 	if len(images) > 0 {
 		body["images"] = images
 	}
-	headers := provAuthHeaders(apiKey)
-	if gid := provText(payload["__generationId"]); gid != "" {
-		headers["Idempotency-Key"] = gid
-	}
-	data, err := provRequestJSON(ctx, client, http.MethodPost, root+"/videos", headers, body, "请求渠道超时，请检查网络或稍后重试")
+	data, err := provRequestJSON(ctx, client, http.MethodPost, root+"/videos", provIdempotentHeaders(apiKey, payload), body, "请求渠道超时，请检查网络或稍后重试")
 	if err != nil {
 		return provVideoSubmit{}, err
 	}
-	taskID := provText(provNested(data, "id"))
-	if taskID == "" {
-		taskID = provText(provNested(data, "task_id"))
-	}
-	if taskID == "" {
-		taskID = provText(provNested(data, "data", "id"))
-	}
+	taskID := provSubmittedTaskID(data, "id", "task_id", "data.id")
 	if taskID == "" {
 		return provVideoSubmit{}, provErr(provErrorFromPayload(data, nil, "渠道未返回任务 ID"), 502, false)
 	}
@@ -1472,19 +1382,7 @@ func provPollOpenAI(ctx context.Context, client *http.Client, channel Row, apiKe
 	if f, ok := provNum(provNested(data, "progress")); ok {
 		progress = int(math.Round(f))
 	}
-	if progress < 5 {
-		progress = 5
-	}
-	if progress > 95 {
-		progress = 95
-	}
-	stage := fmt.Sprintf("模型生成中 %d%%", progress)
-	st := "processing"
-	if rawStatus == "queued" {
-		st = "queued"
-		stage = "渠道排队中"
-	}
-	return provVideoPoll{Status: st, Progress: progress, Raw: data, Stage: stage}, nil
+	return provProgressPoll(data, progress, rawStatus == "queued"), nil
 }
 
 func provSubmitVideo(ctx context.Context, a *App, channel Row, apiKey string, model map[string]any, payload map[string]any) (provVideoSubmit, error) {
@@ -1515,9 +1413,11 @@ func provPollVideo(ctx context.Context, a *App, channel Row, apiKey, taskID, mod
 	}
 }
 
-func provDownloadRemote(ctx context.Context, a *App, channel Row, apiKey, target string) ([]byte, string, error) {
+// provOpenDownload issues the authenticated GET used for provider media downloads
+// and maps transport and non-2xx failures onto provider errors.
+func provOpenDownload(ctx context.Context, a *App, channel Row, apiKey, target string) (*http.Response, error) {
 	if err := provDownloadTargetAllowed(channel, target); err != nil {
-		return nil, "", provErr(err.Error(), 400, false)
+		return nil, provErr(err.Error(), 400, false)
 	}
 	client := provClient(provProxyFor(a, channel), 300*time.Second)
 	headers := map[string]string{"User-Agent": provVideoUA}
@@ -1526,20 +1426,29 @@ func provDownloadRemote(ctx context.Context, a *App, channel Row, apiKey, target
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, "", provErr(err.Error(), 400, false)
+		return nil, provErr(err.Error(), 400, false)
 	}
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", provNetError(err, "下载成片超时", "下载成片失败")
+		return nil, provNetError(err, "下载成片超时", "下载成片失败")
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		text, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, "", provErr(fmt.Sprintf("下载成片失败（HTTP %d）：%s", resp.StatusCode, provCollapse(string(text))), resp.StatusCode, resp.StatusCode >= 500)
+		_ = resp.Body.Close()
+		return nil, provErr(fmt.Sprintf("下载成片失败（HTTP %d）：%s", resp.StatusCode, provCollapse(string(text))), resp.StatusCode, resp.StatusCode >= 500)
 	}
+	return resp, nil
+}
+
+func provDownloadRemote(ctx context.Context, a *App, channel Row, apiKey, target string) ([]byte, string, error) {
+	resp, err := provOpenDownload(ctx, a, channel, apiKey, target)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<30)+1))
 	if err != nil {
 		return nil, "", provNetError(err, "下载成片超时", "下载成片失败")
@@ -1554,30 +1463,11 @@ func provDownloadRemote(ctx context.Context, a *App, channel Row, apiKey, target
 // file + rename, enforcing the same 1 GiB limit and error mapping as
 // provDownloadRemote without holding the whole file in memory.
 func provDownloadToFile(ctx context.Context, a *App, channel Row, apiKey, target, dest string) (int64, error) {
-	if err := provDownloadTargetAllowed(channel, target); err != nil {
-		return 0, provErr(err.Error(), 400, false)
-	}
-	client := provClient(provProxyFor(a, channel), 300*time.Second)
-	headers := map[string]string{"User-Agent": provVideoUA}
-	if apiKey != "" && str(channel, "provider") == "openai_video" {
-		headers["Authorization"] = "Bearer " + apiKey
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	resp, err := provOpenDownload(ctx, a, channel, apiKey, target)
 	if err != nil {
-		return 0, provErr(err.Error(), 400, false)
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, provNetError(err, "下载成片超时", "下载成片失败")
+		return 0, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		text, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return 0, provErr(fmt.Sprintf("下载成片失败（HTTP %d）：%s", resp.StatusCode, provCollapse(string(text))), resp.StatusCode, resp.StatusCode >= 500)
-	}
 	tmp, err := os.CreateTemp(filepath.Dir(dest), ".download-*.part")
 	if err != nil {
 		return 0, err
@@ -1829,24 +1719,11 @@ func provSubmitImage(ctx context.Context, a *App, channel Row, apiKey string, mo
 	if err != nil {
 		return "", "", err
 	}
-	headers := provAuthHeaders(apiKey)
-	if gid := provText(payload["__generationId"]); gid != "" {
-		headers["Idempotency-Key"] = gid
-	}
-	data, err := provRequestJSON(ctx, client, http.MethodPost, base+"/v1/image/generations", headers, body, "请求渠道超时，请检查网络或稍后重试")
+	data, err := provRequestJSON(ctx, client, http.MethodPost, base+"/v1/image/generations", provIdempotentHeaders(apiKey, payload), body, "请求渠道超时，请检查网络或稍后重试")
 	if err != nil {
 		return "", "", err
 	}
-	taskID := provText(provNested(data, "id"))
-	if taskID == "" {
-		taskID = provText(provNested(data, "task_id"))
-	}
-	if taskID == "" {
-		taskID = provText(provNested(data, "data", "id"))
-	}
-	if taskID == "" {
-		taskID = provText(provNested(data, "data", "task_id"))
-	}
+	taskID := provSubmittedTaskID(data)
 	if taskID == "" {
 		return "", "", provErr(provErrorFromPayload(data, nil, "图片渠道未返回任务 ID"), 502, false)
 	}
@@ -1943,12 +1820,7 @@ func provPollImage(ctx context.Context, a *App, channel Row, apiKey, taskID stri
 			}
 		}
 	}
-	if progress < 5 {
-		progress = 5
-	}
-	if progress > 95 {
-		progress = 95
-	}
+	progress = provClampProgress(progress)
 	stage := fmt.Sprintf("图片生成中 %d%%", progress)
 	st := "processing"
 	if queued {

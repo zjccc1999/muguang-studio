@@ -1,0 +1,570 @@
+/* language: CSS, file: frontend/src/styles/canvas-nodes.css
+   参考站节点 / 连线视觉复刻（仅 CvNode.tsx 引入）。所有选择器以 .cv-root 起头，用来压过 canvas.css 里的旧节点规则，
+   不改动 .cv-btn / .cv-composer* / .cv-hub* / .cv-topbar* / .cv-toolbar* / .cv-zoombar* / .cv-drawer* 等共享区域。 */
+
+/* ═════════════ 1. 节点外壳：透明容器 + 上方标签 + 卡片 ═════════════ */
+.cv-root .cv-node {
+  position: absolute;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 16px;
+  box-shadow: none;
+  outline: 1px solid rgba(255, 255, 255, .2);
+  outline-offset: 0;
+  color: #dadada;
+  font-family: 'Public Sans', 'Inter', 'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif;
+  transition: outline-color .16s ease;
+}
+.cv-root .cv-node:hover { outline-color: rgba(255, 255, 255, .45); }
+.cv-root .cv-node.is-selected {
+  outline: 2px solid #7a7a7a;
+  border-color: transparent;
+  box-shadow: none;
+}
+.cv-root .cv-node-card {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #1f1f1f;
+  color: #dadada;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06);
+}
+.cv-root .cv-node-image .cv-node-card,
+.cv-root .cv-node-video .cv-node-card { background: #000; box-shadow: none; }
+
+/* 标签行：位于卡片上方 -32px，与参考站 absolute -top-8 right-1 left-1 h-6 一致 */
+.cv-root .cv-node-label {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  top: -32px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 3;
+}
+.cv-root .cv-node-label-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  min-width: 0;
+  color: rgba(218, 218, 218, .8);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  letter-spacing: 0;
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+  transition: color .15s ease;
+}
+.cv-root .cv-node-label-main:active { cursor: grabbing; }
+.cv-root .cv-node-label-main svg { flex: none; }
+.cv-root .cv-node:hover .cv-node-label-main,
+.cv-root .cv-node.is-selected .cv-node-label-main { color: #dadada; }
+.cv-root .cv-node-label-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cv-root .cv-node-label-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+  opacity: 0;
+  transform: translateX(4px);
+  pointer-events: none;
+  transition: opacity .15s ease, transform .22s cubic-bezier(.34, 1.56, .64, 1);
+}
+.cv-root .cv-node:hover .cv-node-label-acts,
+.cv-root .cv-node.is-selected .cv-node-label-acts {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.cv-root .cv-node-act {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: #232323;
+  border: 1px solid rgba(255, 255, 255, .16);
+  color: rgba(255, 255, 255, .72);
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.cv-root .cv-node-act:hover {
+  background: #2e2e2e;
+  border-color: rgba(255, 255, 255, .3);
+  color: #fff;
+}
+.cv-root .cv-node-act.is-danger:hover {
+  background: rgba(255, 90, 90, .16);
+  border-color: rgba(255, 120, 120, .45);
+  color: #ff9a9a;
+}
+
+/* ═════════════ 2. 磁吸连接点：左右两侧居中，默认隐藏，hover/选中/连线中滑出 ═════════════ */
+.cv-root .cv-node .cv-handle {
+  position: absolute;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  margin-top: -12px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(18, 18, 18, .55);
+  border: 2px solid #7a7a7a;
+  color: #7a7a7a;
+  opacity: 0;
+  z-index: 4;
+  pointer-events: none;
+  transition: opacity .2s ease, transform .3s cubic-bezier(.34, 1.56, .64, 1), border-color .15s ease, color .15s ease, background .15s ease;
+}
+.cv-root .cv-node .cv-handle svg { display: block; flex: none; }
+.cv-root .cv-node .cv-handle-in { left: -34px; right: auto; transform: translateX(-16px) scale(.9); }
+.cv-root .cv-node .cv-handle-out { right: -34px; left: auto; transform: translateX(16px) scale(.9); cursor: crosshair; }
+.cv-root .cv-node:hover .cv-handle,
+.cv-root .cv-node.is-selected .cv-handle,
+.cv-root .cv-node.is-linking .cv-handle { opacity: 1; transform: translateX(0) scale(1); }
+.cv-root .cv-node:hover .cv-handle-out,
+.cv-root .cv-node.is-selected .cv-handle-out,
+.cv-root .cv-node.is-linking .cv-handle-out { pointer-events: auto; }
+/* 透明命中区：从卡片边缘一直铺到加号外侧，鼠标从卡片移到加号途中不会断 hover */
+.cv-root .cv-node .cv-handle-out::after { content: ''; position: absolute; inset: -24px; border-radius: 50%; }
+.cv-root .cv-node .cv-handle-out:hover { border-color: #f5f5f5; color: #f5f5f5; background: rgba(18, 18, 18, .8); }
+.cv-root .cv-node.is-linking .cv-handle-out {
+  background: rgba(245, 245, 245, .14);
+  border-color: #f5f5f5;
+  color: #f5f5f5;
+  box-shadow: none;
+}
+
+/* ═════════════ 3. 文本节点：透明 textarea，16px 内边距，14/24，#dadada ═════════════ */
+.cv-root .cv-node-text .cv-node-title {
+  padding: 14px 16px 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  letter-spacing: 0;
+  color: rgba(218, 218, 218, .5);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cv-root .cv-node-text .cv-node-textarea {
+  display: block;
+  width: 100%;
+  min-height: 120px;
+  padding: 16px;
+  background: transparent;
+  border: 0;
+  border-radius: 16px;
+  outline: none;
+  resize: none;
+  color: #dadada;
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 24px;
+  letter-spacing: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-y: auto;
+  cursor: text;
+  caret-color: #dadada;
+}
+.cv-root .cv-node-text .cv-node-textarea::placeholder { color: rgba(218, 218, 218, .32); opacity: 1; }
+.cv-root .cv-node-text .cv-node-textarea:focus,
+.cv-root .cv-node-text .cv-node-textarea:focus-visible { outline: none; }
+
+/* ═════════════ 4. 图片节点：object-fit cover 铺满圆角卡片 ═════════════ */
+.cv-root .cv-node .cv-node-media { padding: 0; margin: 0; }
+.cv-root .cv-node-image .cv-node-media {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  background: #000;
+}
+.cv-root .cv-node-image .cv-node-media img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border-radius: 0;
+  object-fit: cover;
+  background: #000;
+}
+.cv-root .cv-node-image .cv-node-missing,
+.cv-root .cv-node-video .cv-node-missing {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 0;
+  background: #1a1a1a;
+  color: rgba(218, 218, 218, .25);
+}
+
+/* ═════════════ 5. 视频节点：铺满 + 底部渐变控制条（hover/选中显现） ═════════════ */
+.cv-root .cv-node-video .cv-node-media {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  background: #000;
+}
+.cv-root .cv-video {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+}
+.cv-root .cv-video-el {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border-radius: 0;
+  background: #000;
+  cursor: pointer;
+  outline: none;
+}
+.cv-root .cv-video.is-cover .cv-video-el { object-fit: cover; }
+.cv-root .cv-video.is-contain .cv-video-el { object-fit: contain; }
+.cv-root .cv-video-top {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  display: flex;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity .2s ease;
+}
+.cv-root .cv-video-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 68px;
+  padding: 32px 8px 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: linear-gradient(to top, rgba(0, 0, 0, .85) 0%, rgba(0, 0, 0, .42) 48%, rgba(0, 0, 0, 0) 100%);
+  opacity: 0;
+  transition: opacity .2s ease;
+}
+.cv-root .cv-node:hover .cv-video-top,
+.cv-root .cv-node:hover .cv-video-bar,
+.cv-root .cv-node.is-selected .cv-video-top,
+.cv-root .cv-node.is-selected .cv-video-bar,
+.cv-root .cv-video:focus-within .cv-video-top,
+.cv-root .cv-video:focus-within .cv-video-bar { opacity: 1; }
+.cv-root .cv-video-ico {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: #fff;
+  transition: background .15s ease;
+}
+.cv-root .cv-video-ico:hover { background: rgba(255, 255, 255, .16); }
+.cv-root .cv-video-ico.is-round { width: 32px; height: 32px; background: rgba(0, 0, 0, .65); }
+.cv-root .cv-video-ico.is-round:hover { background: rgba(0, 0, 0, .85); }
+.cv-root .cv-video-time {
+  flex: none;
+  font-size: 10px;
+  line-height: 1;
+  letter-spacing: 0;
+  color: rgba(255, 255, 255, .92);
+  font-variant-numeric: tabular-nums;
+}
+.cv-root .cv-video-time.is-cur { width: 32px; text-align: right; }
+.cv-root .cv-video-time.is-dur { width: 32px; text-align: left; }
+.cv-root .cv-video-seek {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  height: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 99px;
+  cursor: pointer;
+  outline: none;
+  background: linear-gradient(to right, #fff 0%, #fff var(--seek, 0%), rgba(255, 255, 255, .28) var(--seek, 0%), rgba(255, 255, 255, .28) 100%);
+}
+.cv-root .cv-video-seek::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 10px; border-radius: 50%; background: #fff; border: none; box-shadow: 0 1px 3px rgba(0, 0, 0, .5); }
+.cv-root .cv-video-seek::-moz-range-thumb { width: 10px; height: 10px; border-radius: 50%; background: #fff; border: none; }
+.cv-root .cv-video-seek:disabled { opacity: .5; cursor: default; }
+.cv-root .cv-video-error {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, .6);
+  color: rgba(255, 255, 255, .72);
+  font-size: 12px;
+}
+.cv-root .cv-video:fullscreen { width: 100vw; height: 100vh; }
+.cv-root .cv-video:fullscreen .cv-video-el { object-fit: contain; }
+
+/* ═════════════ 6. 音频节点：紧凑胶囊条（MiniAudioPlayer 功能保留，只换皮） ═════════════ */
+.cv-root .cv-node .cv-node-audio-inner { padding: 12px; }
+.cv-root .cv-node-audio-inner .mini-audio {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 5px 10px 5px 5px;
+  background: rgba(0, 0, 0, .65);
+  border: 1px solid rgba(255, 255, 255, .08);
+  border-radius: 999px;
+  color: #ededed;
+}
+.cv-root .cv-node-audio-inner .mini-audio.is-compact { min-height: 40px; padding: 5px 10px 5px 5px; }
+.cv-root .cv-node-audio-inner .mini-audio-play {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, .14);
+  color: #fff;
+  transition: background .15s ease, color .15s ease, transform .12s ease;
+}
+.cv-root .cv-node-audio-inner .mini-audio-play:hover:not(:disabled) { background: #fff; color: #111; }
+.cv-root .cv-node-audio-inner .mini-audio-play:active:not(:disabled) { transform: scale(.94); }
+.cv-root .cv-node-audio-inner .mini-audio-time {
+  flex: none;
+  font-size: 11px;
+  color: rgba(255, 255, 255, .62);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.cv-root .cv-node-audio-inner .mini-audio-seek {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 40px;
+  width: auto;
+  height: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 99px;
+  cursor: pointer;
+  outline: none;
+  background: linear-gradient(to right, #f5f5f5 0%, #f5f5f5 var(--seek, 0%), rgba(255, 255, 255, .2) var(--seek, 0%), rgba(255, 255, 255, .2) 100%);
+}
+.cv-root .cv-node-audio-inner .mini-audio-seek::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 10px; border-radius: 50%; background: #fff; border: none; box-shadow: 0 1px 3px rgba(0, 0, 0, .5); }
+.cv-root .cv-node-audio-inner .mini-audio-seek::-moz-range-thumb { width: 10px; height: 10px; border-radius: 50%; background: #fff; border: none; }
+.cv-root .cv-node-audio-inner .mini-audio-seek:disabled { opacity: .5; cursor: default; }
+.cv-root .cv-node-audio-inner .mini-audio-mute {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  color: rgba(255, 255, 255, .6);
+}
+.cv-root .cv-node-audio-inner .mini-audio-mute:hover { background: rgba(255, 255, 255, .1); color: #fff; }
+.cv-root .cv-node-audio-inner .mini-audio-error { font-size: 11px; color: #ff9a9a; white-space: nowrap; }
+.cv-root .cv-node-audio .cv-node-missing.is-audio {
+  position: static;
+  height: 40px;
+  min-height: 0;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, .45);
+  color: rgba(218, 218, 218, .3);
+}
+
+/* ═════════════ 7. 生成节点：草稿「尝试：」列表 + 中性化的排队/结果/失败/取消态 ═════════════ */
+.cv-root .cv-node .cv-gen-box { border-radius: 0; background: transparent; color: rgba(218, 218, 218, .5); }
+.cv-root .cv-node .cv-gen-box.is-draft {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 0;
+  min-height: 176px;
+  padding: 12px 16px;
+  overflow: hidden;
+  background: transparent;
+}
+.cv-root .cv-node .cv-gen-box.is-draft::before { content: none; display: none; }
+.cv-root .cv-node .cv-gen-draft-prompt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  margin: 0 0 4px;
+  max-width: none;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  color: rgba(218, 218, 218, .9);
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.cv-root .cv-node .cv-gen-try { display: flex; flex-direction: column; align-items: flex-start; }
+.cv-root .cv-node .cv-gen-try-head {
+  margin: 0 0 4px;
+  padding: 0;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 400;
+  color: rgba(218, 218, 218, .42);
+}
+.cv-root .cv-node .cv-gen-try-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  align-self: flex-start;
+  max-width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 16px;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  color: rgba(218, 218, 218, .84);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.cv-root .cv-node .cv-gen-try-row svg { flex: none; color: rgba(218, 218, 218, .62); }
+.cv-root .cv-node .cv-gen-try-label { overflow: hidden; text-overflow: ellipsis; }
+.cv-root .cv-node .cv-gen-box.is-draft.has-prompt .cv-gen-try-row { height: 28px; }
+
+.cv-root .cv-node .cv-gen-box.is-busy { background: #1a1a1c; border-bottom: 1px solid rgba(255, 255, 255, .05); color: #dadada; }
+.cv-root .cv-node .cv-gen-shimmer {
+  background: linear-gradient(100deg, transparent 25%, rgba(255, 255, 255, .07) 45%, rgba(255, 255, 255, .02) 56%, transparent 76%);
+  background-size: 220% 100%;
+}
+.cv-root .cv-node .cv-gen-progress { color: #dadada; }
+.cv-root .cv-node .cv-gen-pct { color: #f5f5f5; font-weight: 600; }
+.cv-root .cv-node .cv-gen-stage { color: rgba(218, 218, 218, .5); }
+.cv-root .cv-node .cv-gen-box.is-result { background: #000; }
+.cv-root .cv-node .cv-gen-img { object-fit: cover; }
+.cv-root .cv-node .cv-gen-box.is-result.is-video { background: #000; }
+.cv-root .cv-node .cv-gen-video { object-fit: cover; }
+.cv-root .cv-node .cv-gen-draft-inner { color: rgba(218, 218, 218, .45); }
+.cv-root .cv-node .cv-gen-draft-inner > svg { color: rgba(218, 218, 218, .25); }
+.cv-root .cv-node .cv-gen-box.is-failed { background: rgba(248, 113, 113, .05); border-bottom: 1px solid rgba(248, 113, 113, .14); color: #ff9a9a; }
+.cv-root .cv-node .cv-gen-fail-title { color: #ff9a9a; }
+.cv-root .cv-node .cv-gen-error { color: rgba(255, 180, 180, .82); }
+.cv-root .cv-node .cv-btn.cv-gen-retry {
+  background: #f5f5f5;
+  color: #111;
+  border-color: transparent;
+}
+.cv-root .cv-node .cv-btn.cv-gen-retry:hover { background: #fff; color: #000; }
+.cv-root .cv-node .cv-gen-box.is-canceled { background: #1a1a1c; color: rgba(218, 218, 218, .45); }
+.cv-root .cv-node .cv-gen-canceled-label { color: rgba(218, 218, 218, .5); }
+.cv-root .cv-node .cv-gen-prompt {
+  padding: 10px 16px 0;
+  color: #dadada;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 400;
+}
+.cv-root .cv-node .cv-gen-foot { padding: 8px 16px 0; }
+.cv-root .cv-node .cv-gen-meta { font-size: 11.5px; color: rgba(218, 218, 218, .45); }
+.cv-root .cv-node .cv-gen-actions { padding: 10px 12px 12px; gap: 6px; }
+.cv-root .cv-node .cv-gen-act {
+  height: 28px;
+  padding: 0 11px;
+  gap: 5px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(218, 218, 218, .82);
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, .14);
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.cv-root .cv-node .cv-gen-act:hover:not(:disabled) {
+  background: rgba(255, 255, 255, .08);
+  border-color: rgba(255, 255, 255, .3);
+  color: #fff;
+}
+.cv-root .cv-node .cv-gen-act:disabled { opacity: .45; }
+
+/* ═════════════ 8. 连线：细浅灰中点贝塞尔，hover/选中提亮为白 ═════════════ */
+.cv-root .cv-edge-line {
+  fill: none;
+  stroke: rgba(255, 255, 255, .38);
+  stroke-width: 2.5px;
+  stroke-linecap: round;
+  pointer-events: none;
+  transition: stroke .25s ease, stroke-width .25s ease, filter .25s ease;
+}
+.cv-root .cv-edge.is-hover .cv-edge-line,
+.cv-root .cv-edge.is-selected .cv-edge-line {
+  stroke: rgba(255, 255, 255, .92);
+  stroke-width: 3px;
+  filter: drop-shadow(0 0 6px rgba(255, 255, 255, .3));
+}
+.cv-root .cv-edge-hit { pointer-events: stroke; cursor: pointer; }
+.cv-root .cv-edge-temp {
+  fill: none;
+  stroke: rgba(255, 255, 255, .55);
+  stroke-width: 2.5px;
+  stroke-linecap: round;
+  stroke-dasharray: 6 6;
+  opacity: .85;
+  pointer-events: none;
+}
+.cv-root .cv-edge-del {
+  width: 24px;
+  height: 24px;
+  background: #232323;
+  border: 1px solid rgba(255, 255, 255, .16);
+  color: rgba(255, 255, 255, .8);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .5);
+}
+.cv-root .cv-edge-del:hover {
+  background: #f5f5f5;
+  border-color: #f5f5f5;
+  color: #111;
+  transform: translate(-50%, -50%) scale(1.06);
+}
+
+/* ═════════════ 9. 覆盖 canvas.css 的全局表单焦点 / 选中色（限定在节点内部） ═════════════ */
+.cv-root .cv-node-body { padding-bottom: 0; }
+.cv-root .cv-node textarea::selection { background: rgba(255, 255, 255, .24); }
+.cv-root .cv-node button:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, .7);
+  outline-offset: 2px;
+}
+.cv-root .cv-node input:focus-visible,
+.cv-root .cv-node input.cv-video-seek:focus-visible,
+.cv-root .cv-node input.mini-audio-seek:focus-visible { outline: none; }

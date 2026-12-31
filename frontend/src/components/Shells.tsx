@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Bell, Check, ChevronDown, Coins, Copy, FolderKanban, Home, Images, LayoutDashboard, ListChecks, LogOut,
-  Cable, Settings, Sparkles, Users, ScrollText, ShieldCheck, ArrowLeft, Clapperboard, ImagePlus, BrainCircuit
+  Cable, Settings, Sparkles, Users, ScrollText, ShieldCheck, ArrowLeft, Clapperboard, ImagePlus, BrainCircuit, LayoutGrid
 } from 'lucide-react';
 import { useApp } from '../context';
 import { useClickOutside } from '../hooks';
@@ -74,6 +74,7 @@ export function AppShell() {
   const navItems = [
     ...userNav.slice(0, 2),
     { to: '/studio', label: '视频台', shortLabel: '视频台', icon: Clapperboard, end: false },
+    { to: '/canvas', label: '画布', shortLabel: '画布', icon: LayoutGrid, end: false },
     ...userNav.slice(2)
   ];
   return (

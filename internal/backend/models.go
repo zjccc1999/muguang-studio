@@ -1,5 +1,11 @@
 package backend
 
+import (
+	"database/sql"
+	"encoding/json"
+	"strings"
+)
+
 func hasKey(row Row, key string) bool {
 	_, ok := row[key]
 	return ok
@@ -310,4 +316,290 @@ func mapChannelPublic(row Row) map[string]any {
 		"priority": rowInt(row, "priority"), "models": jsonValue(str(row, "models_json"), []any{}),
 		"lastTestAt": nullableString(row, "last_test_at"), "lastTestOk": lastTestOk,
 	}
+}
+
+// ---------- typed fast-path rows (perf 2.0) ----------
+//
+// Hot list endpoints used to materialise every row as map[string]any (one map
+// bucket, one interface box per value and a JSON decode/encode round-trip per
+// JSON column) before the encoder reflected over the maps. The structs below
+// are scanned straight from *sql.Rows and encoded by goccy's compiled struct
+// encoder; JSON columns pass through as json.RawMessage. Each DTO mirrors the
+// matching mapXxx() field-for-field (pinned by TestPerf20FastPathParity).
+
+// rawJSONOr returns text as raw JSON, or fallback when it is blank or invalid —
+// the same contract as jsonValue(text, fallback) without the decode/re-encode.
+func rawJSONOr(text, fallback string) json.RawMessage {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || !json.Valid([]byte(trimmed)) {
+		return json.RawMessage(fallback)
+	}
+	return json.RawMessage(trimmed)
+}
+
+// perfQueryFast streams rows straight into typed structs using the prepared
+// statement cache, skipping the generic Row (map) materialisation of queryRows.
+func perfQueryFast[T any](a *App, query string, scan func(*sql.Rows, *T) error, args ...any) ([]T, error) {
+	st, err := a.stmts.prepare(a.DB, query)
+	if err != nil {
+		return nil, err
+	}
+	var rows *sql.Rows
+	if st != nil {
+		rows, err = st.Query(args...)
+	} else {
+		rows, err = a.DB.Query(query, args...)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]T, 0, 32)
+	for rows.Next() {
+		var d T
+		if err := scan(rows, &d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+type perfAssetDTO struct {
+	ID           int64           `json:"id"`
+	ProjectID    *int64          `json:"projectId"`
+	ProjectTitle string          `json:"projectTitle"`
+	Name         string          `json:"name"`
+	Type         string          `json:"type"`
+	Category     string          `json:"category"`
+	FilePath     string          `json:"filePath"`
+	ThumbPath    string          `json:"thumbPath"`
+	Mime         string          `json:"mime"`
+	Size         int64           `json:"size"`
+	Width        *int64          `json:"width"`
+	Height       *int64          `json:"height"`
+	Duration     *float64        `json:"duration"`
+	Tags         json.RawMessage `json:"tags"`
+	Description  string          `json:"description"`
+	IsSystem     bool            `json:"isSystem"`
+	CreatedBy    *int64          `json:"createdBy"`
+	CreatedAt    string          `json:"createdAt"`
+	UpdatedAt    string          `json:"updatedAt"`
+}
+
+func scanPerfAsset(rows *sql.Rows, d *perfAssetDTO) error {
+	var tags string
+	if err := rows.Scan(&d.ID, &d.ProjectID, &d.ProjectTitle, &d.Name, &d.Type, &d.Category, &d.FilePath, &d.ThumbPath,
+		&d.Mime, &d.Size, &d.Width, &d.Height, &d.Duration, &tags, &d.Description, &d.IsSystem, &d.CreatedBy,
+		&d.CreatedAt, &d.UpdatedAt); err != nil {
+		return err
+	}
+	d.Tags = rawJSONOr(tags, "[]")
+	return nil
+}
+
+type perfProjectDTO struct {
+	ID           int64  `json:"id"`
+	Title        string `json:"title"`
+	Synopsis     string `json:"synopsis"`
+	Genre        string `json:"genre"`
+	Style        string `json:"style"`
+	AspectRatio  string `json:"aspectRatio"`
+	CoverTheme   string `json:"coverTheme"`
+	CoverAsset   string `json:"coverAsset"`
+	Status       string `json:"status"`
+	OwnerID      *int64 `json:"ownerId"`
+	CreatedAt    string `json:"createdAt"`
+	UpdatedAt    string `json:"updatedAt"`
+	EpisodeCount int64  `json:"episodeCount"`
+	ShotCount    int64  `json:"shotCount"`
+	ReadyCount   int64  `json:"readyCount"`
+	OwnerName    string `json:"ownerName,omitempty"`
+}
+
+func scanPerfProject(rows *sql.Rows, d *perfProjectDTO) error {
+	var ownerName *string // NULL when the project has no (existing) owner
+	if err := rows.Scan(&d.ID, &d.Title, &d.Synopsis, &d.Genre, &d.Style, &d.AspectRatio, &d.CoverTheme, &d.CoverAsset,
+		&d.Status, &d.OwnerID, &d.CreatedAt, &d.UpdatedAt, &ownerName, &d.EpisodeCount, &d.ShotCount, &d.ReadyCount); err != nil {
+		return err
+	}
+	if ownerName != nil {
+		d.OwnerName = *ownerName
+	}
+	return nil
+}
+
+type perfGenerationDTO struct {
+	ID             string          `json:"id"`
+	ProjectID      *int64          `json:"projectId"`
+	EpisodeID      *int64          `json:"episodeId"`
+	ShotID         *int64          `json:"shotId"`
+	UserID         *int64          `json:"userId"`
+	ChannelID      *int64          `json:"channelId"`
+	ChannelName    string          `json:"channelName"`
+	Provider       string          `json:"provider"`
+	ModelID        string          `json:"modelId"`
+	ModelKey       string          `json:"modelKey"`
+	ModelName      string          `json:"modelName"`
+	Mode           string          `json:"mode"`
+	Prompt         string          `json:"prompt"`
+	NegativePrompt string          `json:"negativePrompt"`
+	Duration       int64           `json:"duration"`
+	Resolution     string          `json:"resolution"`
+	Ratio          string          `json:"ratio"`
+	References     json.RawMessage `json:"references"`
+	Voice          string          `json:"voice"`
+	Options        json.RawMessage `json:"options"`
+	Status         string          `json:"status"`
+	Progress       int64           `json:"progress"`
+	Stage          string          `json:"stage"`
+	ProviderTaskID string          `json:"providerTaskId"`
+	VideoURL       string          `json:"videoUrl"`
+	ThumbURL       string          `json:"thumbUrl"`
+	ErrorMessage   string          `json:"errorMessage"`
+	CostEstimate   float64         `json:"costEstimate"`
+	ActualCost     *float64        `json:"actualCost"`
+	Currency       string          `json:"currency"`
+	CreditsCharged int64           `json:"creditsCharged"`
+	Refunded       bool            `json:"refunded"`
+	ElapsedMs      *int64          `json:"elapsedMs"`
+	Logs           json.RawMessage `json:"logs"`
+	CreatedAt      string          `json:"createdAt"`
+	StartedAt      *string         `json:"startedAt"`
+	CompletedAt    *string         `json:"completedAt"`
+	UpdatedAt      string          `json:"updatedAt"`
+	ProjectTitle   string          `json:"projectTitle"`
+	ShotCode       string          `json:"shotCode"`
+	ShotTitle      string          `json:"shotTitle"`
+	UserName       string          `json:"userName"`
+	EpisodeNumber  *int64          `json:"episodeNumber"`
+	ExpiredAt      *string         `json:"expiredAt"`
+}
+
+// perfGenerationFrom mirrors mediaGenJoin with explicit columns so nullable
+// text is COALESCEd to ” (str() semantics) and NULLs scan into pointers.
+const perfGenerationFrom = ` FROM generations g
+  LEFT JOIN projects p ON p.id = g.project_id
+  LEFT JOIN shots s ON s.id = g.shot_id
+  LEFT JOIN users u ON u.id = g.user_id
+  LEFT JOIN episodes e ON e.id = g.episode_id`
+
+const perfGenerationDetailCols = `g.id, g.project_id, g.episode_id, g.shot_id, g.user_id, g.channel_id,
+  g.channel_name, g.provider, g.model_id, g.model_key, g.model_name, g.mode, g.prompt, g.negative_prompt, g.duration,
+  g.resolution, g.ratio, g.references_json, g.voice, g.options_json, g.status, g.progress, g.stage,
+  COALESCE(g.provider_task_id, ''), COALESCE(g.video_url, ''), COALESCE(g.thumb_url, ''), COALESCE(g.error_message, ''),
+  g.cost_estimate, g.actual_cost, g.currency, g.credits_charged, g.refunded, g.elapsed_ms, g.logs_json, g.created_at,
+  g.started_at, g.completed_at, g.updated_at, g.expired_at,
+  COALESCE(p.title, ''), COALESCE(s.code, ''), COALESCE(s.title, ''), COALESCE(u.name, ''), e.number`
+
+// perfGenerationSlimCols skips the heavy JSON/prompt-side columns entirely so
+// SQLite never copies them out of the record; the literals match the defaults
+// jsonValue()/str() produce when the column is absent from the row.
+const perfGenerationSlimCols = `g.id, g.project_id, g.episode_id, g.shot_id, g.user_id, g.channel_id,
+  g.channel_name, g.provider, g.model_id, g.model_key, g.model_name, g.mode, g.prompt, '' AS negative_prompt, g.duration,
+  g.resolution, g.ratio, '[]' AS references_json, '' AS voice, '{}' AS options_json, g.status, g.progress, g.stage,
+  COALESCE(g.provider_task_id, ''), COALESCE(g.video_url, ''), COALESCE(g.thumb_url, ''), COALESCE(g.error_message, ''),
+  g.cost_estimate, g.actual_cost, g.currency, g.credits_charged, g.refunded, g.elapsed_ms, '[]' AS logs_json, g.created_at,
+  g.started_at, g.completed_at, g.updated_at, g.expired_at,
+  COALESCE(p.title, ''), COALESCE(s.code, ''), COALESCE(s.title, ''), COALESCE(u.name, ''), e.number`
+
+func scanPerfGeneration(rows *sql.Rows, d *perfGenerationDTO) error {
+	var refs, opts, logs string
+	if err := rows.Scan(&d.ID, &d.ProjectID, &d.EpisodeID, &d.ShotID, &d.UserID, &d.ChannelID,
+		&d.ChannelName, &d.Provider, &d.ModelID, &d.ModelKey, &d.ModelName, &d.Mode, &d.Prompt, &d.NegativePrompt, &d.Duration,
+		&d.Resolution, &d.Ratio, &refs, &d.Voice, &opts, &d.Status, &d.Progress, &d.Stage,
+		&d.ProviderTaskID, &d.VideoURL, &d.ThumbURL, &d.ErrorMessage,
+		&d.CostEstimate, &d.ActualCost, &d.Currency, &d.CreditsCharged, &d.Refunded, &d.ElapsedMs, &logs, &d.CreatedAt,
+		&d.StartedAt, &d.CompletedAt, &d.UpdatedAt, &d.ExpiredAt,
+		&d.ProjectTitle, &d.ShotCode, &d.ShotTitle, &d.UserName, &d.EpisodeNumber); err != nil {
+		return err
+	}
+	d.References = rawJSONOr(refs, "[]")
+	d.Options = rawJSONOr(opts, "{}")
+	d.Logs = rawJSONOr(logs, "[]")
+	if d.Currency == "" {
+		d.Currency = "CNY"
+	}
+	return nil
+}
+
+type perfImageGenerationDTO struct {
+	ID             string          `json:"id"`
+	UserID         *int64          `json:"userId"`
+	UserName       string          `json:"userName"`
+	ChannelID      *int64          `json:"channelId"`
+	ChannelName    string          `json:"channelName"`
+	Provider       string          `json:"provider"`
+	ModelID        string          `json:"modelId"`
+	ModelKey       string          `json:"modelKey"`
+	ModelName      string          `json:"modelName"`
+	Prompt         string          `json:"prompt"`
+	Resolution     string          `json:"resolution"`
+	Ratio          string          `json:"ratio"`
+	OutputFormat   string          `json:"outputFormat"`
+	Quality        string          `json:"quality"`
+	Transparent    bool            `json:"transparent"`
+	References     json.RawMessage `json:"references"`
+	Status         string          `json:"status"`
+	Progress       int64           `json:"progress"`
+	Stage          string          `json:"stage"`
+	ProviderTaskID string          `json:"providerTaskId"`
+	ImageURL       string          `json:"imageUrl"`
+	ThumbURL       string          `json:"thumbUrl"`
+	Width          *int64          `json:"width"`
+	Height         *int64          `json:"height"`
+	ErrorMessage   string          `json:"errorMessage"`
+	CostEstimate   float64         `json:"costEstimate"`
+	ActualCost     *float64        `json:"actualCost"`
+	Currency       string          `json:"currency"`
+	CreditsCharged int64           `json:"creditsCharged"`
+	Refunded       bool            `json:"refunded"`
+	ElapsedMs      *int64          `json:"elapsedMs"`
+	Logs           json.RawMessage `json:"logs"`
+	CreatedAt      string          `json:"createdAt"`
+	StartedAt      *string         `json:"startedAt"`
+	CompletedAt    *string         `json:"completedAt"`
+	UpdatedAt      string          `json:"updatedAt"`
+	ExpiredAt      *string         `json:"expiredAt"`
+}
+
+const perfImageFrom = ` FROM image_generations ig
+  LEFT JOIN users u ON u.id = ig.user_id`
+
+const perfImageDetailCols = `ig.id, ig.user_id, COALESCE(u.name, ''), ig.channel_id, ig.channel_name, ig.provider,
+  ig.model_id, ig.model_key, ig.model_name, ig.prompt, ig.resolution, ig.ratio, ig.output_format, ig.quality, ig.transparent,
+  ig.references_json, ig.status, ig.progress, ig.stage, COALESCE(ig.provider_task_id, ''), COALESCE(ig.image_url, ''),
+  COALESCE(ig.thumb_url, ''), ig.width, ig.height, COALESCE(ig.error_message, ''), ig.cost_estimate, ig.actual_cost,
+  ig.currency, ig.credits_charged, ig.refunded, ig.elapsed_ms, ig.logs_json, ig.created_at, ig.started_at,
+  ig.completed_at, ig.updated_at, ig.expired_at`
+
+const perfImageSlimCols = `ig.id, ig.user_id, COALESCE(u.name, ''), ig.channel_id, ig.channel_name, ig.provider,
+  ig.model_id, ig.model_key, ig.model_name, ig.prompt, ig.resolution, ig.ratio, ig.output_format, ig.quality, ig.transparent,
+  '[]' AS references_json, ig.status, ig.progress, ig.stage, COALESCE(ig.provider_task_id, ''), COALESCE(ig.image_url, ''),
+  COALESCE(ig.thumb_url, ''), ig.width, ig.height, COALESCE(ig.error_message, ''), ig.cost_estimate, ig.actual_cost,
+  ig.currency, ig.credits_charged, ig.refunded, ig.elapsed_ms, '[]' AS logs_json, ig.created_at, ig.started_at,
+  ig.completed_at, ig.updated_at, ig.expired_at`
+
+func scanPerfImageGeneration(rows *sql.Rows, d *perfImageGenerationDTO) error {
+	var refs, logs string
+	if err := rows.Scan(&d.ID, &d.UserID, &d.UserName, &d.ChannelID, &d.ChannelName, &d.Provider,
+		&d.ModelID, &d.ModelKey, &d.ModelName, &d.Prompt, &d.Resolution, &d.Ratio, &d.OutputFormat, &d.Quality, &d.Transparent,
+		&refs, &d.Status, &d.Progress, &d.Stage, &d.ProviderTaskID, &d.ImageURL,
+		&d.ThumbURL, &d.Width, &d.Height, &d.ErrorMessage, &d.CostEstimate, &d.ActualCost,
+		&d.Currency, &d.CreditsCharged, &d.Refunded, &d.ElapsedMs, &logs, &d.CreatedAt, &d.StartedAt,
+		&d.CompletedAt, &d.UpdatedAt, &d.ExpiredAt); err != nil {
+		return err
+	}
+	d.References = rawJSONOr(refs, "[]")
+	d.Logs = rawJSONOr(logs, "[]")
+	if d.OutputFormat == "" {
+		d.OutputFormat = "png"
+	}
+	if d.Currency == "" {
+		d.Currency = "CNY"
+	}
+	return nil
 }

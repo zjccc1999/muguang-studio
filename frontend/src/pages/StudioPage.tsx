@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
-  AlertCircle, ArrowLeft, ArrowRight, AtSign, AudioLines, Check, ChevronRight, Clock3, Copy,
+  AlertCircle, ArrowLeft, ArrowRight, Check, ChevronRight, Clock3, Copy,
   FileText, Film, FolderOpen, Image as ImageIcon, Images, Info, Layers3,
   Maximize2, Plus, RotateCcw, Save, Search, SlidersHorizontal, Sparkles, Trash2,
   UploadCloud, Video, WandSparkles, X
@@ -14,12 +14,15 @@ import {
 } from '../constants';
 import type { Asset, AssetRef, Channel, Episode, Generation, ProjectDetail, PromptTemplate, Shot } from '../types';
 import { categoryLabel, copyText, creditsToYuan, isActiveStatus, statusLabel } from '../utils';
-import { AssetThumb, Waveform } from '../components/AssetThumb';
+import { videoCreditsFor } from '../videoPricing';
+import { AssetThumb } from '../components/AssetThumb';
 import {
   ConfirmDialog, EmptyState, Modal, SelectMenu, Spinner
 } from '../components/ui';
 import { StylePickerModal, applyPresetToPrompt } from '../components/StylePicker';
 import { ReferenceLightbox, type LightboxItem } from '../components/ReferenceLightbox';
+import { MentionPromptEditor, type MentionItem, type MentionPromptEditorHandle } from '../components/studio/MentionPromptEditor';
+import { RefShelfStrip } from '../components/studio/RefShelfStrip';
 import { MAX_STUDIO_REFS, RefMedia, assetToRef, mergeRefs, normalizeRef, refOriginalSrc, refThumbSrc } from '../components/studio/refMedia';
 import {
   DURATION_MIN, FALLBACK_CFG, MODES, PROMPT_CHIPS, RATIOS,
@@ -79,8 +82,6 @@ export default function StudioPage() {
   const [saveState, setSaveState] = useState<'saved' | 'dirty' | 'saving' | 'error'>('saved');
   const [promptError, setPromptError] = useState(false);
   const [showNegative, setShowNegative] = useState(false);
-  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
-  const [mentionStart, setMentionStart] = useState(0);
   const [stylePickerOpen, setStylePickerOpen] = useState(false);
   const [appliedStyleId, setAppliedStyleId] = useState<string | null>(null);
   const [refreshingGens, setRefreshingGens] = useState(false);
@@ -108,7 +109,7 @@ export default function StudioPage() {
   const activeShotIdRef = useRef<number | null>(null);
   const activeEpisodeIdRef = useRef<number | null>(null);
   const shotDraftsRef = useRef<Record<number, any>>({});
-  const promptRef = useRef<HTMLTextAreaElement | null>(null);
+  const editorRef = useRef<MentionPromptEditorHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const uploadTargetRef = useRef<'refs' | 'first' | 'last'>('refs');
   const gensRefreshBusyRef = useRef(false);
@@ -134,7 +135,6 @@ export default function StudioPage() {
   useEffect(() => { activeShotIdRef.current = activeShotId; }, [activeShotId]);
   useEffect(() => { activeEpisodeIdRef.current = activeEpisodeId; }, [activeEpisodeId]);
   useEffect(() => { setLightbox(null); }, [activeShotId]);
-  useEffect(() => { setMentionQuery(null); }, [form.mode, activeShotId]);
   useEffect(() => {
     setLightbox((prev) => (prev && ((prev.kind === 'refs' && form.mode !== 'omniref') || (prev.kind === 'frames' && form.mode !== 'first_last')) ? null : prev));
   }, [form.mode]);
@@ -426,7 +426,6 @@ export default function StudioPage() {
       }, ch, m, cfg);
       updateForm(next);
       setAppliedStyleId(null);
-      setMentionQuery(null);
       notify('已载入该版本的参数与提示词');
     } else notify('原渠道或模型已不可用，无法载入该版本参数', 'info');
   }, [channels, cfg, notify, updateForm]);
@@ -539,7 +538,7 @@ export default function StudioPage() {
     if (form.prompt.trim().length < 2) {
       setPromptError(true);
       notify('请先写下画面描述，再开始生成', 'error');
-      promptRef.current?.focus();
+      editorRef.current?.focus();
       return;
     }
     if (form.prompt.trim().length > 8000) { notify('画面描述不能超过 8000 个字符', 'error'); return; }
@@ -652,9 +651,9 @@ export default function StudioPage() {
     } finally { generationBusyRef.current = false; setSubmitting(false); }
   }
 
+  // Prompt chips: a focused editor inserts at the caret; otherwise the editor appends with the "，" join rule.
   function appendPrompt(text: string) {
-    const next = form.prompt.trim() ? `${form.prompt.replace(/[，。；,\s]+$/, '')}，${text}` : text;
-    updateForm({ prompt: next });
+    editorRef.current?.insertText(text);
     setPromptError(false);
   }
 
@@ -802,7 +801,6 @@ export default function StudioPage() {
     setPromptError(false);
     setTemplateOpen(false);
     setAppliedStyleId(null);
-    setMentionQuery(null);
     notify(`已应用提示词模板「${t.title}」`);
     post(`/prompt-templates/${t.id}/use`).catch(() => {});
   }
@@ -868,8 +866,10 @@ export default function StudioPage() {
     );
   }
 
-  const cost = (model?.pricePerSecond || 0) * form.duration;
-  const creditsCost = Math.ceil(cost * 100);
+  // 全能参考模式带参考视频时，按模型配置的「视频参考价」档计价（与后端 mediaVideoPriceWithVideoRef 一致）。
+  const hasVideoRef = form.mode === 'omniref' && form.references.some((ref) => ref.mediaType === 'video');
+  const creditsCost = videoCreditsFor(model, form.duration, form.resolution, hasVideoRef);
+  const cost = creditsCost / 100;
   const fallbackRatio = detail.project.aspectRatio || '9:16';
   const appliedStyle = STYLE_PRESETS.find((s) => s.id === appliedStyleId) || null;
   const { channelOptions, modelOptions, resolutionOptions, durationBounds, durationPresets } = settingsOptions(channels, channel, model, defaultChannelId);
@@ -883,19 +883,21 @@ export default function StudioPage() {
   ];
   const templateCategories = ['全部', ...Array.from(new Set(templates.map((t) => t.category)))];
   const filteredTemplates = templates.filter((t) => (templateCategory === '全部' || t.category === templateCategory) && (!templateSearch.trim() || `${t.title}${t.description}${t.content}`.toLowerCase().includes(templateSearch.trim().toLowerCase())));
-  const mentionItems: { token: string; short: string; name: string; kind: string }[] = [];
+  // Every mention item carries the AssetRef it points at so the editor can render a real thumbnail pill
+  // and a hover preview. Tokens are byte-identical to what the backend/persistence expects.
+  const richMentionItems: MentionItem[] = [];
   if (form.mode === 'omniref') {
     let ci = 0, cv = 0, ca = 0;
     for (const ref of form.references) {
-      if (ref.mediaType === 'video') { cv++; mentionItems.push({ token: `@视频${cv}（${ref.name}）`, short: `@视频${cv}`, name: ref.name, kind: 'video' }); }
-      else if (ref.mediaType === 'audio') { ca++; mentionItems.push({ token: `@音频${ca}（${ref.name}）`, short: `@音频${ca}`, name: ref.name, kind: 'audio' }); }
-      else { ci++; mentionItems.push({ token: `@图${ci}（${ref.name}）`, short: `@图${ci}`, name: ref.name, kind: 'image' }); }
+      if (ref.mediaType === 'video') { cv++; richMentionItems.push({ token: `@视频${cv}（${ref.name}）`, short: `@视频${cv}`, name: ref.name, kind: 'video', ref }); }
+      else if (ref.mediaType === 'audio') { ca++; richMentionItems.push({ token: `@音频${ca}（${ref.name}）`, short: `@音频${ca}`, name: ref.name, kind: 'audio', ref }); }
+      else { ci++; richMentionItems.push({ token: `@图${ci}（${ref.name}）`, short: `@图${ci}`, name: ref.name, kind: 'image', ref }); }
     }
   } else if (form.mode === 'first_last') {
-    if (form.firstRef) mentionItems.push({ token: `@首帧（${form.firstRef.name}）`, short: '@首帧', name: form.firstRef.name, kind: 'image' });
-    if (form.lastRef) mentionItems.push({ token: `@尾帧（${form.lastRef.name}）`, short: '@尾帧', name: form.lastRef.name, kind: 'image' });
+    if (form.firstRef) richMentionItems.push({ token: `@首帧（${form.firstRef.name}）`, short: '@首帧', name: form.firstRef.name, kind: 'image', ref: form.firstRef });
+    if (form.lastRef) richMentionItems.push({ token: `@尾帧（${form.lastRef.name}）`, short: '@尾帧', name: form.lastRef.name, kind: 'image', ref: form.lastRef });
   }
-  // 灯箱数据只在打开时按当前模式构建：素材编号与 mentionItems 完全一致；首尾帧只列出已设置的帧。
+  // 灯箱数据只在打开时按当前模式构建：素材编号与 richMentionItems 完全一致；首尾帧只列出已设置的帧。
   const lightboxItems: LightboxItem[] = [];
   if (lightbox?.kind === 'refs' && form.mode === 'omniref') {
     let ci = 0, cv = 0, ca = 0;
@@ -925,49 +927,10 @@ export default function StudioPage() {
       });
     });
   }
-  const mentionOptions = mentionQuery === null ? [] : mentionItems.filter((it) => {
-    const q = mentionQuery.toLowerCase();
-    return !q || it.name.toLowerCase().includes(q) || it.short.replace('@', '').toLowerCase().includes(q) || it.token.toLowerCase().includes(q);
-  });
-
-  function addMention(item: { token: string; short: string; name: string }) {
-    const el = promptRef.current;
-    const value = form.prompt;
-    const focused = Boolean(el && document.activeElement === el);
-    const selStart = focused && el ? (el.selectionStart ?? value.length) : value.length;
-    const selEnd = focused && el ? Math.max(selStart, el.selectionEnd ?? selStart) : selStart;
-    // Only replace the "@query" span when the caret is still inside the query that opened the suggestion list.
-    const querySpanValid = focused && mentionQuery !== null && mentionStart >= 0 && mentionStart <= selStart
-      && /^@[^\s@]{0,12}$/.test(value.slice(mentionStart, selStart));
-    const start = querySpanValid ? mentionStart : selStart;
-    const end = Math.max(start, selEnd);
-    const before = value.slice(0, start);
-    const after = value.slice(end);
-    const needSpace = before && !/[\s，。；：、,.!?！？]$/.test(before) ? ' ' : '';
-    const inserted = `${needSpace}${item.token} `;
-    const next = before + inserted + after.replace(/^\s+/, '');
+  // The rich editor serializes its DOM back to the same plain prompt string; @ suggestions live inside it.
+  function handlePromptChange(next: string) {
     updateForm({ prompt: next });
-    setMentionQuery(null);
-    setPromptError(false);
-    const pos = (before + inserted).length;
-    requestAnimationFrame(() => {
-      const node = promptRef.current;
-      node?.focus();
-      node?.setSelectionRange(pos, pos);
-    });
-  }
-  function syncMention(value: string, caret: number) {
-    const before = value.slice(0, caret);
-    const m = mentionItems.length ? before.match(/@([^\s@]{0,12})$/) : null;
-    if (m) {
-      setMentionQuery(m[1]);
-      setMentionStart(caret - m[0].length);
-    } else if (mentionQuery !== null) setMentionQuery(null);
-  }
-  function handlePromptChange(value: string, caret: number) {
-    updateForm({ prompt: value });
-    if (promptError && value.trim().length >= 2) setPromptError(false);
-    syncMention(value, caret);
+    if (promptError && next.trim().length >= 2) setPromptError(false);
   }
   function applyStyle(style: StylePreset | null) {
     updateForm({ prompt: applyPresetToPrompt(form.prompt, appliedStyle, style, '。') });
@@ -1150,24 +1113,14 @@ export default function StudioPage() {
                 {form.mode === 'omniref' && <div className="block-label-actions"><button type="button" className="text-btn" onClick={autoMatchAssets}><WandSparkles size={13}/>自动匹配资产</button><button type="button" className="text-btn" onClick={() => openPicker('refs')}><Images size={13}/>从资产库选择</button></div>}
               </div>
               {form.mode === 'omniref' && (
-                <div className="ref-shelf">
-                  <button type="button" className="ref-upload-tile" onClick={() => triggerUpload('refs')} disabled={uploadingRef}>
-                    {uploadingRef ? <Spinner size={20}/> : <UploadCloud size={20}/>}<span>{uploadingRef ? '上传中…' : '上传素材'}</span><small>图片 / 视频 / 音频</small>
-                  </button>
-                  {form.references.map((ref, i) => (
-                    <div className={`ref-card type-${ref.mediaType}`} key={`${ref.assetId || ref.url}-${i}`} title={ref.name}>
-                      <button type="button" className="ref-card-open" onClick={() => setLightbox({ kind: 'refs', index: i })} aria-label={`放大查看 ${ref.name}`} title={`点击放大查看 ${ref.name}`}>
-                        {ref.mediaType === 'image' ? <RefMedia item={ref} iconSize={24} alt={ref.name}/> : (
-                          <span className="ref-placeholder">{ref.mediaType === 'video' ? (ref.thumbPath ? <RefMedia item={ref} iconSize={26}/> : <Film size={26}/>) : <AudioLines size={26}/>}<Waveform bars={12}/></span>
-                        )}
-                        <span className="ref-zoom-chip" aria-hidden="true"><Maximize2 size={12}/></span>
-                      </button>
-                      <div className="ref-card-info"><strong>{ref.name}</strong><span>{ref.mediaType === 'video' ? '参考视频' : ref.mediaType === 'audio' ? '参考音频' : (ref.category && ref.category !== 'other' ? categoryLabel(ref.category) : '参考图')}</span></div>
-                      <button type="button" className="ref-remove" onClick={() => removeRef('refs', i)} aria-label={`移除 ${ref.name}`}><X size={12}/></button>
-                    </div>
-                  ))}
-                  {form.references.length === 0 && <div className="ref-shelf-empty"><ImageIcon size={18}/><span>还没有参考素材。上传，或点击右上角「自动匹配资产」。</span></div>}
-                </div>
+                <RefShelfStrip
+                  refs={form.references}
+                  uploading={uploadingRef}
+                  onOpen={(i) => setLightbox({ kind: 'refs', index: i })}
+                  onRemove={(i) => removeRef('refs', i)}
+                  onUpload={() => triggerUpload('refs')}
+                  onPick={() => openPicker('refs')}
+                />
               )}
               {form.mode === 'first_last' && (
                 <div className="frame-slots">
@@ -1203,7 +1156,7 @@ export default function StudioPage() {
 
             <div className="prompt-block">
               <div className="prompt-label-row">
-                <label htmlFor="prompt-textarea">画面描述 <em>*</em></label>
+                <label htmlFor="prompt-textarea" onClick={() => editorRef.current?.focus()}>画面描述 <em>*</em></label>
                 <div className="prompt-tools">
                   {appliedStyle && <span className="style-trigger-chip"><span>{appliedStyle.name}</span><button type="button" title="清除预设风格" onClick={() => applyStyle(null)}><X size={11}/></button></span>}
                   <button type="button" className="style-trigger-btn" onClick={() => setStylePickerOpen(true)}><Sparkles size={12}/>预设风格</button>
@@ -1211,45 +1164,20 @@ export default function StudioPage() {
                   <span className={`char-count ${form.prompt.length > 7600 ? 'is-warn' : ''}`}>{form.prompt.length} / 8000</span>
                 </div>
               </div>
-              {mentionItems.length > 0 && (
-                <div className="mention-bar">
-                  <span className="mention-title"><AtSign size={13}/>引用素材</span>
-                  <div className="mention-chips">
-                    {mentionItems.map((it) => (
-                      <button type="button" key={it.token} className={`mention-chip kind-${it.kind}`} onMouseDown={(e) => e.preventDefault()} onClick={() => addMention(it)} title={`在画面描述中插入 ${it.token}`}>
-                        <b>{it.short}</b><span>{it.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                  <small>点击插入，或在描述里输入 @ 选择</small>
-                </div>
-              )}
-              {mentionQuery !== null && (
-                <div className="mention-suggest">
-                  <span><AtSign size={12}/>选择要引用的素材</span>
-                  {mentionOptions.length ? mentionOptions.map((it) => (
-                    <button type="button" key={it.token} onMouseDown={(e) => e.preventDefault()} onClick={() => addMention(it)}><b>{it.short}</b>{it.name}</button>
-                  )) : <small>没有匹配的素材，继续输入或按 Esc 关闭</small>}
-                </div>
-              )}
-              <textarea
+              <MentionPromptEditor
+                ref={editorRef}
                 id="prompt-textarea"
-                ref={promptRef}
-                className={`prompt-textarea ${promptError ? 'has-error' : ''}`}
-                rows={7}
-                maxLength={8000}
+                className="prompt-rich"
                 value={form.prompt}
-                onChange={(e) => handlePromptChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
-                onSelect={(e) => syncMention(e.currentTarget.value, e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
-                onBlur={() => setMentionQuery(null)}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
-                  if (mentionQuery !== null && mentionOptions.length && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey))) { e.preventDefault(); addMention(mentionOptions[0]); return; }
-                  if (mentionQuery !== null && e.key === 'Escape') { setMentionQuery(null); return; }
-                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') handleGenerate();
-                }}
-                placeholder="描述这个镜头：谁、在哪里、正在做什么；输入 @ 可引用上方素材，例如「@图1（林晚）回头看向 @图2（雨夜老港口）」。&#10;再写清光线、景别、运镜、情绪和声音……"
+                onChange={handlePromptChange}
+                items={richMentionItems}
+                placeholder={'描述这个镜头：谁、在哪里、正在做什么；输入 @ 可引用上方素材，例如「@图1（林晚）回头看向 @图2（雨夜老港口）」。\n再写清光线、景别、运镜、情绪和声音……'}
+                maxLength={8000}
+                error={promptError}
+                onSubmit={handleGenerate}
+                ariaLabel="画面描述"
               />
+              <div className="prompt-rich-hint">输入 @ 可引用素材 · 悬停胶囊可预览 · Ctrl+Enter 生成</div>
               {promptError && <div className="field-error"><AlertCircle size={13}/>请填写画面描述后再生成</div>}
               <div className="prompt-foot">
                 <button type="button" className="negative-toggle" onClick={() => setShowNegative((v) => !v)}>{showNegative ? '收起' : '添加'}负面提示词 <ChevronRight size={13} className={showNegative ? 'rotate' : ''}/></button>

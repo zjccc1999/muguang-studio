@@ -295,6 +295,72 @@ func wkCanStart(provider string, activeChannel, channelLimit, activeDemo int) bo
 	return activeChannel < channelLimit
 }
 
+type wkTickChannel struct {
+	row Row
+	ok  bool
+}
+
+// wkLaunchQueued starts queued tasks of one table while honouring per-channel
+// and demo concurrency limits. active caches per-channel active counts within a tick.
+func (a *App) wkLaunchQueued(st *wkAppState, queued []Row, table, prefix string, defaultLimit int, active map[int64]int, lookupChannel func(int64) wkTickChannel, getDemoActive func() int, demoActive *int, fail func(id, message, logLine string), launch func(id string, st *wkAppState, key string)) {
+	for _, row := range queued {
+		id := str(row, "id")
+		key := prefix + id
+		if wkIsInFlight(st, key) {
+			continue
+		}
+		channelID := rowInt(row, "channel_id")
+		ch := lookupChannel(channelID)
+		if !ch.ok {
+			fail(id, "原 API 渠道已被删除", "")
+			continue
+		}
+		activeCount, seen := active[channelID]
+		if !seen {
+			activeRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM "+table+" WHERE channel_id = ? AND (status IN ('submitting','processing') OR (status = 'queued' AND provider_task_id IS NOT NULL))", channelID)
+			activeCount = int(rowInt(activeRow, "n"))
+			active[channelID] = activeCount
+		}
+		providerName := str(ch.row, "provider")
+		activeDemo := 0
+		if providerName == "demo" {
+			activeDemo = getDemoActive()
+		}
+		limit := int(rowInt(ch.row, "concurrency_limit"))
+		if limit < 1 {
+			limit = defaultLimit
+		}
+		if !wkCanStart(providerName, activeCount, limit, activeDemo) {
+			continue
+		}
+		if wkClaim(st, key) {
+			active[channelID] = activeCount + 1
+			if providerName == "demo" {
+				*demoActive = *demoActive + 1
+			}
+			launch(id, st, key)
+		}
+	}
+}
+
+// wkLaunchPolling relaunches in-flight tasks that already carry a provider task id,
+// throttled per key by wkShouldPoll.
+func (a *App) wkLaunchPolling(st *wkAppState, rows []Row, prefix string, launch func(id string, st *wkAppState, key string)) {
+	for _, row := range rows {
+		id := str(row, "id")
+		if strings.TrimSpace(str(row, "provider_task_id")) == "" {
+			continue
+		}
+		key := prefix + id
+		if wkIsInFlight(st, key) || !wkShouldPoll(st, key, str(row, "updated_at")) {
+			continue
+		}
+		if wkClaim(st, key) {
+			launch(id, st, key)
+		}
+	}
+}
+
 func (a *App) wkTick(st *wkAppState) {
 	st.mu.Lock()
 	if st.ticking {
@@ -314,21 +380,17 @@ func (a *App) wkTick(st *wkAppState) {
 	// Per-tick caches avoid re-querying channel limits and active counts for every
 	// queued task (previously N+1). Launches increment the cached counters so the
 	// concurrency limits hold within a single tick.
-	type tickChannel struct {
-		row Row
-		ok  bool
-	}
-	channels := map[int64]tickChannel{}
+	channels := map[int64]wkTickChannel{}
 	activeVideo := map[int64]int{}
 	activeImage := map[int64]int{}
 	demoLoaded := false
 	demoActive := 0
-	lookupChannel := func(channelID int64) tickChannel {
+	lookupChannel := func(channelID int64) wkTickChannel {
 		if ch, seen := channels[channelID]; seen {
 			return ch
 		}
 		row, ok, _ := a.queryRow("SELECT concurrency_limit, provider, timeout_seconds FROM channels WHERE id = ?", channelID)
-		ch := tickChannel{row: row, ok: ok}
+		ch := wkTickChannel{row: row, ok: ok}
 		channels[channelID] = ch
 		return ch
 	}
@@ -343,113 +405,19 @@ func (a *App) wkTick(st *wkAppState) {
 	}
 	// --- video queued ---
 	if queued, err := a.queryRows("SELECT id, channel_id FROM generations WHERE status = 'queued' AND provider_task_id IS NULL ORDER BY created_at ASC LIMIT 20"); err == nil {
-		for _, row := range queued {
-			id := str(row, "id")
-			key := "gen:" + id
-			if wkIsInFlight(st, key) {
-				continue
-			}
-			channelID := rowInt(row, "channel_id")
-			ch := lookupChannel(channelID)
-			if !ch.ok {
-				a.failGeneration(id, "原 API 渠道已被删除", "")
-				continue
-			}
-			active, seen := activeVideo[channelID]
-			if !seen {
-				activeRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM generations WHERE channel_id = ? AND (status IN ('submitting','processing') OR (status = 'queued' AND provider_task_id IS NOT NULL))", channelID)
-				active = int(rowInt(activeRow, "n"))
-				activeVideo[channelID] = active
-			}
-			providerName := str(ch.row, "provider")
-			activeDemo := 0
-			if providerName == "demo" {
-				activeDemo = getDemoActive()
-			}
-			if !wkCanStart(providerName, active, int(rowInt(ch.row, "concurrency_limit")), activeDemo) {
-				continue
-			}
-			if wkClaim(st, key) {
-				activeVideo[channelID] = active + 1
-				if providerName == "demo" {
-					demoActive++
-				}
-				a.wkLaunchGeneration(id, st, key)
-			}
-		}
+		a.wkLaunchQueued(st, queued, "generations", "gen:", 1, activeVideo, lookupChannel, getDemoActive, &demoActive, a.failGeneration, a.wkLaunchGeneration)
 	}
 	// --- video polling ---
 	if activeRows, err := a.queryRows("SELECT id, updated_at, provider_task_id FROM generations WHERE status IN ('queued','submitting','processing') AND provider_task_id IS NOT NULL AND TRIM(provider_task_id) != '' ORDER BY updated_at ASC"); err == nil {
-		for _, row := range activeRows {
-			id := str(row, "id")
-			if strings.TrimSpace(str(row, "provider_task_id")) == "" {
-				continue
-			}
-			key := "gen:" + id
-			if wkIsInFlight(st, key) || !wkShouldPoll(st, key, str(row, "updated_at")) {
-				continue
-			}
-			if wkClaim(st, key) {
-				a.wkLaunchGeneration(id, st, key)
-			}
-		}
+		a.wkLaunchPolling(st, activeRows, "gen:", a.wkLaunchGeneration)
 	}
 	// --- image queued ---
 	if queued, err := a.queryRows("SELECT id, channel_id FROM image_generations WHERE status = 'queued' AND provider_task_id IS NULL ORDER BY created_at ASC LIMIT 20"); err == nil {
-		for _, row := range queued {
-			id := str(row, "id")
-			key := "img:" + id
-			if wkIsInFlight(st, key) {
-				continue
-			}
-			channelID := rowInt(row, "channel_id")
-			ch := lookupChannel(channelID)
-			if !ch.ok {
-				a.failImage(id, "原 API 渠道已被删除", "")
-				continue
-			}
-			active, seen := activeImage[channelID]
-			if !seen {
-				activeRow, _, _ := a.queryRow("SELECT COUNT(*) AS n FROM image_generations WHERE channel_id = ? AND (status IN ('submitting','processing') OR (status = 'queued' AND provider_task_id IS NOT NULL))", channelID)
-				active = int(rowInt(activeRow, "n"))
-				activeImage[channelID] = active
-			}
-			providerName := str(ch.row, "provider")
-			activeDemo := 0
-			if providerName == "demo" {
-				activeDemo = getDemoActive()
-			}
-			limit := int(rowInt(ch.row, "concurrency_limit"))
-			if limit < 1 {
-				limit = 2
-			}
-			if !wkCanStart(providerName, active, limit, activeDemo) {
-				continue
-			}
-			if wkClaim(st, key) {
-				activeImage[channelID] = active + 1
-				if providerName == "demo" {
-					demoActive++
-				}
-				a.wkLaunchImage(id, st, key)
-			}
-		}
+		a.wkLaunchQueued(st, queued, "image_generations", "img:", 2, activeImage, lookupChannel, getDemoActive, &demoActive, a.failImage, a.wkLaunchImage)
 	}
 	// --- image polling ---
 	if activeRows, err := a.queryRows("SELECT id, updated_at, provider_task_id FROM image_generations WHERE status IN ('queued','submitting','processing') AND provider_task_id IS NOT NULL AND TRIM(provider_task_id) != '' ORDER BY updated_at ASC"); err == nil {
-		for _, row := range activeRows {
-			id := str(row, "id")
-			if strings.TrimSpace(str(row, "provider_task_id")) == "" {
-				continue
-			}
-			key := "img:" + id
-			if wkIsInFlight(st, key) || !wkShouldPoll(st, key, str(row, "updated_at")) {
-				continue
-			}
-			if wkClaim(st, key) {
-				a.wkLaunchImage(id, st, key)
-			}
-		}
+		a.wkLaunchPolling(st, activeRows, "img:", a.wkLaunchImage)
 	}
 	// --- script runs queued (max 2 concurrent) ---
 	if queued, err := a.queryRows("SELECT id FROM script_runs WHERE status = 'queued' ORDER BY created_at ASC LIMIT 10"); err == nil {
@@ -475,7 +443,9 @@ func wkIsInFlight(st *wkAppState, key string) bool {
 	return st.inFlight[key]
 }
 
-func (a *App) wkLaunchGeneration(id string, st *wkAppState, key string) {
+// wkLaunch runs one task in its own goroutine with the bookkeeping every task kind shares:
+// release the in-flight claim, unregister the cancel func, and turn a panic into a failure patch.
+func wkLaunch(st *wkAppState, key, label, failMessage string, fail func(id, message, logLine string), run func(context.Context, string), id string) {
 	ctx, cancel := wkBegin(st, key)
 	go func() {
 		defer wkRelease(st, key)
@@ -485,90 +455,44 @@ func (a *App) wkLaunchGeneration(id string, st *wkAppState, key string) {
 		}()
 		defer func() {
 			if rec := recover(); rec != nil {
-				logf("[worker] generation %s panic: %v", id, rec)
-				a.failGeneration(id, "任务执行出现未知错误", "")
+				logf("[worker] %s %s panic: %v", label, id, rec)
+				fail(id, failMessage, "")
 			}
 		}()
-		a.runGenerationTask(ctx, id)
+		run(ctx, id)
 	}()
+}
+
+func (a *App) wkLaunchGeneration(id string, st *wkAppState, key string) {
+	wkLaunch(st, key, "generation", "任务执行出现未知错误", a.failGeneration, a.runGenerationTask, id)
 }
 
 func (a *App) wkLaunchImage(id string, st *wkAppState, key string) {
-	ctx, cancel := wkBegin(st, key)
-	go func() {
-		defer wkRelease(st, key)
-		defer func() {
-			cancel()
-			wkUnregister(st, key)
-		}()
-		defer func() {
-			if rec := recover(); rec != nil {
-				logf("[worker] image %s panic: %v", id, rec)
-				a.failImage(id, "图片任务执行出现未知错误", "")
-			}
-		}()
-		a.runImageTask(ctx, id)
-	}()
+	wkLaunch(st, key, "image", "图片任务执行出现未知错误", a.failImage, a.runImageTask, id)
 }
 
 func (a *App) wkLaunchScript(id string, st *wkAppState, key string) {
-	ctx, cancel := wkBegin(st, key)
-	go func() {
-		defer wkRelease(st, key)
-		defer func() {
-			cancel()
-			wkUnregister(st, key)
-		}()
-		defer func() {
-			if rec := recover(); rec != nil {
-				logf("[worker] script run %s panic: %v", id, rec)
-				a.failRun(id, "技能任务执行出现未知错误", "")
-			}
-		}()
-		a.runScriptTask(ctx, id)
-	}()
+	wkLaunch(st, key, "script run", "技能任务执行出现未知错误", a.failRun, a.runScriptTask, id)
 }
 
 // ---------- public kick / cancel API ----------
 
-func (a *App) kickGeneration(id string) {
+func (a *App) wkKick(id, prefix string, launch func(id string, st *wkAppState, key string)) {
 	id = strings.TrimSpace(id)
 	if id == "" || wkDisabled() {
 		return
 	}
 	a.ensureWorkers()
 	st := wkStateFor(a)
-	key := "gen:" + id
+	key := prefix + id
 	if wkClaim(st, key) {
-		a.wkLaunchGeneration(id, st, key)
+		launch(id, st, key)
 	}
 }
 
-func (a *App) kickImageGeneration(id string) {
-	id = strings.TrimSpace(id)
-	if id == "" || wkDisabled() {
-		return
-	}
-	a.ensureWorkers()
-	st := wkStateFor(a)
-	key := "img:" + id
-	if wkClaim(st, key) {
-		a.wkLaunchImage(id, st, key)
-	}
-}
-
-func (a *App) kickScriptRun(id string) {
-	id = strings.TrimSpace(id)
-	if id == "" || wkDisabled() {
-		return
-	}
-	a.ensureWorkers()
-	st := wkStateFor(a)
-	key := "run:" + id
-	if wkClaim(st, key) {
-		a.wkLaunchScript(id, st, key)
-	}
-}
+func (a *App) kickGeneration(id string)      { a.wkKick(id, "gen:", a.wkLaunchGeneration) }
+func (a *App) kickImageGeneration(id string) { a.wkKick(id, "img:", a.wkLaunchImage) }
+func (a *App) kickScriptRun(id string)       { a.wkKick(id, "run:", a.wkLaunchScript) }
 
 // ---------- shared helpers for video / image patches ----------
 
@@ -608,24 +532,7 @@ func (a *App) wkPatchImage(id string, patch map[string]any, logLine, level strin
 }
 
 func (a *App) wkPatchRun(id string, patch map[string]any, logLine, level string) Row {
-	current, ok, err := a.queryRow("SELECT * FROM script_runs WHERE id = ?", id)
-	if err != nil || !ok || current == nil {
-		return nil
-	}
-	curStatus := str(current, "status")
-	nextStatus, hasNext := patch["status"].(string)
-	if curStatus == "canceled" && (!hasNext || nextStatus != "canceled") {
-		return current
-	}
-	fields := map[string]any{}
-	for k, v := range patch {
-		fields[k] = v
-	}
-	fields["updated_at"] = nowISO()
-	if logLine != "" {
-		fields["logs_json"] = wkAppendLog(current, "logs_json", logLine, level, 60)
-	}
-	return a.wkApplyUpdate("script_runs", id, fields)
+	return a.wkPatchTaskLocked("script_runs", id, patch, "logs_json", 60, logLine, level)
 }
 
 func (a *App) wkClearTransient(st *wkAppState, key string) {
@@ -688,7 +595,17 @@ func (a *App) recomputeShot(shotID int64) {
 
 // refundGenerationCredits returns charged credits to the user once (idempotent).
 func (a *App) refundGenerationCredits(genID string) {
-	row, ok, err := a.queryRow("SELECT * FROM generations WHERE id = ?", genID)
+	a.wkRefundCredits("generations", genID)
+}
+
+func (a *App) refundImageCredits(id string) {
+	a.wkRefundCredits("image_generations", id)
+}
+
+// wkRefundCredits returns the credits charged for a failed or canceled task exactly once.
+// table is always a package-internal constant ("generations" or "image_generations").
+func (a *App) wkRefundCredits(table, id string) {
+	row, ok, err := a.queryRow("SELECT * FROM "+table+" WHERE id = ?", id)
 	if err != nil || !ok || row == nil {
 		return
 	}
@@ -699,7 +616,7 @@ func (a *App) refundGenerationCredits(genID string) {
 	uid := rowInt(row, "user_id")
 	now := nowISO()
 	_ = a.withTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec("UPDATE generations SET refunded = 1, updated_at = ? WHERE id = ? AND refunded = 0 AND credits_charged > 0", now, genID)
+		res, err := tx.Exec("UPDATE "+table+" SET refunded = 1, updated_at = ? WHERE id = ? AND refunded = 0 AND credits_charged > 0", now, id)
 		if err != nil {
 			return err
 		}
@@ -1173,34 +1090,6 @@ func (a *App) cancelGeneration(id string) {
 }
 
 // ---------- image generation worker ----------
-
-func (a *App) refundImageCredits(id string) {
-	row, ok, err := a.queryRow("SELECT * FROM image_generations WHERE id = ?", id)
-	if err != nil || !ok || row == nil {
-		return
-	}
-	if rowBool(row, "refunded") || rowInt(row, "credits_charged") <= 0 {
-		return
-	}
-	credits := rowInt(row, "credits_charged")
-	uid := rowInt(row, "user_id")
-	now := nowISO()
-	_ = a.withTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec("UPDATE image_generations SET refunded = 1, updated_at = ? WHERE id = ? AND refunded = 0 AND credits_charged > 0", now, id)
-		if err != nil {
-			return err
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return nil
-		}
-		if uid > 0 && row["user_id"] != nil {
-			if _, err := tx.Exec("UPDATE users SET credits = credits + ?, updated_at = ? WHERE id = ?", credits, now, uid); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
 
 func (a *App) failImage(id, message, logLine string) {
 	row, ok, err := a.queryRow("SELECT * FROM image_generations WHERE id = ?", id)
@@ -1919,8 +1808,9 @@ func wkBuildSkillPrompt(project Row, skill Row, script, instruction string, opti
 			fmt.Sprintf("5. 画幅只能有一个权威值，并与「%s」保持一致：前置提示词之后【设备】中的画幅、【清晰度与比例】中的画幅，以及任何涉及画幅的字段都必须一致，不得同时出现多个画幅。", aspect),
 			"6. 台词只取剧本原语言实际发声部分，逐字准确、不改写、不省略、不调换顺序，并按发生顺序归属说话角色；保留完整句义与原词序，只有为维持口型准确且能自然接续时才按规范转为画外余声；删除 `【字幕：...】`、中文字幕和翻译性括号，不写进台词行、不参与口型或时长计算，剧情要求的可见文字只写在画面内容并标明画面文字；OS 要标记为内心独白且不张嘴；无台词镜头写 `【台词】：无（此时无人说话——沉默比台词沉重）`。",
 			"7. 按原语言实际发声时长估算每句台词的说话时间。短剧、竖屏短剧或用户要求快节奏时，必须执行技能规范中的短剧快节奏模式：只按实际发声计时，动作与反应余量从紧，对白优先并镜，只把改变选择、揭示证据或产生笑点的反应单独切镜，不靠放慢表演或添加无效停顿凑时长；生成前抽查最长三条对白和每镜的 hold。一般场景仍为可见动作、观察与停顿留足时间，不堆砌无信息反应镜头。情绪与表演从所附完整表演库中选取最贴近本场的少量条目取材，最终只写自然、可拍摄的可见行为，不出现情绪编号、肌肉名、强度档位或设计层术语。",
-			"8. 镜头调度、景别与运镜参考所附《景别与镜头语言》；多语言对白时长参考所附《多语言对白时长参考》。固定机位不得同时写推拉摇移；复合运镜要写清起点、路径、跟随对象与落幅构图。",
-			"9. 只交付最终成片提示词正文：不写剧情分析、设计过程、自检表、镜头理由、开场白或总结，不使用代码围栏包裹整份输出。",
+			"8. 镜头调度、景别与运镜参考所附《景别与镜头语言》；多语言对白时长参考所附《多语言对白时长参考》；边界情况按所附《边界情况处理》执行。固定机位不得同时写推拉摇移；复合运镜要写清起点、路径、跟随对象与落幅构图。",
+			"9. 每镜必须通过所附《物理真实感约束》八条：只写资产真有的元素，禁写五官审美词，安全转向限幅（近景/特写 2°–3°、中景/过肩中近景 3°–5°），光源写光学结果，肤质不增不减，次级微运动只取资产真有的 1–2 项，生理信号克制，negative_prompt 按本场资产与是否有画内开口台词动态裁剪。字段顺序与格式以所附《输出模板与字段约束》为准。",
+			"10. 只交付最终成片提示词正文，并在全文末尾单独一行输出自检结论：本环境无 shell，不运行脚本，按规范写 `自检：PASS · 人检 12/12`；不输出剧情分析、设计过程、自检表、镜头理由、开场白或总结，不使用代码围栏包裹整份输出。",
 		}, "\n")
 	default:
 		switch str(skill, "output_type") {

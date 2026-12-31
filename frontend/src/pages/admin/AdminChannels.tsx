@@ -10,6 +10,7 @@ import { useAdminDelete } from '../../components/useAdminDelete';
 import type { Channel, VideoModel } from '../../types';
 import { PROVIDER_LABELS, PROVIDER_SHORT } from '../../constants';
 import { formatDateTime, timeAgo } from '../../utils';
+import { videoBilledPerVideo, videoRefTierConfigured } from '../../videoPricing';
 import {
   ARK_PRESET, DEMO_IMAGE_MODEL, DEMO_VIDEO_MODEL, OPENAI_PRESET, SEEDANCE_VIDEO_MODELS, ZHENZHEN_IMAGE_MODELS
 } from '../../presets';
@@ -19,7 +20,8 @@ const HAPPYWAN_PRESET: VideoModel = {
   kind: 'video', key: 'happywan-standard-r2v', id: 'happywan-standard-r2v', name: 'HappyWan Standard · 参考生视频',
   description: '默认视频模型 · 参考图 / 视频 / 音频生视频 · 9:16 · 最高 1080P（支持 4K 超分）· 4–45 秒',
   durations: [4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 45], resolutions: ['480P', '720P', '1080P', '4K'],
-  ratios: ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9', '自适应'], modes: ['omniref'], supportsAudio: true, pricePerSecond: 0.5
+  ratios: ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9', '自适应'], modes: ['omniref'], supportsAudio: true, pricePerSecond: 0.25,
+  pricePerSecondByResolution: { '480P': 0.15, '720P': 0.25, '1080P': 0.425, '4K': 0.916666 }
 };
 const VIDEO_RES = ['480P', '720P', '1080P', '2K', '4K'];
 const VIDEO_RATIOS = ['9:16', '16:9', '1:1', '4:3', '3:4', '21:9', '自适应'];
@@ -60,6 +62,45 @@ function CheckPills({ options, values, onChange, labels }: { options: string[]; 
 
 function VideoModelEditor({ model, index, onChange, onRemove }: { model: VideoModel; index: number; onChange: (m: VideoModel) => void; onRemove: () => void }) {
   const set = (p: Partial<VideoModel>) => onChange({ ...model, ...p });
+  const resList = model.resolutions || [];
+  const perVideo = videoBilledPerVideo(model);
+  const rateMap = perVideo ? (model.pricePerVideoByResolution || {}) : (model.pricePerSecondByResolution || {});
+  const baseRate = perVideo ? (model.pricePerVideo || 0) : (model.pricePerSecond || 0);
+  const unitLabel = perVideo ? '¥/条' : '¥/秒';
+  const refTierOn = !perVideo && videoRefTierConfigured(model);
+  const refRateMap = model.pricePerSecondByResolutionWithVideoRef || {};
+  const refBaseRate = model.pricePerSecondWithVideoRef ?? 0;
+  const toggleRefTier = (on: boolean) => {
+    const next: VideoModel = { ...model };
+    if (!on) {
+      delete next.pricePerSecondWithVideoRef;
+      delete next.pricePerSecondByResolutionWithVideoRef;
+      onChange(next);
+      return;
+    }
+    next.pricePerSecondWithVideoRef = refBaseRate || baseRate;
+    next.pricePerSecondByResolutionWithVideoRef = Object.fromEntries(
+      resList.map((r) => [r, refRateMap[r] ?? (model.pricePerSecondByResolution?.[r] ?? baseRate)]),
+    );
+    onChange(next);
+  };
+  const switchBilling = (unit: 'second' | 'video') => {
+    const next: VideoModel = { ...model };
+    delete next.billingUnit;
+    delete next.pricePerVideo;
+    delete next.pricePerVideoByResolution;
+    if (unit === 'video') {
+      // 按条计费只有单一单价，参考视频档不适用。
+      delete next.pricePerSecondWithVideoRef;
+      delete next.pricePerSecondByResolutionWithVideoRef;
+      next.billingUnit = 'video';
+      next.pricePerVideo = model.pricePerVideo ?? 1;
+      next.pricePerVideoByResolution = model.pricePerVideoByResolution || {};
+    } else if (!next.pricePerSecond) {
+      next.pricePerSecond = 0.3;
+    }
+    onChange(next);
+  };
   return (
     <div className="model-editor">
       <div className="model-editor-head">
@@ -73,9 +114,47 @@ function VideoModelEditor({ model, index, onChange, onRemove }: { model: VideoMo
       </div>
       <div className="form-grid-2">
         <Field label="可选时长（秒，逗号分隔）"><input className="input" value={(model.durations || []).join(', ')} onChange={(e) => set({ durations: e.target.value.split(/[,，\s]+/).map((n) => Number.parseInt(n, 10)).filter((n) => Number.isFinite(n) && n > 0) })} placeholder="4, 5, 8, 10, 15"/></Field>
-        <Field label="每秒参考单价（元 / 秒）" hint="用于算力预估，实际以渠道账单为准"><input className="input" type="number" min={0} step={0.01} value={model.pricePerSecond} onChange={(e) => set({ pricePerSecond: Number(e.target.value) || 0 })}/></Field>
+        {perVideo
+          ? <Field label="默认每条单价（元 / 条）" hint="按条计费：生成一条视频收一次费，时长不影响价格；未单独设置的分辨率回落到此价"><input className="input" type="number" min={0} step={0.001} value={model.pricePerVideo ?? 0} onChange={(e) => set({ pricePerVideo: Number(e.target.value) || 0 })}/></Field>
+          : <Field label="默认每秒单价（元 / 秒）" hint="未单独设置的分辨率回落到此价；仅用于算力预估，实际以渠道账单为准"><input className="input" type="number" min={0} step={0.001} value={model.pricePerSecond} onChange={(e) => set({ pricePerSecond: Number(e.target.value) || 0 })}/></Field>}
       </div>
-      <div className="model-check-row"><span>支持分辨率</span><CheckPills options={VIDEO_RES} values={model.resolutions || []} onChange={(v) => set({ resolutions: v })}/></div>
+      <div className="model-check-row"><span>计费方式</span>
+        <div className="check-pills">
+          <button type="button" className={`check-pill ${!perVideo ? 'is-on' : ''}`} onClick={() => switchBilling('second')}>{!perVideo && <Check size={11}/>}按秒计费</button>
+          <button type="button" className={`check-pill ${perVideo ? 'is-on' : ''}`} onClick={() => switchBilling('video')}>{perVideo && <Check size={11}/>}按条计费</button>
+        </div>
+      </div>
+      <div className="model-check-row"><span>支持分辨率</span><CheckPills options={VIDEO_RES} values={resList} onChange={(v) => set({ resolutions: v })}/></div>
+      <div className="model-price-grid">
+        {resList.map((r) => (
+          <label key={r}><span>{r} 单价 {unitLabel}</span><input className="input" type="number" min={0} step={0.001} value={rateMap[r] ?? baseRate} onChange={(e) => {
+            const nextVal = Number(e.target.value) || 0;
+            if (perVideo) set({ pricePerVideoByResolution: { ...rateMap, [r]: nextVal } });
+            else set({ pricePerSecondByResolution: { ...rateMap, [r]: nextVal } });
+          }}/></label>
+        ))}
+        {!resList.length && <small className="muted">先勾选支持的分辨率，再按分辨率设置{perVideo ? '每条' : '每秒'}单价。</small>}
+      </div>
+      {!perVideo && (
+        <>
+          <div className="model-check-row"><span>参考视频价</span>
+            <div className="check-pills">
+              <button type="button" className={`check-pill ${!refTierOn ? 'is-on' : ''}`} onClick={() => toggleRefTier(false)}>{!refTierOn && <Check size={11}/>}统一价</button>
+              <button type="button" className={`check-pill ${refTierOn ? 'is-on' : ''}`} onClick={() => toggleRefTier(true)}>{refTierOn && <Check size={11}/>}含参考视频单独计价</button>
+            </div>
+          </div>
+          {refTierOn && (
+            <>
+              <Field label="参考视频默认每秒单价（元 / 秒）" hint="全能参考模式带参考视频时使用；未单独设置的分辨率回落到此价"><input className="input" type="number" min={0} step={0.001} value={refBaseRate} onChange={(e) => set({ pricePerSecondWithVideoRef: Number(e.target.value) || 0 })}/></Field>
+              <div className="model-price-grid">
+                {resList.map((r) => (
+                  <label key={r}><span>{r} 视频参考单价 ¥/秒</span><input className="input" type="number" min={0} step={0.001} value={refRateMap[r] ?? refBaseRate} onChange={(e) => set({ pricePerSecondByResolutionWithVideoRef: { ...refRateMap, [r]: Number(e.target.value) || 0 } })}/></label>
+                ))}
+              </div>
+            </>
+          )}
+        </>
+      )}
       <div className="model-check-row"><span>支持画幅</span><CheckPills options={VIDEO_RATIOS} values={model.ratios || []} onChange={(v) => set({ ratios: v })}/></div>
       <div className="model-check-row"><span>创作模式</span><CheckPills options={VIDEO_MODES} values={model.modes || []} onChange={(v) => set({ modes: v })} labels={MODE_SHORT}/></div>
       <Field label="模型说明（可选）"><input className="input" value={model.description || ''} onChange={(e) => set({ description: e.target.value })} placeholder="显示在创作台模型简介中的说明"/></Field>

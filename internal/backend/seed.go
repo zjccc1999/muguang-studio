@@ -82,7 +82,102 @@ func seedModels() []map[string]any {
 	for _, m := range seedZhenzhenCatalogV2VideoModels() {
 		base = append(base, m)
 	}
+	for i := range base {
+		applySeedVideoRate(base[i])
+	}
 	return base
+}
+
+// seedVideoRate is one row of the built-in video pricing table.
+//   - oldRate: the flat pricePerSecond shipped before per-resolution pricing existed; used by
+//     ensureVideoResolutionPricing to tell an untouched default from an admin-edited rate.
+//   - base: the new flat fallback rate (used when a requested resolution has no explicit entry).
+//   - byRes: CNY per second keyed by upper-case resolution, taken from the upstream channel's
+//     observed price table for the multimodal-reference task.
+type seedVideoRate struct {
+	key     string
+	oldRate float64
+	base    float64
+	byRes   map[string]float64
+}
+
+var seedVideoRateTable = []seedVideoRate{
+	// Seedance 2.5 Standard — 480P/720P/1080P/2K/4K all priced upstream.
+	{"seedance-2.5-standard", 0.6, 1.220424, map[string]float64{"480P": 0.544879, "720P": 1.220424, "1080P": 1.476582, "2K": 1.576213, "4K": 1.690738}},
+	// Seedance 2.5 Flash — 480P/720P.
+	{"seedance-2.5-flash", 0.3, 0.764141, map[string]float64{"480P": 0.340098, "720P": 0.764141}},
+	// Seedance 2.0 Fast — 2K/4K unpriced upstream, so they fall back to the 1080P rate.
+	{"seedance-2.0-fast", 0.25, 1.016454, map[string]float64{"480P": 0.316989, "720P": 0.681214, "1080P": 1.016454}},
+	// Seedance 2.0 Mini — 2K/4K unpriced upstream, fall back to the 1080P rate.
+	{"seedance-2.0-mini", 0.12, 0.754981, map[string]float64{"480P": 0.196928, "720P": 0.423481, "1080P": 0.754981}},
+	// Seedance 2.0 满血折扣版.
+	{"seedance-2.0-discount-multi", 0.28, 0.596667, map[string]float64{"480P": 0.2775, "720P": 0.596667, "1080P": 0.62625, "2K": 0.646667, "4K": 0.696667}},
+	// Seedance 2.5 按秒折扣版 — base tier (no reference material) for 480P–4K; the reference-video
+	// tier lives in seedVideoRefTiers. oldRate stays 0.40, the flat default shipped before r2.
+	{"seedance-2.5-discount-multi", 0.40, 0.428571, map[string]float64{"480P": 0.314286, "720P": 0.428571, "1080P": 0.458571, "2K": 0.478571, "4K": 0.528571}},
+	// Seedance 2.6 Flash.
+	{"seedance-2.6-flash-multi", 0.97, 0.483235, map[string]float64{"720P": 0.483235, "1080P": 0.971611}},
+	// Seedance 2.6 Standard.
+	{"seedance-2.6-standard-multi", 0.45, 1.161821, map[string]float64{"720P": 1.161821, "1080P": 2.868566, "4K": 4.62672}},
+	// Muse Video.
+	{"zhenzhen-video-muse", 0.10, 0.098182, map[string]float64{"720P": 0.098182}},
+	// HappyWan Standard (reference-to-video).
+	{"happywan-standard-r2v", 0.5, 0.25, map[string]float64{"480P": 0.15, "720P": 0.25, "1080P": 0.425, "4K": 0.916666}},
+}
+
+func seedVideoRateFor(key string) (seedVideoRate, bool) {
+	for _, r := range seedVideoRateTable {
+		if r.key == key {
+			return r, true
+		}
+	}
+	return seedVideoRate{}, false
+}
+
+// seedVideoRefTier is the upstream per-second CNY price tier that applies once a generation
+// includes a reference video. Models listed here publish two price tables: the base one in
+// seedVideoRateTable (no reference material) and this one (video reference attached).
+type seedVideoRefTier struct {
+	base  float64
+	byRes map[string]float64
+}
+
+var seedVideoRefTiers = map[string]seedVideoRefTier{
+	// Seedance 2.5 按秒折扣版 — upstream supplier quote, video-reference column.
+	"seedance-2.5-discount-multi": {
+		base:  0.857143,
+		byRes: map[string]float64{"480P": 0.628571, "720P": 0.857143, "1080P": 0.887143, "2K": 0.907143, "4K": 0.957143},
+	},
+}
+
+const (
+	seedVideoRefTierKey         = "seedance-2.5-discount-multi"
+	seedVideoRefTierLegacyName  = "Seedance 2.5 满血折扣版 · 多模态参考"
+	seedVideoRefTierName        = "Seedance 2.5 按秒折扣版 · 多模态参考"
+	seedVideoRefTierDescription = "支持图片、视频和音频 · 480P–4K · 4–30 秒（带参考视频 4–20 秒）· 按秒计费，无参考素材与含参考视频分档计价 · 折扣版"
+)
+
+// applySeedVideoRate stamps the built-in per-resolution price table onto a seeded video model.
+func applySeedVideoRate(m map[string]any) {
+	key, _ := m["key"].(string)
+	r, ok := seedVideoRateFor(key)
+	if !ok {
+		return
+	}
+	m["pricePerSecond"] = r.base
+	byRes := make(map[string]float64, len(r.byRes))
+	for k, v := range r.byRes {
+		byRes[k] = v
+	}
+	m["pricePerSecondByResolution"] = byRes
+	if tier, hasRef := seedVideoRefTiers[key]; hasRef {
+		refByRes := make(map[string]float64, len(tier.byRes))
+		for k, v := range tier.byRes {
+			refByRes[k] = v
+		}
+		m["pricePerSecondWithVideoRef"] = tier.base
+		m["pricePerSecondByResolutionWithVideoRef"] = refByRes
+	}
 }
 
 // seedZhenzhenCatalogV2VideoModels is the v2 catalog additions for zhenzhen AI:
@@ -91,7 +186,7 @@ func seedZhenzhenCatalogV2VideoModels() []map[string]any {
 	standardRatios := func() []string {
 		return []string{"9:16", "16:9", "1:1", "4:3", "3:4", "21:9", "自适应"}
 	}
-	return []map[string]any{
+	list := []map[string]any{
 		{
 			"kind": "video", "key": "seedance-2.0-discount-multi", "id": "seedance-2.0-discount-multi",
 			"name": "Seedance 2.0 满血折扣版 · 多模态参考", "description": "多模态参考 · 4–15 秒 · 最高 4K · 折扣版",
@@ -100,9 +195,9 @@ func seedZhenzhenCatalogV2VideoModels() []map[string]any {
 			"supportsAudio": true, "pricePerSecond": 0.28,
 		},
 		{
-			"kind": "video", "key": "seedance-2.5-discount-multi", "id": "seedance-2.5-discount-multi",
-			"name": "Seedance 2.5 满血折扣版 · 多模态参考", "description": "多模态参考 · 4–30 秒（带参考视频 4–20 秒）· 480P / 720P · 折扣版",
-			"durations": []int{4, 5, 6, 8, 10, 12, 15, 20, 25, 30}, "resolutions": []string{"480P", "720P"},
+			"kind": "video", "key": seedVideoRefTierKey, "id": seedVideoRefTierKey,
+			"name": seedVideoRefTierName, "description": seedVideoRefTierDescription,
+			"durations": []int{4, 5, 6, 8, 10, 12, 15, 20, 25, 30}, "resolutions": []string{"480P", "720P", "1080P", "2K", "4K"},
 			"ratios": standardRatios(), "modes": []string{"omniref"},
 			"supportsAudio": true, "pricePerSecond": 0.40,
 		},
@@ -128,6 +223,10 @@ func seedZhenzhenCatalogV2VideoModels() []map[string]any {
 			"supportsAudio": true, "pricePerSecond": 0.10,
 		},
 	}
+	for _, m := range list {
+		applySeedVideoRate(m)
+	}
+	return list
 }
 
 // seedZhenzhenCatalogV2ImageModels is the v2 image catalog additions for zhenzhen AI.
@@ -165,7 +264,7 @@ func seedDemoModel() map[string]any {
 }
 
 func seedHappyWanModel() map[string]any {
-	return map[string]any{
+	m := map[string]any{
 		"kind": "video", "key": "happywan-standard-r2v", "id": "happywan-standard-r2v", "name": "HappyWan Standard · 参考生视频",
 		"description":   "默认视频模型 · 参考图 / 视频 / 音频生视频 · 9:16 · 最高 1080P（支持 4K 超分）· 4–45 秒",
 		"durations":     []int{4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 45},
@@ -174,6 +273,8 @@ func seedHappyWanModel() map[string]any {
 		"modes":         []string{"omniref"},
 		"supportsAudio": true, "pricePerSecond": 0.5,
 	}
+	applySeedVideoRate(m)
+	return m
 }
 
 func seedImageModels() []map[string]any {
@@ -622,6 +723,10 @@ func seedLoadFlovaContent() (string, error) {
 		{"情绪与表演参考（完整 50 条人物表演库）", "emotion-performance-library.md"},
 		{"景别与镜头语言", "camera-language.md"},
 		{"多语言对白时长参考", "dialogue-timing.md"},
+		{"物理真实感约束（资产 / 安全转向 / 肤质 / 光源 / negative 动态裁剪）", "physical-realism.md"},
+		{"输出模板与字段约束", "output-template.md"},
+		{"交付前自检闸门", "self-check.md"},
+		{"边界情况处理", "edge-cases.md"},
 	}
 	for _, ref := range refs {
 		text, err := seedReadAsset(base + "/references/" + ref[1])
@@ -632,6 +737,11 @@ func seedLoadFlovaContent() (string, error) {
 	}
 	return strings.Join(parts, "\n"), nil
 }
+
+const (
+	seedFlovaOldDescription = "最新 45 秒版：内置完整 50 条人物表演库、景别镜头语言与多语言对白时长参考，输出逐场共享提示词与 1–18 个有效编号镜头的导演级表演分镜。"
+	seedFlovaNewDescription = "最新 45 秒版：内置完整 50 条人物表演库、景别镜头语言、多语言对白时长参考、物理真实感约束、输出模板与自检闸门，输出逐场共享提示词与 1–18 个有效编号镜头的导演级表演分镜。"
+)
 
 func seedSkillFingerprint(content string) string {
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
@@ -666,7 +776,7 @@ func seedSkillDefs() []seedSkillDef {
 		},
 		{
 			Key: "flova_emotion_director", Name: "Flova 情绪分镜导演", ShortName: "情绪分镜导演", Badge: "5–45 秒导演级分镜", OutputType: "storyboard", Tone: "violet",
-			Description: "最新 45 秒版：内置完整 50 条人物表演库、景别镜头语言与多语言对白时长参考，输出逐场共享提示词与 1–18 个有效编号镜头的导演级表演分镜。",
+			Description: seedFlovaNewDescription,
 			TaskLabel:   "场次范围与补充要求", TaskPlaceholder: "例如：处理第一集全部场次；或：只处理场次 1-1 与 1-2，强化林晚与顾沉重逢时的克制情绪，保留原台词……",
 			DefaultInstruction: "请处理剧本中的全部场次，按最新 45 秒版技能规范逐场输出完整的导演级表演分镜提示词，不省略任何场次。", FieldsJSON: seedFlovaFields, Load: seedLoadFlovaContent,
 		},
@@ -705,7 +815,10 @@ func (a *App) seedBuiltinSkills() error {
 			if row, found, qerr := a.queryRow("SELECT id, content FROM skills WHERE key = 'flova_emotion_director'"); qerr == nil && found {
 				currentFp := seedSkillFingerprint(str(row, "content"))
 				if applied == "" || currentFp == applied {
-					_, _ = a.execSQL("UPDATE skills SET content = ?, updated_at = ? WHERE id = ?", flova, nowISO(), rowInt(row, "id"))
+					_, _ = a.execSQL(
+						"UPDATE skills SET content = ?, description = CASE WHEN description = ? THEN ? ELSE description END, updated_at = ? WHERE id = ?",
+						flova, seedFlovaOldDescription, seedFlovaNewDescription, nowISO(), rowInt(row, "id"),
+					)
 				}
 			}
 			_ = a.setSetting("flova_builtin_fingerprint", newFp)
@@ -1042,6 +1155,278 @@ func (a *App) ensureZhenzhenCatalogV2() error {
 	return a.setSetting("zhenzhen_catalog_v2", "1")
 }
 
+// ensureVideoResolutionPricing backfills the per-resolution video price table onto existing
+// zhenzhen channels once. A model is only touched when it still carries the exact old flat
+// default rate and has no per-resolution table yet, so administrator-edited prices survive.
+func (a *App) ensureVideoResolutionPricing() error {
+	if a.getSetting("video_resolution_pricing_v1", "") == "1" {
+		return nil
+	}
+	rows, err := a.queryRows("SELECT id, models_json FROM channels WHERE provider = 'seedance' AND (lower(base_url) LIKE '%seedance.nz%' OR name LIKE '%真真%') ORDER BY id")
+	if err != nil {
+		return err
+	}
+	for _, ch := range rows {
+		models, ok := jsonValue(str(ch, "models_json"), []any{}).([]any)
+		if !ok {
+			continue
+		}
+		changed := false
+		for _, item := range models {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			kind := provText(m["kind"])
+			if kind == "" {
+				kind = "video"
+			}
+			if kind != "video" {
+				continue
+			}
+			if _, has := m["pricePerSecondByResolution"]; has {
+				continue
+			}
+			key := provText(m["key"])
+			if key == "" {
+				key = provText(m["id"])
+			}
+			rate, found := seedVideoRateFor(key)
+			if !found {
+				continue
+			}
+			if toFloat(m["pricePerSecond"], 0) != rate.oldRate {
+				continue
+			}
+			m["pricePerSecond"] = rate.base
+			byRes := make(map[string]float64, len(rate.byRes))
+			for k, v := range rate.byRes {
+				byRes[k] = v
+			}
+			m["pricePerSecondByResolution"] = byRes
+			changed = true
+		}
+		if changed {
+			if _, err := a.execSQL("UPDATE channels SET models_json = ?, updated_at = ? WHERE id = ?", jsonText(models), nowISO(), rowInt(ch, "id")); err != nil {
+				return err
+			}
+		}
+	}
+	return a.setSetting("video_resolution_pricing_v1", "1")
+}
+
+// seedVideoAdminAddedRate is the upstream price table for video models that older installs
+// carry only because an administrator added them by hand; they are not part of the fresh seed
+// catalog. A model is migrated only while its stored flat price still equals one of the rates
+// observed on those installs, so deliberate later edits survive.
+type seedVideoAdminAddedRate struct {
+	key        string
+	legacyFlat []float64
+	perVideo   bool // upstream bills one flat price per generated video (按条)
+	base       float64
+	byRes      map[string]float64
+}
+
+var seedVideoAdminAddedRates = []seedVideoAdminAddedRate{
+	// Seedance 2.6 Standard · 多模态参考 — hand-priced at 2.869, or the old seed default 0.45.
+	{key: "seedance-2.6-standard-multi", legacyFlat: []float64{0.45, 2.869}, base: 1.161821, byRes: map[string]float64{"720P": 1.161821, "1080P": 2.868566, "4K": 4.62672}},
+	// Seedance 2.6 海外版 — hand-priced at 2.
+	{key: "seedance-2.6-global-standard-multi", legacyFlat: []float64{2}, base: 1.780038, byRes: map[string]float64{"720P": 1.780038, "1080P": 2.04446, "4K": 2.293042}},
+	// Seedance 2.6 特价版 — hand-priced at 0.3/s; upstream charges ¥6.2 (720P) / ¥10.6 (1080P) per video.
+	{key: "seedance-2.6-lowprice", legacyFlat: []float64{0.3}, perVideo: true, base: 6.2, byRes: map[string]float64{"720P": 6.2, "1080P": 10.6}},
+}
+
+// applySeedVideoAdminAddedRate rewrites one admin-added model to upstream pricing.
+func applySeedVideoAdminAddedRate(m map[string]any) bool {
+	key := provText(m["key"])
+	if key == "" {
+		key = provText(m["id"])
+	}
+	var rate *seedVideoAdminAddedRate
+	for i := range seedVideoAdminAddedRates {
+		if seedVideoAdminAddedRates[i].key == key {
+			rate = &seedVideoAdminAddedRates[i]
+			break
+		}
+	}
+	if rate == nil {
+		return false
+	}
+	if _, has := m["pricePerSecondByResolution"]; has {
+		return false
+	}
+	if _, has := m["pricePerVideoByResolution"]; has {
+		return false
+	}
+	if strings.TrimSpace(provText(m["billingUnit"])) != "" {
+		return false
+	}
+	stored := toFloat(m["pricePerSecond"], 0)
+	legacy := false
+	for _, flat := range rate.legacyFlat {
+		if stored == flat {
+			legacy = true
+			break
+		}
+	}
+	if !legacy {
+		return false
+	}
+	byRes := make(map[string]float64, len(rate.byRes))
+	for k, v := range rate.byRes {
+		byRes[k] = v
+	}
+	if rate.perVideo {
+		m["billingUnit"] = "video"
+		m["pricePerSecond"] = float64(0)
+		m["pricePerVideo"] = rate.base
+		m["pricePerVideoByResolution"] = byRes
+		return true
+	}
+	m["pricePerSecond"] = rate.base
+	m["pricePerSecondByResolution"] = byRes
+	return true
+}
+
+// ensureVideoAdminAddedPricing migrates admin-added zhenzhen video models to upstream pricing once.
+func (a *App) ensureVideoAdminAddedPricing() error {
+	const marker = "dihkm_seziqhbzer_cjqtnqg_r3"
+	if a.getSetting(marker, "") == "1" {
+		return nil
+	}
+	rows, err := a.queryRows("SELECT id, models_json FROM channels WHERE provider = 'seedance' AND (lower(base_url) LIKE '%seedance.nz%' OR name LIKE '%真真%') ORDER BY id")
+	if err != nil {
+		return err
+	}
+	for _, ch := range rows {
+		models, ok := jsonValue(str(ch, "models_json"), []any{}).([]any)
+		if !ok {
+			continue
+		}
+		changed := false
+		for _, item := range models {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			kind := provText(m["kind"])
+			if kind == "" {
+				kind = "video"
+			}
+			if kind != "video" {
+				continue
+			}
+			if applySeedVideoAdminAddedRate(m) {
+				changed = true
+			}
+		}
+		if changed {
+			if _, err := a.execSQL("UPDATE channels SET models_json = ?, updated_at = ? WHERE id = ?", jsonText(models), nowISO(), rowInt(ch, "id")); err != nil {
+				return err
+			}
+		}
+	}
+	return a.setSetting(marker, "1")
+}
+
+// seedVideoLegacyRefTierState reports whether m still carries the exact built-in prices the
+// qixagjmq model shipped with before the upstream two-tier table: flat 0.857143 and a
+// two-entry table {480P: 0.628571, 720P: 0.857143} with no reference-video tier.
+func seedVideoLegacyRefTierState(m map[string]any) bool {
+	if toFloat(m["pricePerSecond"], 0) != 0.857143 {
+		return false
+	}
+	table := mediaResolutionTable(m["pricePerSecondByResolution"])
+	if len(table) != 2 {
+		return false
+	}
+	if v, ok := mediaResolutionLookup(table, "480P"); !ok || v != 0.628571 {
+		return false
+	}
+	if v, ok := mediaResolutionLookup(table, "720P"); !ok || v != 0.857143 {
+		return false
+	}
+	return true
+}
+
+// ensureVideoRefTierPricing upgrades the built-in Seedance 2.5 按秒折扣版 model to the upstream
+// two-tier price table once: no-reference rates in pricePerSecond(ByResolution) and
+// reference-video rates in pricePerSecondWithVideoRef(ByResolution). The model is only touched
+// while it still carries the exact legacy built-in prices and no reference tier yet, so
+// administrator-edited models survive.
+func (a *App) ensureVideoRefTierPricing() error {
+	const marker = "qkvdn_zrwflg_refr3"
+	if a.getSetting(marker, "") == "1" {
+		return nil
+	}
+	rate, hasRate := seedVideoRateFor(seedVideoRefTierKey)
+	tier, hasTier := seedVideoRefTiers[seedVideoRefTierKey]
+	if !hasRate || !hasTier {
+		return a.setSetting(marker, "1")
+	}
+	rows, err := a.queryRows("SELECT id, models_json FROM channels WHERE provider = 'seedance' AND (lower(base_url) LIKE '%seedance.nz%' OR name LIKE '%真真%') ORDER BY id")
+	if err != nil {
+		return err
+	}
+	for _, ch := range rows {
+		models, ok := jsonValue(str(ch, "models_json"), []any{}).([]any)
+		if !ok {
+			continue
+		}
+		changed := false
+		for _, item := range models {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			kind := provText(m["kind"])
+			if kind == "" {
+				kind = "video"
+			}
+			if kind != "video" {
+				continue
+			}
+			key := provText(m["key"])
+			if key == "" {
+				key = provText(m["id"])
+			}
+			if key != seedVideoRefTierKey {
+				continue
+			}
+			if _, has := m["pricePerSecondWithVideoRef"]; has {
+				continue
+			}
+			if !seedVideoLegacyRefTierState(m) {
+				continue
+			}
+			if provText(m["name"]) == seedVideoRefTierLegacyName {
+				m["name"] = seedVideoRefTierName
+				m["description"] = seedVideoRefTierDescription
+			}
+			m["resolutions"] = []string{"480P", "720P", "1080P", "2K", "4K"}
+			m["pricePerSecond"] = rate.base
+			byRes := make(map[string]float64, len(rate.byRes))
+			for k, v := range rate.byRes {
+				byRes[k] = v
+			}
+			m["pricePerSecondByResolution"] = byRes
+			refByRes := make(map[string]float64, len(tier.byRes))
+			for k, v := range tier.byRes {
+				refByRes[k] = v
+			}
+			m["pricePerSecondWithVideoRef"] = tier.base
+			m["pricePerSecondByResolutionWithVideoRef"] = refByRes
+			changed = true
+		}
+		if changed {
+			if _, err := a.execSQL("UPDATE channels SET models_json = ?, updated_at = ? WHERE id = ?", jsonText(models), nowISO(), rowInt(ch, "id")); err != nil {
+				return err
+			}
+		}
+	}
+	return a.setSetting(marker, "1")
+}
+
 // seedDatabase initializes users, settings, channels, templates, built-in skills and optional demo data.
 func (a *App) seedDatabase() error {
 	steps := []func() error{
@@ -1050,6 +1435,9 @@ func (a *App) seedDatabase() error {
 		a.seedChannels,
 		a.ensureZhenzhenDefaults,
 		a.ensureZhenzhenCatalogV2,
+		a.ensureVideoResolutionPricing,
+		a.ensureVideoAdminAddedPricing,
+		a.ensureVideoRefTierPricing,
 		a.ensureVideoDefaults,
 		a.seedLlmChannels,
 		a.seedBuiltinSkills,

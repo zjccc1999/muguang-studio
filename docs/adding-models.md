@@ -80,7 +80,9 @@ PATCH /api/admin/channels/{id}       修改渠道（含 models，整体替换）
   "ratios": ["9:16", "16:9", "1:1"],
   "modes": ["text", "first_last", "omniref"],
   "supportsAudio": true,
-  "pricePerSecond": 0.3
+  "billingUnit": "second",
+  "pricePerSecond": 0.3,
+  "pricePerSecondByResolution": { "480P": 0.2, "720P": 0.3 }
 }
 ```
 
@@ -96,7 +98,13 @@ PATCH /api/admin/channels/{id}       修改渠道（含 models，整体替换）
 | `ratios` | 否 | 白名单：`9:16` `16:9` `1:1` `4:3` `3:4` `21:9` `自适应` |
 | `modes` | 否 | 白名单：`text`（文生视频）`first_last`（首尾帧）`omniref`（多模态参考）。决定创作台显示哪些参考图入口 |
 | `supportsAudio` | 否 | 默认 `true`；只有显式 `false` 才关闭 |
-| `pricePerSecond` | 否 | **每秒**算力单价，用于估算与扣费 |
+| `billingUnit` | 否 | `second`（默认，按秒）或 `video`（按条）。上游按条计费的模型必须设为 `video`，此时用 `pricePerVideo` / `pricePerVideoByResolution` |
+| `pricePerSecond` | 否 | **每秒**基础单价（元 / 秒），用于估算与扣费；某分辨率没有单独定价时回落到它 |
+| `pricePerSecondByResolution` | 否 | 按分辨率覆盖的每秒单价（元 / 秒），如 `{ "480P": 0.2, "720P": 0.3 }`。键不区分大小写，只保留 `resolutions` 里有的分辨率；取值必须在 0–1000000 之间，不合法整次保存返回 400。**同名分辨率优先于 `pricePerSecond`**；全部键都无效时该字段不会保存 |
+| `pricePerSecondWithVideoRef` | 否 | **含参考视频时**的每秒基础单价（元 / 秒），仅按秒计费且全能参考模式带参考视频时生效（如 Seedance 2.5 按秒折扣版：无参考素材与视频参考两档价）。不填 / 留空 = 不区分，沿用 `pricePerSecond`；`billingUnit=video` 时忽略。取值 0–1000000，不合法整次保存返回 400 |
+| `pricePerSecondByResolutionWithVideoRef` | 否 | 含参考视频时按分辨率覆盖的每秒单价（元 / 秒），规则同上；同名分辨率优先于 `pricePerSecondWithVideoRef`。只在同时给出 `pricePerSecondWithVideoRef` 时保存 |
+| `pricePerVideo` | `billingUnit=video` 时否 | **每条视频**基础单价（元 / 条）；某分辨率没有单独定价时回落到它 |
+| `pricePerVideoByResolution` | 否 | 按分辨率覆盖的每条视频单价（元 / 条）。键不区分大小写，优先于 `pricePerVideo`；按条计费时视频时长不参与价格计算 |
 
 ### `id` 里的 `{task}` 占位符
 
@@ -151,7 +159,9 @@ PATCH /api/admin/channels/{id}       修改渠道（含 models，整体替换）
 
 统一按 **`100 算力 = ¥1`**（即 1 算力 = ¥0.01）。
 
-- **视频**：`pricePerSecond × 实际秒数`。选了 10 秒、单价 0.3 → ¥3 → 300 算力。时长会被夹到该模型 `durations` 允许的上限之内；旧任务重试时超出上限也会先收敛再计费。
+- **视频**：`billingUnit=second`（默认）时，先按分辨率取价——优先 `pricePerSecondByResolution[选择的分辨率]`，取不到才用 `pricePerSecond`；再乘以 `实际秒数`。例：`pricePerSecond = 0.3`、`pricePerSecondByResolution = { "480P": 0.2 }`，选 480P 拍 10 秒 → ¥2 → 200 算力；选 720P 拍 10 秒 → ¥3 → 300 算力。时长会被夹到该模型 `durations` 允许的上限之内；旧任务重试时超出上限也会先收敛再计费，并按原任务的 `resolution` 重新取价。
+- **含参考视频的视频**：模型配置了 `pricePerSecondWithVideoRef` 时，全能参考模式（`omniref`）的参考素材里只要含至少 1 段视频，就改取参考视频档——优先 `pricePerSecondByResolutionWithVideoRef[分辨率]`，取不到用 `pricePerSecondWithVideoRef`，再乘秒数；只有图片 / 音频参考或文生、首尾帧模式仍走基础档。例：Seedance 2.5 按秒折扣版 720P 10 秒，无参考视频 ¥4.29 → 429 算力，带参考视频 ¥8.57 → 857 算力。任务重试沿用原任务的参考素材重新判断档位。创作台底部预估、画布节点算力与后端扣费走同一套规则。
+- **按条视频**：`billingUnit=video` 时，优先取 `pricePerVideoByResolution[选择的分辨率]`，取不到才用 `pricePerVideo`；每生成一条视频只收一次，4–30 秒等上游固定价模型不会按时长放大费用。例：720P 为 ¥6.2、1080P 为 ¥10.6，则无论选择 4 秒还是 30 秒，分别都是 620 或 1060 算力。
 - **图片**：优先取 `priceByResolution[选择的分辨率]`，取不到才用 `price`。上例选 2K → ¥0.35 → 35 算力。
 
 扣费在提交任务时一次性预扣，失败或取消时按任务记录退回（幂等，不会重复退）。净消耗统计只算**实际扣费且未退回**的部分。
@@ -168,6 +178,9 @@ PATCH /api/admin/channels/{id}       修改渠道（含 models，整体替换）
 | `400 渠道名称需为 1–40 个字符` | 渠道名太长或为空 |
 | `400 不支持的图片输出格式：xxx` | `outputFormats` 里写了 `svg` 之类不在白名单的值 |
 | `400 图片模型价格必须在 0–1000000 之间` | 价格是负数、NaN 或过大 |
+| `400 视频模型每秒价格必须在 0–1000000 之间` | `pricePerSecond` 或 `pricePerSecondByResolution` 里某项是负数、NaN 或过大 |
+| `400 视频模型参考视频每秒价格必须在 0–1000000 之间` | `pricePerSecondWithVideoRef` 或 `pricePerSecondByResolutionWithVideoRef` 里某项是负数、NaN 或过大 |
+| `400 视频模型每条价格必须在 0–1000000 之间` | `billingUnit=video` 时，`pricePerVideo` 或 `pricePerVideoByResolution` 里某项是负数、NaN 或过大 |
 
 ## 两个容易踩的坑
 

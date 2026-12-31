@@ -1,0 +1,241 @@
+/* language: CSS, file: frontend/src/styles/canvas-composer.css
+   Per-node composer anchored under the selected canvas node.
+   Overrides the legacy fixed bottom composer in canvas.css by higher specificity; palette follows the
+   reference canvas: neutral dark surfaces, hairline borders, warm amber accent. */
+
+.cv-world > .cv-composer-anchor {
+  position: absolute;
+  z-index: 60;
+  pointer-events: none;
+  transform-origin: top left;
+  animation: cv-anchor-in .16s ease-out;
+}
+
+@keyframes cv-anchor-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.cv-composer-anchor .cv-composer {
+  position: relative;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  width: 100%;
+  max-width: none;
+  z-index: auto;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  background: #161618;
+  border: 1px solid rgba(255, 255, 255, .09);
+  border-radius: 20px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .62), 0 2px 8px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .04);
+  cursor: default;
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+
+.cv-composer-anchor .cv-composer:focus-within {
+  border-color: rgba(255, 255, 255, .16);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .62), 0 2px 8px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .05);
+}
+
+.cv-composer-anchor .cv-composer.is-busy { border-color: rgba(228, 159, 83, .45); }
+
+/* ---------- row 1: refs ---------- */
+
+.cv-composer-anchor .cv-composer-row1 { gap: 8px; min-height: 42px; }
+
+.cv-composer-anchor .cv-seg {
+  gap: 2px;
+  padding: 3px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, .045);
+  border: 1px solid rgba(255, 255, 255, .07);
+}
+
+.cv-composer-anchor .cv-seg button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 9px;
+  color: #a2a2ab;
+  font-weight: 600;
+  letter-spacing: .01em;
+  transition: background .14s ease, color .14s ease;
+}
+
+.cv-composer-anchor .cv-seg button:hover { color: #e6e6ea; }
+
+.cv-composer-anchor .cv-seg button.is-active {
+  background: #f2f2f3;
+  color: #131316;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .35);
+}
+
+.cv-composer-anchor .cv-refs { gap: 8px; padding: 3px 2px; }
+
+.cv-composer-anchor .cv-ref-thumb {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  background: #222226;
+  border: 1px solid rgba(255, 255, 255, .1);
+  color: #b9b9c1;
+  transition: border-color .14s ease, box-shadow .14s ease, transform .14s ease;
+}
+
+.cv-composer-anchor .cv-ref-thumb:hover {
+  border-color: rgba(228, 159, 83, .7);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 14px rgba(0, 0, 0, .45);
+}
+
+.cv-composer-anchor .cv-ref-thumb img,
+.cv-composer-anchor .cv-ref-thumb video { border-radius: 11px; }
+
+/* Edge-connected materials: read-only, warm dashed ring + corner dot */
+.cv-composer-anchor .cv-ref-thumb.is-upstream {
+  border-style: dashed;
+  border-color: rgba(228, 159, 83, .5);
+  background: #1d1a17;
+}
+
+.cv-composer-anchor .cv-ref-thumb.is-upstream::after {
+  content: '';
+  position: absolute;
+  left: -4px;
+  top: -4px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #e49f53;
+  box-shadow: 0 0 0 2px #161618;
+  pointer-events: none;
+}
+
+.cv-composer-anchor .cv-ref-x { background: #2c2c31; color: #d8d8de; }
+.cv-composer-anchor .cv-ref-x:hover { background: #e49f53; color: #16130e; }
+
+.cv-composer-anchor .cv-ref-add {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  border: 1px dashed rgba(255, 255, 255, .18);
+  color: #9c9ca5;
+  transition: border-color .14s ease, color .14s ease, background .14s ease;
+}
+
+.cv-composer-anchor .cv-ref-add:hover,
+.cv-composer-anchor .cv-ref-add.is-open {
+  border-color: rgba(228, 159, 83, .75);
+  color: #f3c590;
+  background: rgba(228, 159, 83, .09);
+}
+
+.cv-composer-anchor .cv-composer-tip { font-size: 11.5px; color: #6f6f78; }
+
+/* ---------- row 2: prompt ---------- */
+
+.cv-composer-anchor .cv-composer-input {
+  min-height: 48px;
+  max-height: 220px;
+  padding: 2px 3px;
+  color: #f1f1f3;
+  font-size: 14.5px;
+  line-height: 1.62;
+  caret-color: #e49f53;
+}
+
+.cv-composer-anchor .cv-composer-input:focus,
+.cv-composer-anchor .cv-composer-input:focus-visible { outline: none; box-shadow: none; }
+
+.cv-composer-anchor .cv-composer-input::placeholder { color: #6f6f78; }
+
+.cv-composer-anchor .cv-composer-hint { color: #f0b45f; }
+
+/* ---------- row 3: params + submit ---------- */
+
+/* Legacy `.cv-composer .select-menu { width: 100% }` (two classes) outranks `.cv-sel-ratio` etc.,
+   which stretched the ratio/resolution selects to the full composer width. Restore fixed slot widths. */
+.cv-composer-anchor .cv-composer .cv-sel { flex: none; min-width: 0; width: auto; }
+.cv-composer-anchor .cv-composer .cv-sel-model { width: 176px; flex: 0 1 176px; min-width: 108px; }
+.cv-composer-anchor .cv-composer .cv-sel-mode { width: 108px; }
+.cv-composer-anchor .cv-composer .cv-sel-ratio { width: 86px; }
+.cv-composer-anchor .cv-composer .cv-sel-res { width: 82px; }
+.cv-composer-anchor .cv-composer .cv-sel-dur { width: 74px; }
+
+.cv-composer-anchor .cv-composer .select-trigger {
+  width: 100%;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+  background: rgba(255, 255, 255, .045);
+  border: 1px solid rgba(255, 255, 255, .07);
+  border-radius: 11px;
+  color: #dcdce1;
+  font-weight: 500;
+  box-shadow: none;
+  transition: background .14s ease, border-color .14s ease, box-shadow .14s ease;
+}
+
+.cv-composer-anchor .cv-composer .select-trigger:hover:not(:disabled) {
+  background: rgba(255, 255, 255, .08);
+  border-color: rgba(255, 255, 255, .14);
+}
+
+.cv-composer-anchor .cv-composer .select-menu.is-open .select-trigger {
+  border-color: rgba(228, 159, 83, .7);
+  box-shadow: 0 0 0 3px rgba(228, 159, 83, .14);
+}
+
+.cv-composer-anchor .cv-composer .select-trigger:disabled { background: rgba(255, 255, 255, .02); color: #64646d; }
+.cv-composer-anchor .cv-composer .select-tag { background: rgba(228, 159, 83, .18); color: #f3c590; }
+.cv-composer-anchor .cv-composer .select-chevron { color: #8b8b93; }
+
+.cv-composer-anchor .cv-price { font-weight: 500; color: #b9b9c0; }
+
+.cv-composer-anchor .cv-submit {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  color: #16130e;
+  background: #e49f53;
+  box-shadow: 0 2px 10px rgba(228, 159, 83, .32);
+  transition: transform .14s ease, box-shadow .14s ease, background .14s ease;
+}
+
+.cv-composer-anchor .cv-submit:hover:not(:disabled) {
+  transform: translateY(-1px) scale(1.05);
+  background: #f0ac5f;
+  box-shadow: 0 8px 22px rgba(228, 159, 83, .45);
+}
+
+.cv-composer-anchor .cv-submit:active:not(:disabled) { transform: scale(.95); }
+
+.cv-composer-anchor .cv-submit:disabled {
+  opacity: 1;
+  color: rgba(255, 255, 255, .3);
+  background: rgba(255, 255, 255, .08);
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.cv-composer-anchor .cv-composer.is-busy .cv-submit { background: #e49f53; color: #16130e; }
+
+/* ---------- mention dropdown ---------- */
+
+.cv-composer-anchor .cv-mention {
+  background: #1b1b1e;
+  border: 1px solid rgba(255, 255, 255, .1);
+  border-radius: 14px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, .66);
+}
+
+.cv-composer-anchor .cv-mention-item { border-radius: 10px; }
+.cv-composer-anchor .cv-mention-item:hover,
+.cv-composer-anchor .cv-mention-item.is-active { background: rgba(255, 255, 255, .07); }
+.cv-composer-anchor .cv-mention-item.is-upstream .cv-mention-type { color: #e49f53; }
+.cv-composer-anchor .cv-mention-ico { background: #26262a; color: #c4c4cb; }
+.cv-composer-anchor .cv-mention-name { color: #ececef; }

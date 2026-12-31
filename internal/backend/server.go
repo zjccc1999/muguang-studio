@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	goccyjson "github.com/goccy/go-json"
 	"github.com/zjccc1999/muguang-studio/internal/version"
 	_ "modernc.org/sqlite"
 )
@@ -68,6 +69,7 @@ type App struct {
 	assetThumbStripes [64]sync.Mutex
 	assetThumbOnce    sync.Once
 	rateLimiter       *rateLimiter
+	stmts             preparedStmtCache
 }
 
 // Row is a decoded SQLite row with JSON-friendly values.
@@ -444,8 +446,63 @@ func scanRows(rows *sql.Rows) ([]Row, error) {
 	return out, rows.Err()
 }
 
+// preparedStmtCache keeps hot SQL text prepared on every pooled connection.
+// modernc.org/sqlite parses the SQL text on each Query/Exec (12.7% of CPU on
+// GET /api/projects before this cache); a *sql.Stmt lets database/sql reuse
+// one compiled statement per connection. Entries are keyed by exact SQL text,
+// so dynamic IN-lists are cached individually; the map is bounded and queries
+// beyond the bound simply fall back to one-shot execution.
+type preparedStmtCache struct {
+	mu    sync.RWMutex
+	db    *sql.DB
+	stmts map[string]*sql.Stmt
+}
+
+const preparedStmtCacheMax = 768
+
+// prepare returns the cached statement for query, preparing it on first use.
+// A nil statement with nil error means the cache is full: run one-shot.
+func (c *preparedStmtCache) prepare(db *sql.DB, query string) (*sql.Stmt, error) {
+	c.mu.RLock()
+	if c.db == db {
+		if st, ok := c.stmts[query]; ok {
+			c.mu.RUnlock()
+			return st, nil
+		}
+	}
+	c.mu.RUnlock()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.db != db {
+		// A new *sql.DB (tests, reopen) invalidates every cached statement.
+		c.db = db
+		c.stmts = make(map[string]*sql.Stmt, 64)
+	}
+	if st, ok := c.stmts[query]; ok {
+		return st, nil
+	}
+	if len(c.stmts) >= preparedStmtCacheMax {
+		return nil, nil
+	}
+	st, err := db.Prepare(query)
+	if err != nil {
+		return nil, err
+	}
+	c.stmts[query] = st
+	return st, nil
+}
+
 func (a *App) queryRows(query string, args ...any) ([]Row, error) {
-	rows, err := a.DB.Query(query, args...)
+	st, err := a.stmts.prepare(a.DB, query)
+	if err != nil {
+		return nil, err
+	}
+	var rows *sql.Rows
+	if st != nil {
+		rows, err = st.Query(args...)
+	} else {
+		rows, err = a.DB.Query(query, args...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -464,6 +521,13 @@ func (a *App) queryRow(query string, args ...any) (Row, bool, error) {
 }
 
 func (a *App) execSQL(query string, args ...any) (sql.Result, error) {
+	st, err := a.stmts.prepare(a.DB, query)
+	if err != nil {
+		return nil, err
+	}
+	if st != nil {
+		return st.Exec(args...)
+	}
 	return a.DB.Exec(query, args...)
 }
 
@@ -673,7 +737,10 @@ func toBool(v any) bool {
 func (a *App) json(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	// goccy/go-json is a drop-in for encoding/json (same sorted map keys,
+	// HTML escaping and trailing newline) and avoids most of the reflection
+	// and allocation cost on map[string]any payloads.
+	_ = goccyjson.NewEncoder(w).Encode(payload)
 }
 
 func (a *App) fail(w http.ResponseWriter, status int, message string) {

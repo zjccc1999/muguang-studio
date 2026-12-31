@@ -501,27 +501,192 @@ func mediaResolveModelID(model map[string]any, mode string) string {
 	return strings.ReplaceAll(raw, "{task}", task)
 }
 
-func mediaVideoPrice(model map[string]any, duration int) (float64, int64) {
-	price := toFloat(model["pricePerSecond"], 0)
+// mediaVideoRateNumber reads a per-second rate from decoded JSON or Go-built maps.
+func mediaVideoRateNumber(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case float32:
+		return float64(x)
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	case json.Number:
+		if f, err := x.Float64(); err == nil {
+			return f
+		}
+	case string:
+		if f, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
+			return f
+		}
+	}
+	return 0
+}
+
+// mediaResolutionTable normalizes a resolution→price map decoded from JSON or built in Go.
+func mediaResolutionTable(raw any) map[string]any {
+	switch t := raw.(type) {
+	case map[string]any:
+		return t
+	case map[string]float64:
+		table := make(map[string]any, len(t))
+		for k, v := range t {
+			table[k] = v
+		}
+		return table
+	case map[string]int:
+		table := make(map[string]any, len(t))
+		for k, v := range t {
+			table[k] = float64(v)
+		}
+		return table
+	}
+	return nil
+}
+
+// mediaResolutionLookup finds the price for resolution (case-insensitive) in a resolution table.
+func mediaResolutionLookup(raw any, resolution string) (float64, bool) {
+	res := strings.ToUpper(strings.TrimSpace(resolution))
+	if res == "" {
+		return 0, false
+	}
+	for k, v := range mediaResolutionTable(raw) {
+		if strings.ToUpper(strings.TrimSpace(k)) == res {
+			return mediaVideoRateNumber(v), true
+		}
+	}
+	return 0, false
+}
+
+func mediaSanitizePrice(price float64) float64 {
 	if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 {
-		price = 0
+		return 0
 	}
 	if price > 1000000 {
-		price = 1000000
+		return 1000000
 	}
-	minSec, maxSec := mediaDurationBounds(model)
-	if duration < minSec {
-		duration = minSec
+	return price
+}
+
+// mediaVideoBilledPerVideo reports whether a video model charges one flat CNY price per
+// generated video (按条) instead of per second. Upstream models such as Seedance 2.6 特价版
+// bill the same amount for every duration from 4 to 30 seconds, so duration must not scale it.
+func mediaVideoBilledPerVideo(model map[string]any) bool {
+	if model == nil {
+		return false
 	}
-	if duration > maxSec {
-		duration = maxSec
+	switch strings.ToLower(strings.TrimSpace(mediaJSString(model["billingUnit"]))) {
+	case "video", "generation":
+		return true
 	}
-	raw := price * float64(duration)
+	return false
+}
+
+// mediaVideoOptionalRate parses a numeric model field; ok is false when the value is absent or
+// not a number, so callers can tell "not configured" apart from a legitimate zero.
+func mediaVideoOptionalRate(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case float32:
+		return float64(x), true
+	case int:
+		return float64(x), true
+	case int64:
+		return float64(x), true
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		return f, err == nil
+	}
+	return 0, false
+}
+
+// mediaVideoRefTierConfigured reports whether a model publishes a separate per-second tier for
+// generations that carry a reference video. A missing or invalid flat rate disables the tier so
+// legacy models keep pricing from pricePerSecond alone.
+func mediaVideoRefTierConfigured(model map[string]any) bool {
+	if model == nil {
+		return false
+	}
+	price, ok := mediaVideoOptionalRate(model["pricePerSecondWithVideoRef"])
+	return ok && !math.IsNaN(price) && !math.IsInf(price, 0) && price >= 0
+}
+
+// mediaVideoUnitPrice resolves the per-second CNY rate for a model at the given resolution.
+// pricePerSecondByResolution (keys case-insensitive) overrides the flat pricePerSecond; a
+// missing entry for the requested resolution falls back to the flat rate. When withVideoRef is
+// true and the model configures a reference-video tier (Seedance 2.5 按秒折扣版 prices 480P–4K
+// higher once a reference video is attached), the *WithVideoRef table and flat rate are used.
+func mediaVideoUnitPrice(model map[string]any, resolution string, withVideoRef ...bool) float64 {
+	useRef := len(withVideoRef) > 0 && withVideoRef[0] && mediaVideoRefTierConfigured(model)
+	flatKey, tableKey := "pricePerSecond", "pricePerSecondByResolution"
+	if useRef {
+		flatKey, tableKey = "pricePerSecondWithVideoRef", "pricePerSecondByResolutionWithVideoRef"
+	}
+	price := toFloat(model[flatKey], 0)
+	if rate, ok := mediaResolutionLookup(model[tableKey], resolution); ok {
+		price = rate
+	}
+	return mediaSanitizePrice(price)
+}
+
+// mediaVideoHasVideoRef reports whether the cleaned references include a video clip.
+func mediaVideoHasVideoRef(refs []map[string]any) bool {
+	for _, ref := range refs {
+		if strings.EqualFold(strings.TrimSpace(mediaJSString(ref["mediaType"])), "video") {
+			return true
+		}
+	}
+	return false
+}
+
+// mediaVideoFlatPrice resolves the CNY price of one generated video for a per-video model.
+// pricePerVideoByResolution (keys case-insensitive) overrides the flat pricePerVideo.
+func mediaVideoFlatPrice(model map[string]any, resolution string) float64 {
+	price := toFloat(model["pricePerVideo"], 0)
+	if rate, ok := mediaResolutionLookup(model["pricePerVideoByResolution"], resolution); ok {
+		price = rate
+	}
+	return mediaSanitizePrice(price)
+}
+
+func mediaVideoPrice(model map[string]any, duration int, resolution ...string) (float64, int64) {
+	res := ""
+	if len(resolution) > 0 {
+		res = resolution[0]
+	}
+	return mediaVideoPriceWithVideoRef(model, duration, res, false)
+}
+
+// mediaVideoPriceWithVideoRef prices one generation. withVideoRef selects the reference-video
+// tier on models that publish one; per-video (按条) models ignore it.
+func mediaVideoPriceWithVideoRef(model map[string]any, duration int, resolution string, withVideoRef bool) (float64, int64) {
+	var raw float64
+	if mediaVideoBilledPerVideo(model) {
+		// 按条计费：上游 4–30 秒同价，时长不参与计算。
+		raw = mediaVideoFlatPrice(model, resolution)
+	} else {
+		price := mediaVideoUnitPrice(model, resolution, withVideoRef)
+		minSec, maxSec := mediaDurationBounds(model)
+		if duration < minSec {
+			duration = minSec
+		}
+		if duration > maxSec {
+			duration = maxSec
+		}
+		raw = price * float64(duration)
+	}
 	if math.IsNaN(raw) || math.IsInf(raw, 0) || raw > 1000000 {
 		raw = 1000000
 	}
 	cost := math.Round(raw*100) / 100
-	return cost, int64(math.Ceil(cost * 100))
+	// cost is already rounded to whole cents; round again instead of Ceil so binary noise
+	// (e.g. 6.2*100 = 620.0000000000001) never adds a phantom credit.
+	return cost, int64(math.Round(cost * 100))
 }
 
 const mediaMinVideoDuration = 4
@@ -813,7 +978,7 @@ type mediaGenerationFilter struct {
 	IncludeDetails bool
 }
 
-func (a *App) mediaListGenerations(f mediaGenerationFilter) ([]map[string]any, error) {
+func mediaGenerationWhere(f mediaGenerationFilter) (string, []any) {
 	where := []string{}
 	params := []any{}
 	if f.ShotID > 0 {
@@ -845,13 +1010,22 @@ func (a *App) mediaListGenerations(f mediaGenerationFilter) ([]map[string]any, e
 	if len(where) > 0 {
 		clause = " WHERE " + strings.Join(where, " AND ")
 	}
-	limit := f.Limit
+	return clause, params
+}
+
+func mediaGenerationLimit(limit int) int {
 	if limit < 1 {
 		limit = 1
 	}
 	if limit > 200 {
 		limit = 200
 	}
+	return limit
+}
+
+func (a *App) mediaListGenerations(f mediaGenerationFilter) ([]map[string]any, error) {
+	clause, params := mediaGenerationWhere(f)
+	limit := mediaGenerationLimit(f.Limit)
 	columns := `g.id, g.project_id, g.episode_id, g.shot_id, g.user_id, g.channel_id,
     g.channel_name, g.provider, g.model_id, g.model_key, g.model_name, g.mode, g.prompt, g.duration,
     g.resolution, g.ratio, g.status, g.progress, g.stage, g.provider_task_id, g.video_url,
@@ -871,6 +1045,21 @@ func (a *App) mediaListGenerations(f mediaGenerationFilter) ([]map[string]any, e
 		out = append(out, mediaMapGenerationWithRetention(row))
 	}
 	return out, nil
+}
+
+// mediaListGenerationsFast returns the same rows and JSON shape as
+// mediaListGenerations (same filter, order and limit clamp; pinned by
+// TestPerf20FastPathParity) but scans straight into typed structs and passes
+// the JSON columns through without a decode/re-encode round-trip.
+func (a *App) mediaListGenerationsFast(f mediaGenerationFilter) ([]perfGenerationDTO, error) {
+	clause, params := mediaGenerationWhere(f)
+	limit := mediaGenerationLimit(f.Limit)
+	cols := perfGenerationDetailCols
+	if !f.IncludeDetails {
+		cols = perfGenerationSlimCols
+	}
+	query := "SELECT " + cols + perfGenerationFrom + clause + " ORDER BY g.created_at DESC, g.rowid DESC LIMIT " + strconv.Itoa(limit)
+	return perfQueryFast(a, query, scanPerfGeneration, params...)
 }
 
 // mediaTaskStats aggregates all task counters in one table scan instead of five
@@ -918,7 +1107,7 @@ func (a *App) handleMediaGenerationList(w http.ResponseWriter, r *http.Request) 
 	if v := q.Get("limit"); v != "" {
 		filter.Limit = toInt(v, 60)
 	}
-	generations, err := a.mediaListGenerations(filter)
+	generations, err := a.mediaListGenerationsFast(filter)
 	if err != nil {
 		a.mediaFailErr(w, err, "服务器内部错误")
 		return
@@ -1120,7 +1309,7 @@ func (a *App) handleMediaGenerationCreate(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	costEstimate, creditsCharged := mediaVideoPrice(model, duration)
+	costEstimate, creditsCharged := mediaVideoPriceWithVideoRef(model, duration, resolution, mode == "omniref" && mediaVideoHasVideoRef(refs))
 	genID := newID("gen")
 	now := nowISO()
 	userID := rowInt(auth.UserRow, "id")
@@ -1315,19 +1504,19 @@ func (a *App) handleMediaGenerationRetry(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	duration := mediaClampDuration(model, int(rowInt(original, "duration")))
-	costEstimate, creditsCharged := mediaVideoPrice(model, duration)
-	genID := newID("gen")
-	now := nowISO()
 	refs, err := a.mediaCleanRefs(jsonValue(str(original, "references_json"), []any{}), false)
 	if err != nil {
 		a.mediaFailErr(w, err, "服务器内部错误")
 		return
 	}
+	mode := str(original, "mode")
+	costEstimate, creditsCharged := mediaVideoPriceWithVideoRef(model, duration, str(original, "resolution"), mode == "omniref" && mediaVideoHasVideoRef(refs))
+	genID := newID("gen")
+	now := nowISO()
 	channelID := rowInt(channelRow, "id")
 	channelName := str(channelRow, "name")
 	provider := str(channelRow, "provider")
 	modelName := mediaModelName(model)
-	mode := str(original, "mode")
 	optionsJSON := str(original, "options_json")
 	if strings.TrimSpace(optionsJSON) == "" {
 		optionsJSON = "{}"
@@ -1435,7 +1624,7 @@ func (a *App) handleMediaShotGenerations(w http.ResponseWriter, r *http.Request)
 		a.fail(w, 404, "片段不存在")
 		return
 	}
-	generations, err := a.mediaListGenerations(mediaGenerationFilter{ShotID: id, Limit: 40, IncludeDetails: true})
+	generations, err := a.mediaListGenerationsFast(mediaGenerationFilter{ShotID: id, Limit: 40, IncludeDetails: true})
 	if err != nil {
 		a.mediaFailErr(w, err, "服务器内部错误")
 		return
@@ -1462,7 +1651,7 @@ func (a *App) mediaGetImageFull(id string) (map[string]any, error) {
 	return mediaMapImageGenerationWithRetention(row), nil
 }
 
-func (a *App) mediaListImageGenerations(status, search string, limit int, includeDetails bool) ([]map[string]any, error) {
+func mediaImageGenerationWhere(status, search string) (string, []any) {
 	where := []string{}
 	params := []any{}
 	if status != "" {
@@ -1482,6 +1671,11 @@ func (a *App) mediaListImageGenerations(status, search string, limit int, includ
 	if len(where) > 0 {
 		clause = " WHERE " + strings.Join(where, " AND ")
 	}
+	return clause, params
+}
+
+func (a *App) mediaListImageGenerations(status, search string, limit int, includeDetails bool) ([]map[string]any, error) {
+	clause, params := mediaImageGenerationWhere(status, search)
 	if limit < 1 {
 		limit = 1
 	}
@@ -1509,6 +1703,24 @@ func (a *App) mediaListImageGenerations(status, search string, limit int, includ
 	return out, nil
 }
 
+// mediaListImageGenerationsFast mirrors mediaListImageGenerations (see
+// TestPerf20FastPathParity) with typed rows and raw JSON passthrough.
+func (a *App) mediaListImageGenerationsFast(status, search string, limit int, includeDetails bool) ([]perfImageGenerationDTO, error) {
+	clause, params := mediaImageGenerationWhere(status, search)
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	cols := perfImageDetailCols
+	if !includeDetails {
+		cols = perfImageSlimCols
+	}
+	query := "SELECT " + cols + perfImageFrom + clause + " ORDER BY ig.created_at DESC, ig.rowid DESC LIMIT " + strconv.Itoa(limit)
+	return perfQueryFast(a, query, scanPerfImageGeneration, params...)
+}
+
 func (a *App) mediaImageStats() (map[string]any, error) {
 	return a.mediaTaskStats("image_generations")
 }
@@ -1522,7 +1734,7 @@ func (a *App) handleMediaImageGenerationList(w http.ResponseWriter, r *http.Requ
 	if v := q.Get("limit"); v != "" {
 		limit = toInt(v, 80)
 	}
-	generations, err := a.mediaListImageGenerations(q.Get("status"), q.Get("search"), limit, q.Get("includeDetails") != "false")
+	generations, err := a.mediaListImageGenerationsFast(q.Get("status"), q.Get("search"), limit, q.Get("includeDetails") != "false")
 	if err != nil {
 		a.mediaFailErr(w, err, "服务器内部错误")
 		return
@@ -3016,14 +3228,11 @@ func (a *App) handleMediaAssetList(w http.ResponseWriter, r *http.Request) {
 	if len(where) > 0 {
 		clause = " WHERE " + strings.Join(where, " AND ")
 	}
-	rows, err := a.queryRows("SELECT a.*, p.title AS project_title FROM assets a LEFT JOIN projects p ON p.id = a.project_id"+clause+" ORDER BY a.is_system DESC, a.created_at DESC LIMIT 400", params...)
+	// Typed scan + raw tags passthrough; same columns and order as mapAsset().
+	assets, err := perfQueryFast(a, "SELECT a.id, a.project_id, COALESCE(p.title, ''), a.name, a.type, a.category, a.file_path, a.thumb_path, a.mime, a.size, a.width, a.height, a.duration, a.tags_json, a.description, a.is_system, a.created_by, a.created_at, a.updated_at FROM assets a LEFT JOIN projects p ON p.id = a.project_id"+clause+" ORDER BY a.is_system DESC, a.created_at DESC LIMIT 400", scanPerfAsset, params...)
 	if err != nil {
 		a.mediaFailErr(w, err, "服务器内部错误")
 		return
-	}
-	assets := make([]map[string]any, 0, len(rows))
-	for _, row := range rows {
-		assets = append(assets, mapAsset(row))
 	}
 	counts := map[string]any{}
 	countRows, err := a.queryRows("SELECT category, COUNT(*) AS n FROM assets GROUP BY category")

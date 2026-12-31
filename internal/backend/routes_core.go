@@ -468,6 +468,13 @@ func (a *App) coreListRecentGenerations(limit int) ([]map[string]any, error) {
 	return out, nil
 }
 
+// coreListRecentGenerationsFast is the typed twin of coreListRecentGenerations
+// (same join, same order, same expiredAt handling; pinned by
+// TestPerf20FastPathParity) without the map + JSON round-trip per row.
+func (a *App) coreListRecentGenerationsFast(limit int) ([]perfGenerationDTO, error) {
+	return perfQueryFast(a, "SELECT "+perfGenerationDetailCols+perfGenerationFrom+" ORDER BY g.created_at DESC, g.rowid DESC LIMIT ?", scanPerfGeneration, limit)
+}
+
 // ---------- references / shot naming ----------
 
 func (a *App) coreCleanRefs(rawRefs []any, requireAssets bool) ([]any, error) {
@@ -801,14 +808,10 @@ func (a *App) handleCoreDashboard(w http.ResponseWriter, r *http.Request) {
 		coreFailErr(a, w, err)
 		return
 	}
-	projectRows, err := a.queryRows(coreProjectRowsSQL("", "ORDER BY p.updated_at DESC", true), 3)
+	projects, err := perfQueryFast(a, coreProjectRowsSQL("", "ORDER BY p.updated_at DESC", true), scanPerfProject, 3)
 	if err != nil {
 		coreFailErr(a, w, err)
 		return
-	}
-	projects := make([]map[string]any, 0, len(projectRows))
-	for _, row := range projectRows {
-		projects = append(projects, mapProject(row))
 	}
 
 	genStats, _, err := a.queryRow(`SELECT
@@ -846,7 +849,7 @@ func (a *App) handleCoreDashboard(w http.ResponseWriter, r *http.Request) {
 	for _, row := range templateRows {
 		templates = append(templates, mapTemplate(row))
 	}
-	recent, err := a.coreListRecentGenerations(5)
+	recent, err := a.coreListRecentGenerationsFast(5)
 	if err != nil {
 		coreFailErr(a, w, err)
 		return
@@ -891,14 +894,10 @@ func (a *App) handleCoreListProjects(w http.ResponseWriter, r *http.Request) {
 	if len(where) > 0 {
 		clause = "WHERE " + strings.Join(where, " AND ")
 	}
-	rows, err := a.queryRows(coreProjectRowsSQL(clause, "ORDER BY p.updated_at DESC, p.id DESC", false), params...)
+	projects, err := perfQueryFast(a, coreProjectRowsSQL(clause, "ORDER BY p.updated_at DESC, p.id DESC", false), scanPerfProject, params...)
 	if err != nil {
 		coreFailErr(a, w, err)
 		return
-	}
-	projects := make([]map[string]any, 0, len(rows))
-	for _, row := range rows {
-		projects = append(projects, mapProject(row))
 	}
 	countRows, err := a.queryRows("SELECT status, COUNT(*) AS n FROM projects GROUP BY status")
 	if err != nil {
