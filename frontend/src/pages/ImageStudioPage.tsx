@@ -491,11 +491,6 @@ export default function ImageStudioPage() {
     <div className="page-container image-studio-page">
       <input ref={fileInputRef} type="file" hidden accept="image/*" multiple onChange={(e) => { handleRefFiles(e.target.files); e.target.value = ''; }}/>
       <div className="page-heading image-heading">
-        <div>
-          <div className="eyebrow">图片生成 · ZHENZHEN AI</div>
-          <h1>把脑海里的画面，定格成一张好图</h1>
-            <p>接入真真 AI 图片模型：Banana 3、Seedream 5.5（文生图 / 图生图）、Kling 4.0、Image 2.6、Qwen Image 2.1 与 Banana Pro，支持文生图和多图参考编辑。</p>
-        </div>
         <div className="page-heading-actions">
           <div className="image-head-stats"><span><strong>{stats.succeeded}</strong> 已生成</span><i/><span><strong>{stats.active}</strong> 生成中</span><i/><span><strong>{channels.length}</strong> 可用渠道</span></div>
         </div>

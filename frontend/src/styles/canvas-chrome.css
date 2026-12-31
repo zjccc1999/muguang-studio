@@ -918,3 +918,8 @@
   .cvh-tb-btn, .cvh-tb-add, .cvh-tb-avatar { width: 36px; height: 36px; }
   .cvh-tb-div { margin: 2px 0; width: 22px; }
 }
+
+/* The floating add-node panel is portaled to <body>, outside .cv-root; restore the base button resets locally so items do not fall back to the UA ButtonFace background. */
+.cvh-addnode-floating { color: #ececf1; font-family: 'Inter', 'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif; }
+.cvh-addnode-floating :where(button) { font: inherit; color: inherit; background: none; border: 0; margin: 0; padding: 0; cursor: pointer; }
+.cvh-addnode-floating :where(button):disabled { cursor: not-allowed; opacity: .42; }

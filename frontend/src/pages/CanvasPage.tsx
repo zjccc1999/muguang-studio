@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import '../styles/canvas.css';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { ConfirmDialog, Spinner } from '../components/ui';
 import { api, del, patch, post, ApiError } from '../api';
 import { useApp } from '../context';
@@ -34,6 +34,8 @@ import CvShortcuts from '../components/canvas/CvShortcuts';
 import { snapMove } from '../components/canvas/cvSnap';
 import type { SnapRect } from '../components/canvas/cvSnap';
 import CvContextMenu from '../components/canvas/CvContextMenu';
+import CvImageToolbar from '../components/canvas/CvImageToolbar';
+import CvSplitDialog from '../components/canvas/CvSplitDialog';
 import type { ContextMenuItem } from '../components/canvas/CvContextMenu';
 import { CvPanoramaViewer } from '../components/canvas/CvPanoramaViewer';
 import CvCropDialog from '../components/canvas/CvCropDialog';
@@ -102,6 +104,9 @@ function saveKeepalive(id: string, body: string): boolean {
 
 export default function CanvasPage() {
   const navigate = useNavigate();
+  const { id: routeId } = useParams<{ id: string }>();
+  const routeIdRef = useRef(routeId);
+  routeIdRef.current = routeId;
   const { user, notify, refreshUser } = useApp();
 
   // ---------- canvas library ----------
@@ -209,6 +214,8 @@ export default function CanvasPage() {
   const [panoView, setPanoView] = useState<CanvasNode | null>(null);
   const [cropTarget, setCropTarget] = useState<{ nodeId: string; src: string; name: string } | null>(null);
   const [cropBusy, setCropBusy] = useState(false);
+  const [splitTarget, setSplitTarget] = useState<{ nodeId: string; src: string; name: string } | null>(null);
+  const [imgToolBusy, setImgToolBusy] = useState(false);
   const [agentMessages, setAgentMessages] = useState<AgentChatMessage[]>([]);
   const [agentBusy, setAgentBusy] = useState(false);
   const [agentStatus, setAgentStatus] = useState<CanvasAgentStatus | null>(null);
@@ -399,6 +406,8 @@ export default function CanvasPage() {
       try { localStorage.setItem(LAST_KEY, c.id); } catch { /* ignore */ }
       setLoadError('');
       loadedRef.current = true;
+      // Keep the address bar in step with the canvas that is actually open (/canvas/:id).
+      if (routeIdRef.current !== c.id) navigate(`/canvas/${encodeURIComponent(c.id)}`, { replace: true });
     } catch (e) {
       if (seq !== openSeqRef.current) return;
       // Keep the previously opened canvas saveable when a switch fails; only a failed first boot
@@ -427,7 +436,8 @@ export default function CanvasPage() {
       setCanvases(sortCanvases(list));
       let last = '';
       try { last = localStorage.getItem(LAST_KEY) || ''; } catch { /* ignore */ }
-      const pick = list.find((c) => c.id === last) || list[0];
+      const wanted = routeIdRef.current || last;
+      const pick = list.find((c) => c.id === wanted) || list[0];
       await openCanvasRef.current(pick.id, { skipFlush: true });
     } catch (e) {
       setBooting(false);
@@ -1419,11 +1429,12 @@ export default function CanvasPage() {
   // ======================================================================
   // Asset upload / materialization
   // ======================================================================
-  const uploadAssetFile = async (file: File): Promise<Asset> => {
+  const uploadAssetFile = async (file: File, projectId?: number): Promise<Asset> => {
     const fd = new FormData();
     fd.append('file', file);
     fd.append('category', 'other');
     fd.append('name', file.name);
+    if (projectId && projectId > 0) fd.append('projectId', String(projectId));
     const res = await api<{ asset: Asset }>('/assets', { method: 'POST', body: fd });
     if (!res?.asset?.id) throw new Error('上传返回为空');
     return res.asset;
@@ -1461,8 +1472,83 @@ export default function CanvasPage() {
     }
   };
 
-  const uploadFiles = async (files: File[], target: UploadTarget): Promise<void> => {
+  // Toolbar「修改图片」：上传新文件并替换该图片节点的像素 / 名称 / 尺寸。
+  const replaceImageNode = async (nodeId: string, file: File): Promise<void> => {
+    setImgToolBusy(true);
+    try {
+      const asset = await uploadAssetFile(file);
+      const cur = nodesRef.current.find((n) => n.id === nodeId);
+      if (!cur) { notify('节点已不存在', 'error'); return; }
+      pushHistory();
+      applyNodes(nodesRef.current.map((n) => (n.id === nodeId ? {
+        ...n, assetId: asset.id, url: asset.filePath, name: asset.name || n.name,
+        width: asset.width ?? n.width, height: asset.height ?? n.height,
+        thumbPath: asset.thumbPath || '', mime: asset.mime, size: asset.size,
+      } : n)));
+      setAssetVersion((v) => v + 1);
+      markDirty(SAVE_DEBOUNCE);
+      addAgentLog(`修改图片：${asset.name}`);
+      notify('已替换图片', 'success');
+    } catch (err) {
+      notify(errorMessage(err, '替换图片失败'), 'error');
+    } finally {
+      setImgToolBusy(false);
+    }
+  };
+
+  // Toolbar「下载」：同源 fetch 成 blob 再触发 a[download]，失败则新窗口打开原图。
+  const downloadImageNode = async (node: CanvasNode): Promise<void> => {
+    const src = node.url || '';
+    if (!src) return;
+    try {
+      const r = await fetch(src, { credentials: 'include' });
+      if (!r.ok) throw new Error(String(r.status));
+      const blob = await r.blob();
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = href;
+      a.download = node.name || `${node.title || 'image'}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 4000);
+    } catch {
+      window.open(src, '_blank', 'noopener');
+    }
+  };
+
+  // 切分对话框确认：每个切分结果作为独立资产上传并落成新的图片节点。
+  const applySplit = async (files: File[]): Promise<void> => {
+    const target = splitTarget;
+    if (!target || files.length === 0) { setSplitTarget(null); return; }
+    setImgToolBusy(true);
+    let ok = 0;
+    pushHistory();
+    try {
+      for (const f of files) {
+        try {
+          const asset = await uploadAssetFile(f);
+          addMediaNodeFromAsset(asset);
+          ok++;
+          setAssetVersion((v) => v + 1);
+        } catch (err) {
+          notify(errorMessage(err, `「${f.name}」上传失败`), 'error');
+        }
+      }
+      if (ok > 0) {
+        markDirty(SAVE_DEBOUNCE);
+        addAgentLog(`切分图片：${target.name} → ${ok} 张`);
+        notify(`已切分为 ${ok} 张图片并加入画布`, 'success');
+      }
+    } finally {
+      setImgToolBusy(false);
+      setSplitTarget(null);
+    }
+  };
+
+  const uploadFiles = async (files: File[], target: UploadTarget, projectId?: number): Promise<void> => {
     if (files.length === 0 || uploading) return;
+    const folderId = projectId && projectId > 0 ? projectId : undefined;
     if (target === 'refs') {
       const cur = composerForSelected() || reconcileComposer(createDefaultComposer('image'), channelsRef.current);
       const list = flatModels(channelsRef.current, cur.mode);
@@ -1489,7 +1575,7 @@ export default function CanvasPage() {
       try {
         const refs: AssetRef[] = [];
         for (const f of take) {
-          const asset = await uploadAssetFile(f);
+          const asset = await uploadAssetFile(f, folderId);
           refs.push(assetToRef(asset));
           setAssetVersion((v) => v + 1);
         }
@@ -1506,7 +1592,7 @@ export default function CanvasPage() {
     try {
       for (const f of files) {
         try {
-          const asset = await uploadAssetFile(f);
+          const asset = await uploadAssetFile(f, folderId);
           ok++;
           setAssetVersion((v) => v + 1);
           if (target === 'nodes') addMediaNodeFromAsset(asset);
@@ -1612,24 +1698,27 @@ export default function CanvasPage() {
       notify(`当前模型最多支持 ${maxRefs} 个参考素材（含连线素材 ${upstream.length} 个）`, 'error'); return false;
     }
 
-    const reuse = selIsGen && sel.type === genType;
+    // 生成数量：仅图片节点支持 1-4 张；多张时各自落成一个独立生成节点，互不覆盖。
+    const count = kind === 'image' ? Math.max(1, Math.min(4, Math.round(Number(c.count) || 1))) : 1;
+    const reuse = selIsGen && sel.type === genType && count === 1;
     const targetId = reuse ? sel.id : uid(kind === 'image' ? 'imgg' : 'vidg');
     // The guard above keyed on the clicked node; the lock itself is keyed on the generation node
     // that will actually receive the task, so a double click on a draft cannot submit twice.
     if (submittingIdsRef.current.has(targetId)) return false;
     submittingIdsRef.current.add(targetId);
     setSubmittingIds(Array.from(submittingIdsRef.current));
+    const unitCost = count > 1 ? Math.round((chk.costCredits / count) * 100) / 100 : chk.costCredits;
     const params: Partial<CanvasNode> = kind === 'image'
       ? {
           genKind: 'image', prompt, modelName: model.name, channelId: fm.channelId, modelKey: model.key,
           ratio: c.ratio, resolution: c.resolution, outputFormat: c.outputFormat, quality: c.quality, transparent: c.transparent,
-          duration: undefined, mode: 'image', negativePrompt: undefined, costCredits: chk.costCredits,
+          duration: undefined, mode: 'image', negativePrompt: undefined, costCredits: unitCost,
           panorama: c.panorama === true ? true : undefined,
         }
       : {
           genKind: 'video', prompt, modelName: model.name, channelId: fm.channelId, modelKey: model.key,
           ratio: c.ratio, resolution: c.resolution, duration: c.duration, mode: c.videoMode, negativePrompt: '',
-          outputFormat: undefined, quality: undefined, transparent: undefined, costCredits: chk.costCredits,
+          outputFormat: undefined, quality: undefined, transparent: undefined, costCredits: unitCost,
         };
     const reset: Partial<CanvasNode> = {
       genStatus: 'queued', genProgress: 0, genStage: '准备参考素材…', genError: undefined,
@@ -1642,79 +1731,88 @@ export default function CanvasPage() {
     const pending: CanvasNode = reuse
       ? { ...sel, ...params, genStatus: 'queued', genProgress: 0, genStage: '准备参考素材…', genError: undefined, genId: undefined }
       : { id: targetId, type: genType, ...nextNodePos(MEDIA_WIDTH, 250), ...params, ...reset };
+    const targets: CanvasNode[] = [pending];
+    for (let i = 1; i < count; i++) {
+      targets.push({ ...pending, id: uid('imgg'), x: pending.x + i * (MEDIA_WIDTH + 28), y: pending.y });
+    }
+    for (const t of targets) submittingIdsRef.current.add(t.id);
+    setSubmittingIds(Array.from(submittingIdsRef.current));
     pushHistory();
     if (reuse) {
       applyNodes(nodesRef.current.map((n) => (n.id === pending.id ? pending : n)));
       // Keep the draft bound to this node; the prompt stays for quick re-runs.
       writeComposer(sel.id, reconcileComposer({ ...c, refs: base }, channelsRef.current));
     } else {
-      applyNodes([...nodesRef.current, pending]);
+      applyNodes([...nodesRef.current, ...targets]);
       // Hand the draft over to the new generation node; the source node falls back to a fresh draft.
       const drafts = { ...composersRef.current };
       delete drafts[sel.id];
-      drafts[pending.id] = reconcileComposer({ ...c, refs: base, prompt: '' }, channelsRef.current);
+      for (const t of targets) drafts[t.id] = reconcileComposer({ ...c, refs: base, prompt: '', count: 1 }, channelsRef.current);
       applyComposers(drafts);
     }
     if (!opts?.keepSelection) selectNode(pending.id);
     // Nothing is persisted until the POST returns a genId: a reload or canvas switch mid-flight
     // therefore cannot leave a "queued" node with no task behind it.
-    try {
-      const prepared = await materializeRefs(used, pending.id);
-      const finalRefs: AssetRef[] = kind === 'video' && c.videoMode === 'first_last'
-        ? prepared.map((r, i) => ({ ...r, slot: i === 0 ? ('first' as const) : ('last' as const) }))
-        : prepared;
-      let genId = '';
-      let status: GenStatus = 'queued';
-      let rawProgress = 0;
-      let rawStage = '';
-      let rawCost = 0;
-      if (kind === 'image') {
-        const res = await post<{ generation: ImageGeneration }>('/image-generations', {
-          channelId: fm.channelId, modelKey: model.key, prompt, resolution: c.resolution, ratio: c.ratio,
-          outputFormat: c.outputFormat, quality: c.quality, transparent: c.transparent, references: finalRefs,
-        });
-        const g = res.generation;
-        genId = g.id; status = normalizeGenStatus(g.status); rawProgress = g.progress || 0; rawStage = g.stage || ''; rawCost = g.creditsCharged || 0;
-      } else {
-        const res = await post<{ generation: Generation }>('/generations', {
-          channelId: fm.channelId, modelKey: model.key, mode: c.videoMode, prompt, negativePrompt: '',
-          duration: c.duration, resolution: c.resolution, ratio: c.ratio, references: finalRefs, voice: '', options: { generateAudio: true },
-        });
-        const g = res.generation;
-        genId = g.id; status = normalizeGenStatus(g.status); rawProgress = g.progress || 0; rawStage = g.stage || ''; rawCost = g.creditsCharged || 0;
-      }
-      const updated: CanvasNode = {
-        ...pending, genId, genStatus: status, genProgress: rawProgress, genStage: rawStage, genError: undefined,
-        references: finalRefs, costCredits: rawCost > 0 ? rawCost : chk.costCredits,
-        ...(reuse ? { imageUrl: undefined, videoUrl: undefined, thumbUrl: undefined, assetId: undefined, name: undefined } : {}),
-      };
-      // Only apply the server's answer to the node it was issued for; if the user switched canvases
-      // or deleted the node while the request was in flight, the reply is dropped.
-      if (nodesRef.current.some((n) => n.id === pending.id)) {
-        applyNodes(nodesRef.current.map((n) => (n.id === pending.id ? updated : n)));
-        markDirty(SAVE_DEBOUNCE);
-      }
-      addAgentLog(`${kind === 'image' ? '提交图片生成' : '提交视频生成'}：${prompt.slice(0, 18)}`);
-      notify('已提交生成任务，正在排队处理…', 'success');
-      refreshUser().catch(() => undefined);
-      return true;
-    } catch (e) {
-      const msg = errorMessage(e, '提交生成失败');
-      if (nodesRef.current.some((n) => n.id === pending.id)) {
-        if (reuse) {
-          // Restore the previous output untouched; nothing was persisted while the request was pending.
-          applyNodes(nodesRef.current.map((n) => (n.id === pending.id ? sel : n)));
+    let anyOk = false;
+    await Promise.all(targets.map(async (t) => {
+      try {
+        const prepared = await materializeRefs(used, t.id);
+        const finalRefs: AssetRef[] = kind === 'video' && c.videoMode === 'first_last'
+          ? prepared.map((r, i) => ({ ...r, slot: i === 0 ? ('first' as const) : ('last' as const) }))
+          : prepared;
+        let genId = '';
+        let status: GenStatus = 'queued';
+        let rawProgress = 0;
+        let rawStage = '';
+        let rawCost = 0;
+        if (kind === 'image') {
+          const res = await post<{ generation: ImageGeneration }>('/image-generations', {
+            channelId: fm.channelId, modelKey: model.key, prompt, resolution: c.resolution, ratio: c.ratio,
+            outputFormat: c.outputFormat, quality: c.quality, transparent: c.transparent, references: finalRefs,
+          });
+          const g = res.generation;
+          genId = g.id; status = normalizeGenStatus(g.status); rawProgress = g.progress || 0; rawStage = g.stage || ''; rawCost = g.creditsCharged || 0;
         } else {
-          applyNodes(nodesRef.current.map((n) => (n.id === pending.id ? { ...n, genStatus: 'failed' as GenStatus, genError: msg, genProgress: 0, genStage: '' } : n)));
+          const res = await post<{ generation: Generation }>('/generations', {
+            channelId: fm.channelId, modelKey: model.key, mode: c.videoMode, prompt, negativePrompt: '',
+            duration: c.duration, resolution: c.resolution, ratio: c.ratio, references: finalRefs, voice: '', options: { generateAudio: true },
+          });
+          const g = res.generation;
+          genId = g.id; status = normalizeGenStatus(g.status); rawProgress = g.progress || 0; rawStage = g.stage || ''; rawCost = g.creditsCharged || 0;
+        }
+        const updated: CanvasNode = {
+          ...t, genId, genStatus: status, genProgress: rawProgress, genStage: rawStage, genError: undefined,
+          references: finalRefs, costCredits: rawCost > 0 ? rawCost : unitCost,
+          ...(reuse ? { imageUrl: undefined, videoUrl: undefined, thumbUrl: undefined, assetId: undefined, name: undefined } : {}),
+        };
+        // Only apply the server's answer to the node it was issued for; if the user switched canvases
+        // or deleted the node while the request was in flight, the reply is dropped.
+        if (nodesRef.current.some((n) => n.id === t.id)) {
+          applyNodes(nodesRef.current.map((n) => (n.id === t.id ? updated : n)));
           markDirty(SAVE_DEBOUNCE);
         }
+        anyOk = true;
+        addAgentLog(`${kind === 'image' ? '提交图片生成' : '提交视频生成'}：${prompt.slice(0, 18)}`);
+        refreshUser().catch(() => undefined);
+      } catch (e) {
+        const msg = errorMessage(e, '提交生成失败');
+        if (nodesRef.current.some((n) => n.id === t.id)) {
+          if (reuse) {
+            // Restore the previous output untouched; nothing was persisted while the request was pending.
+            applyNodes(nodesRef.current.map((n) => (n.id === t.id ? sel : n)));
+          } else {
+            applyNodes(nodesRef.current.map((n) => (n.id === t.id ? { ...n, genStatus: 'failed' as GenStatus, genError: msg, genProgress: 0, genStage: '' } : n)));
+            markDirty(SAVE_DEBOUNCE);
+          }
+        }
+        notify(msg, 'error');
+      } finally {
+        submittingIdsRef.current.delete(t.id);
+        setSubmittingIds(Array.from(submittingIdsRef.current));
       }
-      notify(msg, 'error');
-      return false;
-    } finally {
-      submittingIdsRef.current.delete(pending.id);
-      setSubmittingIds(Array.from(submittingIdsRef.current));
-    }
+    }));
+    if (anyOk) notify(count > 1 ? `已提交 ${count} 个生成任务，正在排队处理…` : '已提交生成任务，正在排队处理…', 'success');
+    return anyOk;
   };
 
   const handleComposerSubmit = async (): Promise<void> => {
@@ -2769,6 +2867,9 @@ export default function CanvasPage() {
     return f?.model.name || '';
   }, [channels, selectedDraft]);
 
+  // 图片浮动工具条：仅当恰好选中一个带 url 的图片（媒体）节点时出现。
+  const imgToolNode = (selectedIds.length === 1 && selectedNode && selectedNode.type === 'image' && selectedNode.url) ? selectedNode : null;
+
   const userInitial = ((user?.name || 'U').trim().slice(0, 1) || 'U').toUpperCase();
 
   // Floating multi-select toolbar position: centred above the selection's bounding box, clamped on screen.
@@ -2849,6 +2950,28 @@ export default function CanvasPage() {
               onOpenPanorama={(n) => setPanoView(n)}
             />
           ))}
+          {imgToolNode && (
+            <CvImageToolbar
+              left={imgToolNode.x}
+              top={imgToolNode.y - 92}
+              scale={viewport.zoom}
+              busy={imgToolBusy}
+              onReplace={() => {
+                const input = document.createElement('input');
+                input.type = 'file';
+                input.accept = 'image/*';
+                input.onchange = () => {
+                  const f = input.files && input.files[0];
+                  if (f) void replaceImageNode(imgToolNode.id, f);
+                };
+                input.click();
+              }}
+              onDownload={() => { void downloadImageNode(imgToolNode); }}
+              onSaveAsset={() => notify('该图片已在资产库中，可在右侧素材抽屉查看', 'info')}
+              onCrop={() => setCropTarget({ nodeId: imgToolNode.id, src: imgToolNode.url || '', name: imgToolNode.name || imgToolNode.title || 'image' })}
+              onSplit={() => setSplitTarget({ nodeId: imgToolNode.id, src: imgToolNode.url || '', name: imgToolNode.name || imgToolNode.title || 'image' })}
+            />
+          )}
           {marquee && (
             <div className="cv-marquee" style={{ left: marquee.x, top: marquee.y, width: marquee.w, height: marquee.h }} />
           )}
@@ -2927,7 +3050,7 @@ export default function CanvasPage() {
         assetsOpen={drawer?.kind === 'assets' && !drawer.pickMode}
         onToggleAgent={toggleAgentDrawer}
         onOpenAssets={toggleAssetsDrawer}
-        onHome={() => navigate('/')}
+        onHome={() => navigate('/canvas')}
         onExportJson={handleExportJson}
         onImportJson={handleImportJson}
       />
@@ -2948,7 +3071,7 @@ export default function CanvasPage() {
         onToggleGrid={toggleGrid}
         onFit={() => fitView()}
         onClear={clearCanvas}
-        onHome={() => navigate('/')}
+        onHome={() => navigate('/canvas')}
         onAddText={() => { addTextNode(); setAddOpen(false); }}
         onAddImage={() => { startGenDraft('image'); setAddOpen(false); }}
         onAddVideo={() => { startGenDraft('video'); setAddOpen(false); }}
@@ -2996,7 +3119,7 @@ export default function CanvasPage() {
         log={agentLog}
         onClose={closeDrawer}
         onPickAsset={handlePickAsset}
-        onUploadFiles={(files) => { void uploadFiles(files, 'assets'); }}
+        onUploadFiles={(files, projectId) => { void uploadFiles(files, 'assets', projectId); }}
         onUseTemplate={handleUseTemplate}
         onAgentAction={handleAgentAction}
         agentMessages={agentMessages}
@@ -3056,6 +3179,18 @@ export default function CanvasPage() {
           busy={cropBusy}
           onCancel={() => { if (!cropBusy) setCropTarget(null); }}
           onApply={applyCrop}
+        />
+      )}
+
+      {splitTarget && (
+        <CvSplitDialog
+          key={`${splitTarget.nodeId}:${splitTarget.src}`}
+          open
+          src={splitTarget.src}
+          filename={splitTarget.name}
+          busy={imgToolBusy}
+          onClose={() => { if (!imgToolBusy) setSplitTarget(null); }}
+          onConfirm={(files) => { void applySplit(files); }}
         />
       )}
 

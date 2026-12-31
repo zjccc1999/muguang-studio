@@ -1,0 +1,133 @@
+/* language: CSS, file: frontend/src/styles/canvas-library.css */
+/* Canvas project library: card grid, 16:10 dark preview surfaces with DOM-only node thumbnails, hover actions. */
+
+.canvas-library-page .page-heading { margin-bottom: 20px; }
+
+.cl-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 18px; flex-wrap: wrap; }
+.cl-count { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.cl-search { min-width: 260px; background: var(--panel); }
+
+.cl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 20px; }
+
+.cl-card {
+  position: relative; display: flex; flex-direction: column; min-width: 0;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
+  box-shadow: var(--shadow-sm); overflow: hidden; cursor: pointer;
+  transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease;
+}
+.cl-card:hover { transform: translateY(-3px); box-shadow: 0 16px 36px rgba(16, 28, 60, .13); border-color: #d3ddf5; }
+.cl-card:active { transform: translateY(-1px); }
+
+/* ---------- preview surface ---------- */
+.cl-preview-wrap { position: relative; }
+.cl-preview { display: block; position: relative; aspect-ratio: 16 / 10; overflow: hidden; background: #0b1120; }
+.cl-surface {
+  position: absolute; inset: 0; background-color: #0b1120;
+  background-image:
+    radial-gradient(rgba(255, 255, 255, .085) 1px, transparent 1.2px),
+    radial-gradient(120% 95% at 18% 0%, rgba(64, 96, 255, .26), transparent 62%),
+    radial-gradient(90% 80% at 100% 100%, rgba(255, 154, 77, .10), transparent 60%);
+  background-size: 12px 12px, 100% 100%, 100% 100%;
+}
+.cl-thumb { position: absolute; inset: 0; }
+
+/* one absolutely positioned block per node, colour-coded by type */
+.cl-node {
+  position: absolute; border-radius: 3px; overflow: hidden;
+  box-shadow: 0 2px 7px rgba(0, 0, 0, .38), inset 0 0 0 1px rgba(255, 255, 255, .18);
+  transition: transform .25s ease;
+}
+.cl-node::before {
+  content: ''; position: absolute; left: 0; right: 0; top: 0; height: 3px;
+  background: rgba(255, 255, 255, .34);
+}
+.cl-card:hover .cl-node { transform: scale(1.015); }
+.cl-node.is-text  { background: linear-gradient(155deg, #8a78f4, #5b4cd4); }
+.cl-node.is-image { background: linear-gradient(155deg, #5b90ff, #3358d8); }
+.cl-node.is-video { background: linear-gradient(155deg, #f07cb6, #c94a86); }
+.cl-node.is-audio { background: linear-gradient(155deg, #3ecfab, #16957c); }
+.cl-node.is-gen   { background: linear-gradient(155deg, #ffb35c, #f07f3c); }
+
+/* text nodes carry faint text-row lines so they read differently from media blocks */
+.cl-node.is-text::after {
+  content: ''; position: absolute; left: 12%; right: 22%; top: 32%; bottom: 20%;
+  background: repeating-linear-gradient(to bottom, rgba(255, 255, 255, .42) 0 1.5px, transparent 1.5px 6px);
+  border-radius: 1px; opacity: .8;
+}
+/* video nodes get a small play triangle, audio a tiny waveform bar stack */
+.cl-node.is-video::after {
+  content: ''; position: absolute; left: 50%; top: 50%; width: 0; height: 0;
+  transform: translate(-40%, -50%);
+  border-style: solid; border-width: 4px 0 4px 6px; border-color: transparent transparent transparent rgba(255, 255, 255, .85);
+}
+.cl-node.is-audio::after {
+  content: ''; position: absolute; left: 14%; right: 30%; top: 50%; height: 5px; transform: translateY(-40%);
+  background: repeating-linear-gradient(to right, rgba(255, 255, 255, .8) 0 2px, transparent 2px 5px);
+  border-radius: 1px;
+}
+
+/* placeholder / empty / failed / loading previews */
+.cl-placeholder {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  color: rgba(255, 255, 255, .5); font-size: 12px; letter-spacing: .02em;
+  background-color: #0d1425;
+  background-image:
+    radial-gradient(rgba(255, 255, 255, .06) 1px, transparent 1.2px),
+    radial-gradient(110% 90% at 50% 0%, rgba(64, 96, 255, .2), transparent 65%);
+  background-size: 12px 12px, 100% 100%;
+  pointer-events: none;
+}
+
+/* ---------- hover actions over the preview ---------- */
+.cl-card-actions {
+  position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 3;
+  display: flex; gap: 2px; padding: 4px; border-radius: 11px;
+  background: rgba(8, 13, 26, .86); border: 1px solid rgba(255, 255, 255, .1);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .35);
+  opacity: 0; transform: translateY(6px); pointer-events: none;
+  transition: opacity .18s ease, transform .18s ease;
+}
+.cl-card:hover .cl-card-actions,
+.cl-card:focus-within .cl-card-actions { opacity: 1; transform: translateY(0); pointer-events: auto; }
+@media (hover: none) {
+  .cl-card-actions { opacity: 1; transform: none; pointer-events: auto; }
+}
+
+.cl-act {
+  flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  padding: 6px 2px; border: none; border-radius: 8px; background: transparent;
+  color: rgba(255, 255, 255, .88); font-size: 11.5px; font-weight: 600; line-height: 1.2; white-space: nowrap;
+  transition: background-color .15s ease, color .15s ease;
+}
+.cl-act:hover:not(:disabled) { background: rgba(255, 255, 255, .14); color: #fff; }
+.cl-act:focus-visible { outline: 2px solid #8fa6ff; outline-offset: 1px; }
+.cl-act:disabled { opacity: .55; cursor: default; }
+.cl-act.is-danger { color: #ff9d96; }
+.cl-act.is-danger:hover:not(:disabled) { background: rgba(226, 84, 76, .24); color: #ffc2bd; }
+
+/* ---------- card body ---------- */
+.cl-body { padding: 13px 15px 14px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cl-title-link { display: block; min-width: 0; }
+.cl-title-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
+.cl-title {
+  font-size: 15.5px; font-weight: 750; letter-spacing: -0.01em; color: var(--ink); line-height: 1.4;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: color .15s ease;
+}
+.cl-title-link:hover .cl-title { color: var(--primary); }
+.cl-meta { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.cl-meta i { width: 3px; height: 3px; border-radius: 50%; background: #c0c8d8; flex-shrink: 0; }
+
+.cl-card:focus-within { border-color: #c9d5f3; }
+
+@media (max-width: 640px) {
+  .cl-toolbar { align-items: stretch; }
+  .cl-search { min-width: 0; flex: 1 1 100%; }
+  .cl-grid { gap: 16px; }
+
+  .cl-act { font-size: 11px; gap: 3px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cl-card, .cl-card-actions, .cl-node, .cl-title { transition: none; }
+}

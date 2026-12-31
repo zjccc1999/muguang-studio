@@ -2,16 +2,16 @@
 // 画布抽屉 / 浮层：素材库（从资产库添加）、模板库、画布 Agent 对话。
 // 视觉皮肤在 styles/canvas-drawers.css（cvd-* 类），对齐参考站画布的深色资产弹窗与右侧 Agent 面板。
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
+import type { DragEvent as ReactDragEvent, ReactNode } from 'react';
 import {
-  Box, Check, FileText, FolderOpen, Images, Layers, Mic, Mountain, Plus,
-  RefreshCw, Search, Upload, User, X,
+  Check, ChevronLeft, FileText, Folder, FolderOpen, Home, Layers, Plus,
+  RefreshCw, Search, Upload, X,
 } from 'lucide-react';
 import { EmptyState, Spinner } from '../ui';
 import { api } from '../../api';
 import { useDebounced } from '../../hooks';
 import { assetToRef, RefMedia } from '../studio/refMedia';
-import type { Asset, AssetRef, PromptTemplate } from '../../types';
+import type { Asset, AssetRef, Project, PromptTemplate } from '../../types';
 import type { AgentLogEntry, AssetFilterType, CanvasNode, ComposerMode, DrawerState } from './cvTypes';
 import { CvAgentChat } from './CvAgentChat';
 import type { AgentChatMessage } from './cvAgent';
@@ -48,17 +48,25 @@ function formatShortTime(value?: string): string {
   return d.getFullYear() === now.getFullYear() ? `${mm}-${dd}` : `${d.getFullYear()}-${mm}-${dd}`;
 }
 
-const CATEGORY_ORDER = ['character', 'scene', 'prop', 'voice', 'other'] as const;
-const CATEGORY_META: Record<string, { label: string; icon: ReactNode }> = {
-  character: { label: '人物', icon: <User size={15} /> },
-  scene: { label: '场景', icon: <Mountain size={15} /> },
-  prop: { label: '道具', icon: <Box size={15} /> },
-  voice: { label: '音色', icon: <Mic size={15} /> },
-  other: { label: '其他', icon: <FolderOpen size={15} /> },
+const CATEGORY_LABELS: Record<string, string> = {
+  character: '角色',
+  scene: '场景',
+  prop: '道具',
+  voice: '音色',
+  other: '其他',
 };
 
+const ASSET_CATEGORIES: { key: string; label: string }[] = [
+  { key: 'all', label: '全部' },
+  { key: 'character', label: '角色' },
+  { key: 'scene', label: '场景' },
+  { key: 'prop', label: '道具' },
+  { key: 'voice', label: '音色' },
+  { key: 'other', label: '其他' },
+];
+
 function categoryLabel(key: string): string {
-  return CATEGORY_META[key]?.label || key || '其他';
+  return CATEGORY_LABELS[key] || key || '其他';
 }
 
 // ---------- 素材库 ----------
@@ -70,9 +78,12 @@ interface AssetDrawerProps {
   nonce: number;
   version: number;
   uploading: boolean;
+  /** 可选：父级持有的全量素材；仅当列表请求失败时作为兜底，正常路径始终按文件夹现取。 */
+  assets?: Asset[];
   onClose: () => void;
   onPickAsset: (asset: Asset) => void;
-  onUploadFiles: (files: File[]) => void;
+  /** projectId：0 = 通用素材，>0 = 目标项目文件夹。 */
+  onUploadFiles: (files: File[], projectId?: number) => void;
 }
 
 const ASSET_TABS: { key: AssetFilterType; label: string }[] = [
@@ -82,71 +93,166 @@ const ASSET_TABS: { key: AssetFilterType; label: string }[] = [
   { key: 'audio', label: '音频' },
 ];
 
+const GENERAL_FOLDER_ID = 0;
+
+// 后端 `?projectId=` 走 `a.project_id = ?`，匹配不到 NULL；通用素材（无项目）必须在客户端按空 projectId 过滤。
+function assetInFolder(asset: Asset, folderId: number): boolean {
+  const pid = Number(asset.projectId ?? 0) || 0;
+  return folderId === GENERAL_FOLDER_ID ? pid === 0 : pid === folderId;
+}
+
 function AssetDrawer(props: AssetDrawerProps) {
-  const { pickMode, initialType, hint, nonce, version, uploading, onClose, onPickAsset, onUploadFiles } = props;
+  const { pickMode, initialType, hint, nonce, version, uploading, assets: fallbackAssets, onClose, onPickAsset, onUploadFiles } = props;
   const [type, setType] = useState<AssetFilterType>(initialType);
   const [category, setCategory] = useState('all');
   const [search, setSearch] = useState('');
   const debounced = useDebounced(search, 300);
-  const [assets, setAssets] = useState<Asset[]>([]);
-  const [counts, setCounts] = useState<Record<string, number>>({});
-  const [typeCounts, setTypeCounts] = useState<Record<string, number> | null>(null);
+  const [folderId, setFolderId] = useState<number>(GENERAL_FOLDER_ID);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [projectsLoading, setProjectsLoading] = useState(true);
+  const [projectsError, setProjectsError] = useState('');
+  const [projectsReload, setProjectsReload] = useState(0);
+  const [folderAssets, setFolderAssets] = useState<Asset[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+  const [dragOver, setDragOver] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const fallbackRef = useRef(fallbackAssets);
+  fallbackRef.current = fallbackAssets;
   useEscapeClose(onClose);
 
+  // 项目文件夹：GET /api/projects -> { projects: Project[] }
+  useEffect(() => {
+    let cancelled = false;
+    setProjectsLoading(true);
+    setProjectsError('');
+    api<{ projects: Project[] }>('/projects')
+      .then((res) => {
+        if (cancelled) return;
+        setProjects(Array.isArray(res.projects) ? res.projects : []);
+        setProjectsLoading(false);
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setProjectsError(e instanceof Error ? e.message : '项目文件夹加载失败');
+        setProjects([]);
+        setProjectsLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [nonce, projectsReload]);
+
+  // 当前选中的项目被删除 / 不在列表里时，回到通用素材。
+  useEffect(() => {
+    if (folderId === GENERAL_FOLDER_ID || projectsLoading) return;
+    if (!projects.some((p) => p.id === folderId)) setFolderId(GENERAL_FOLDER_ID);
+  }, [folderId, projects, projectsLoading]);
+
+  // 按文件夹现取素材：项目文件夹带 ?projectId=<id>，通用素材不带参数并在客户端过滤空 projectId。
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError('');
     const qs = new URLSearchParams();
-    if (type !== 'all') qs.set('type', type);
-    if (category !== 'all') qs.set('category', category);
-    if (debounced.trim()) qs.set('search', debounced.trim());
+    if (folderId !== GENERAL_FOLDER_ID) qs.set('projectId', String(folderId));
     const query = qs.toString();
     const suffix = query ? `?${query}` : '';
     api<{ assets: Asset[]; counts?: Record<string, number> }>(`/assets${suffix}`)
       .then((res) => {
         if (cancelled) return;
         const list = Array.isArray(res.assets) ? res.assets : [];
-        setAssets(list);
-        setCounts(res.counts && typeof res.counts === 'object' ? res.counts : {});
-        if (!query) {
-          // 仅在未筛选的全量结果上统计各类型数量，避免把筛选后的数字当成总数展示。
-          const byType: Record<string, number> = { all: list.length, image: 0, video: 0, audio: 0 };
-          for (const a of list) {
-            if (a.type === 'image' || a.type === 'video' || a.type === 'audio') byType[a.type] += 1;
-          }
-          setTypeCounts(byType);
-        }
+        // 即便后端忽略了 projectId，客户端再按 projectId 收口一次。
+        setFolderAssets(list.filter((a) => assetInFolder(a, folderId)));
         setLoading(false);
       })
       .catch((e: unknown) => {
         if (cancelled) return;
-        setError(e instanceof Error ? e.message : '素材加载失败');
-        setAssets([]);
+        const fallback = fallbackRef.current;
+        if (Array.isArray(fallback)) {
+          setFolderAssets(fallback.filter((a) => assetInFolder(a, folderId)));
+          setError('');
+        } else {
+          setError(e instanceof Error ? e.message : '素材加载失败');
+          setFolderAssets([]);
+        }
         setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [type, category, debounced, nonce, version, reload]);
-
-  // 侧栏文件夹：后端 counts 为全量分类计数；只展示真实存在素材的分类（外加当前选中项）。
-  const categoryKeys = useMemo(() => {
-    const known: string[] = CATEGORY_ORDER.filter((k) => (counts[k] ?? 0) > 0 || k === category);
-    const extra = Object.keys(counts).filter((k) => !(CATEGORY_ORDER as readonly string[]).includes(k) && (counts[k] ?? 0) > 0);
-    return [...known, ...extra];
-  }, [counts, category]);
-
-  const totalAll = useMemo(() => {
-    const sum = Object.values(counts).reduce((s, n) => s + (Number(n) || 0), 0);
-    if (sum > 0) return sum;
-    return typeCounts ? typeCounts.all : assets.length;
-  }, [counts, typeCounts, assets.length]);
+  }, [folderId, nonce, version, reload]);
 
   const searching = debounced.trim().length > 0;
-  const sectionTitle = searching ? '搜索结果' : category === 'all' ? '全部文件' : categoryLabel(category);
+
+  // 先按类型收口；分类计数只随类型变化，不随搜索词跳动。
+  const typeScoped = useMemo(
+    () => folderAssets.filter((a) => type === 'all' || a.type === type),
+    [folderAssets, type],
+  );
+
+  const categoryCounts = useMemo(() => {
+    const byCat: Record<string, number> = { all: typeScoped.length };
+    for (const a of typeScoped) {
+      const key = (a.category || 'other').trim() || 'other';
+      byCat[key] = (byCat[key] || 0) + 1;
+    }
+    return byCat;
+  }, [typeScoped]);
+
+  // 分类 / 搜索在当前文件夹结果上纯前端过滤。
+  const assets = useMemo(() => {
+    const q = debounced.trim().toLowerCase();
+    return typeScoped.filter((a) => {
+      if (type !== 'all' && a.type !== type) return false;
+      if (category !== 'all' && ((a.category || 'other').trim() || 'other') !== category) return false;
+      if (!q) return true;
+      return `${a.name} ${a.description || ''} ${(a.tags || []).join(' ')}`.toLowerCase().includes(q);
+    });
+  }, [typeScoped, type, category, debounced]);
+
+  // 切换文件夹时回到「全部分类」，避免停留在空分类上。
+  useEffect(() => {
+    setCategory('all');
+  }, [folderId]);
+
+  const categoryTabs = useMemo(
+    () => ASSET_CATEGORIES.filter((c) => c.key === 'all' || (categoryCounts[c.key] || 0) > 0 || c.key === category),
+    [categoryCounts, category],
+  );
+
+  const typeCounts = useMemo(() => {
+    const byType: Record<string, number> = { all: folderAssets.length, image: 0, video: 0, audio: 0 };
+    for (const a of folderAssets) {
+      if (a.type === 'image' || a.type === 'video' || a.type === 'audio') byType[a.type] += 1;
+    }
+    return byType;
+  }, [folderAssets]);
+
+  const currentProject = folderId !== GENERAL_FOLDER_ID ? projects.find((p) => p.id === folderId) || null : null;
+  const folderName = folderId === GENERAL_FOLDER_ID ? '通用素材' : currentProject?.title || '项目文件夹';
+  const sectionTitle = searching ? '搜索结果' : folderName;
+
+  const sendFiles = (files: File[]): void => {
+    if (!files.length || uploading) return;
+    onUploadFiles(files, folderId);
+    // 立即刷新一次；父级上传完成后再经 version/nonce 触发一次，拿到真正的新列表。
+    setReload((v) => v + 1);
+  };
+
+  const hasFiles = (e: ReactDragEvent<HTMLDivElement>): boolean => Array.from(e.dataTransfer.types || []).includes('Files');
+  const onDragOver = (e: ReactDragEvent<HTMLDivElement>): void => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (!dragOver) setDragOver(true);
+  };
+  const onDragLeave = (e: ReactDragEvent<HTMLDivElement>): void => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    setDragOver(false);
+  };
+  const onDrop = (e: ReactDragEvent<HTMLDivElement>): void => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    setDragOver(false);
+    sendFiles(Array.from(e.dataTransfer.files || []));
+  };
 
   return (
     <div className="cvd-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -163,38 +269,70 @@ function AssetDrawer(props: AssetDrawerProps) {
         <div className="cvd-cols">
           <nav className="cvd-side" aria-label="素材文件夹">
             <div className="cvd-side-group">
-              <div className="cvd-side-label">资料库</div>
+              <div className="cvd-side-label">素材文件夹</div>
               <button
                 type="button"
-                className={`cvd-side-item${category === 'all' ? ' is-active' : ''}`}
-                aria-pressed={category === 'all'}
-                onClick={() => setCategory('all')}
+                className={`cvd-side-item${folderId === GENERAL_FOLDER_ID ? ' is-active' : ''}`}
+                aria-pressed={folderId === GENERAL_FOLDER_ID}
+                onClick={() => setFolderId(GENERAL_FOLDER_ID)}
+                title="通用素材（不绑定项目）"
               >
-                <Images size={16} /><span>全部文件</span><em>{totalAll}</em>
+                {folderId === GENERAL_FOLDER_ID ? <FolderOpen size={16} /> : <Home size={16} />}
+                <span>通用素材</span>
+                {folderId === GENERAL_FOLDER_ID && !loading && <em>{assets.length}</em>}
               </button>
+              {projects.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`cvd-side-item${folderId === p.id ? ' is-active' : ''}`}
+                  aria-pressed={folderId === p.id}
+                  onClick={() => setFolderId(p.id)}
+                  title={p.title}
+                >
+                  {folderId === p.id ? <FolderOpen size={16} /> : <Folder size={16} />}
+                  <span>{p.title}</span>
+                  {folderId === p.id && !loading && <em>{assets.length}</em>}
+                </button>
+              ))}
+              {projectsError && (
+                <div className="cvd-side-err">
+                  <span>{projectsError}</span>
+                  <button type="button" onClick={() => setProjectsReload((v) => v + 1)}>重试</button>
+                </div>
+              )}
             </div>
-            {categoryKeys.length > 0 && (
-              <div className="cvd-side-group">
-                <div className="cvd-side-label">文件夹</div>
-                {categoryKeys.map((k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={`cvd-side-item${category === k ? ' is-active' : ''}`}
-                    aria-pressed={category === k}
-                    onClick={() => setCategory(k)}
-                  >
-                    {CATEGORY_META[k]?.icon || <FolderOpen size={15} />}
-                    <span>{categoryLabel(k)}</span>
-                    <em>{counts[k] ?? 0}</em>
-                  </button>
-                ))}
-              </div>
-            )}
-            <div className="cvd-side-tip">支持图片、视频与音频。上传后的素材会自动出现在这里。</div>
+            <div className="cvd-side-tip">选择文件夹后，上传的素材会直接归入该文件夹；通用素材不绑定任何项目。</div>
           </nav>
 
-          <div className="cvd-main">
+          <div
+            className={`cvd-main${dragOver ? ' is-drag' : ''}`}
+            onDragOver={onDragOver}
+            onDragLeave={onDragLeave}
+            onDrop={onDrop}
+          >
+            <div className="cvd-folder-head">
+              <div className="cvd-folder-path">
+                {folderId !== GENERAL_FOLDER_ID ? (
+                  <>
+                    <button
+                      type="button"
+                      className="cvd-folder-back"
+                      onClick={() => setFolderId(GENERAL_FOLDER_ID)}
+                      title="返回通用素材"
+                    >
+                      <ChevronLeft size={15} /><Home size={13} /><span>通用素材</span>
+                    </button>
+                    <span className="cvd-folder-sep" aria-hidden="true">/</span>
+                    <span className="cvd-folder-now"><FolderOpen size={15} /><strong>{folderName}</strong></span>
+                  </>
+                ) : (
+                  <span className="cvd-folder-now"><Home size={15} /><strong>通用素材</strong></span>
+                )}
+              </div>
+              <span className="cvd-folder-count">{loading ? '加载中…' : `${assets.length} 个素材`}</span>
+            </div>
+
             <div className="cvd-toolbar">
               <div className="cvd-search">
                 <Search size={15} />
@@ -207,7 +345,7 @@ function AssetDrawer(props: AssetDrawerProps) {
                 />
                 {search && <button type="button" className="cvd-search-clear" onClick={() => setSearch('')} title="清除搜索" aria-label="清除搜索"><X size={13} /></button>}
               </div>
-              <button type="button" className="cvd-pill cvd-upload" onClick={() => fileRef.current?.click()} disabled={uploading} title="上传图片、视频、音频">
+              <button type="button" className="cvd-pill cvd-upload" onClick={() => fileRef.current?.click()} disabled={uploading} title={`上传到「${folderName}」`}>
                 {uploading ? <Spinner size={14} /> : <Upload size={14} />}<span>{uploading ? '上传中…' : '上传'}</span>
               </button>
               <input
@@ -216,8 +354,12 @@ function AssetDrawer(props: AssetDrawerProps) {
                 multiple
                 accept="image/*,video/*,audio/*"
                 className="cv-hidden-file"
-                onChange={(e) => { if (e.target.files?.length) onUploadFiles(Array.from(e.target.files)); e.target.value = ''; }}
+                onChange={(e) => { if (e.target.files?.length) sendFiles(Array.from(e.target.files)); e.target.value = ''; }}
               />
+            </div>
+
+            <div className="cvd-target" title="上传的素材会归入当前文件夹">
+              <Upload size={13} /><span>上传到：</span><strong>{folderName}</strong>
             </div>
 
             {hint && <div className="cvd-hint">{hint}</div>}
@@ -235,7 +377,26 @@ function AssetDrawer(props: AssetDrawerProps) {
                     onClick={() => setType(t.key)}
                   >
                     {t.label}
-                    {typeCounts && <i>{typeCounts[t.key] ?? 0}</i>}
+                    <i>{typeCounts[t.key] ?? 0}</i>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="cvd-filter-row">
+              <span className="cvd-filter-label">素材分类</span>
+              <div className="cvd-chips cv-drawer-cat" role="tablist" aria-label="素材分类">
+                {categoryTabs.map((c) => (
+                  <button
+                    key={c.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={category === c.key}
+                    className={`cvd-chip${category === c.key ? ' is-active' : ''}`}
+                    onClick={() => setCategory(c.key)}
+                  >
+                    {c.label}
+                    <i>{categoryCounts[c.key] ?? 0}</i>
                   </button>
                 ))}
               </div>
@@ -263,8 +424,8 @@ function AssetDrawer(props: AssetDrawerProps) {
                   <EmptyState
                     compact
                     icon={<FolderOpen size={26} />}
-                    title={searching ? '没有匹配的素材' : '还没有素材'}
-                    description={searching ? '换个关键词，或切换文件夹试试' : '上传图片、视频或音频，随时拖入画布或作为参考'}
+                    title={searching || category !== 'all' ? '没有匹配的素材' : `「${folderName}」里还没有素材`}
+                    description={searching || category !== 'all' ? '换个关键词、分类，或切换文件夹试试' : '上传图片、视频或音频，素材会归入当前文件夹'}
                     action={<button type="button" className="cvd-btn-accent" onClick={() => fileRef.current?.click()}><Upload size={13} /><span>上传素材</span></button>}
                   />
                 </div>
@@ -304,6 +465,14 @@ function AssetDrawer(props: AssetDrawerProps) {
                 </div>
               )}
             </div>
+
+            {dragOver && (
+              <div className="cvd-dropveil" aria-hidden="true">
+                <Upload size={26} />
+                <strong>松开以上传到「{folderName}」</strong>
+                <span>支持图片、视频与音频</span>
+              </div>
+            )}
           </div>
         </div>
       </section>
@@ -518,7 +687,8 @@ export interface CvDrawersProps {
   onAgentSend?: (text: string) => void;
   onClose: () => void;
   onPickAsset: (asset: Asset) => void;
-  onUploadFiles: (files: File[]) => void;
+  /** projectId：0 = 通用素材，>0 = 目标项目文件夹。 */
+  onUploadFiles: (files: File[], projectId?: number) => void;
   onUseTemplate: (tpl: PromptTemplate) => void;
   onAgentAction: (action: AgentAction) => void;
 }

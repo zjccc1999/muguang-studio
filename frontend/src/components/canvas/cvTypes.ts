@@ -114,6 +114,8 @@ export interface ComposerState {
   transparent: boolean;
   /** 全景 360° 模式：仅 image 模式有效，比例锁定为模型允许的最宽画幅 */
   panorama?: boolean;
+  /** 图片生成数量（1–4，缺省 1）；视频模式忽略，固定每次 1 条 */
+  count?: number;
 }
 
 export interface FlatModel {

@@ -1825,3 +1825,6 @@
   .cv-hub-rings .ring-c { animation: none !important; }
   .cv-gen-shimmer { animation: none !important; opacity: .4; }
 }
+
+/* Canvas editor now lives under AppShell: leave room for the 68px site topbar so the canvas topbar is not covered. */
+.app-shell .cv-root { top: 68px; bottom: auto; height: calc(100vh - 68px); }

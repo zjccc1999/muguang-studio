@@ -18,6 +18,7 @@ const AssetsPage = lazy(() => import('./pages/AssetsPage'));
 const TasksPage = lazy(() => import('./pages/TasksPage'));
 const ImageTasksPage = lazy(() => import('./pages/ImageTasksPage'));
 const CanvasPage = lazy(() => import('./pages/CanvasPage'));
+const CanvasLibraryPage = lazy(() => import('./pages/CanvasLibraryPage'));
 const AdminChannels = lazy(() => import('./pages/admin/AdminChannels'));
 const AdminLlmChannels = lazy(() => import('./pages/admin/AdminLlmChannels'));
 const AdminSkills = lazy(() => import('./pages/admin/AdminSkills'));
@@ -75,6 +76,12 @@ function LegacyStudioRedirect() {
   return <Navigate to={`/studio/${id}`} replace/>;
 }
 
+function CanvasEditorRoute() {
+  const { id } = useParams();
+  // Remount per canvas so a previous document never leaks into the next one.
+  return <CanvasPage key={id}/>;
+}
+
 function AppRoutes() {
   const location = useLocation();
   return (
@@ -96,9 +103,9 @@ function AppRoutes() {
             <Route path={TASK_ROUTES.legacy} element={<Navigate to={TASK_ROUTES.videos} replace/>}/>
             <Route path={TASK_ROUTES.videos} element={<TasksPage/>}/>
             <Route path={TASK_ROUTES.images} element={<ImageTasksPage/>}/>
+            <Route path="/canvas" element={<CanvasLibraryPage/>}/>
+            <Route path="/canvas/:id" element={<CanvasEditorRoute/>}/>
           </Route>
-          {/* Canvas is a full-viewport workspace: auth-gated, but rendered outside AppShell. */}
-          <Route path="/canvas" element={<RequireAuth><CanvasPage/></RequireAuth>}/>
           <Route element={<RequireAdmin><AdminShell/></RequireAdmin>}>
             <Route path="/admin" element={<AdminOverview/>}/>
             <Route path="/admin/channels" element={<AdminChannels/>}/>

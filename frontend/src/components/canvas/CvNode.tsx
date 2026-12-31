@@ -6,7 +6,7 @@ import { memo, useLayoutEffect, useRef } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode } from 'react';
 import {
   AlertTriangle, AudioLines, BookmarkPlus, Clapperboard, Copy, FileText, Film, GalleryHorizontal,
-  Image as ImageIcon, ImagePlus, ImageUpscale, Layers, Maximize2, Plus, RefreshCw, RotateCcw, Sparkles, Trash2, Upload,
+  Image as ImageIcon, ImagePlus, Layers, Maximize2, Plus, RefreshCw, RotateCcw, Sparkles, Trash2, Upload,
 } from 'lucide-react';
 import type { CanvasNode, GenNodeType } from './cvTypes';
 import { Spinner } from '../ui';
@@ -71,9 +71,6 @@ type DraftTip = { label: string; icon: ReactNode };
 const DRAFT_TIPS: Record<GenNodeType, DraftTip[]> = {
   image_gen: [
     { label: '图生图', icon: <Upload size={16} /> },
-    { label: '增强', icon: <Sparkles size={16} /> },
-    { label: '高清', icon: <ImageUpscale size={16} /> },
-    { label: '分层', icon: <Layers size={16} /> },
   ],
   video_gen: [
     { label: '文生视频', icon: <FileText size={16} /> },

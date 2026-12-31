@@ -2,7 +2,7 @@
 // Per-node generation composer: anchored under the selected node in world space. Mode switch, reference
 // thumbnails (own + upstream edge materials) with hover previews, @ mentions, model/params, submit.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowUp, AudioLines, Film, Globe, Image as ImageIcon, Maximize2, Plus, X,
@@ -14,7 +14,7 @@ import type { SelectOption } from '../ui';
 import type { AssetRef, Channel, VideoModel } from '../../types';
 import type { ComposerMode, ComposerState } from './cvTypes';
 import {
-  MAX_PROMPT_LEN, MODE_LABELS, checkComposer, flatModels, pickModelDefaults,
+  MAX_PROMPT_LEN, MODE_LABELS, checkComposer, effectiveImageCount, flatModels, pickModelDefaults,
 } from './cvDoc';
 import { refThumbSrc } from '../studio/refMedia';
 import { creditsToYuan } from '../../utils';
@@ -39,6 +39,102 @@ export interface CvComposerProps {
 }
 
 const NO_REFS: AssetRef[] = [];
+
+/** Anchor snapshot taken when a menu opens: rect positions the fixed portal, trigger is excluded from outside-close. */
+interface MenuAnchor {
+  rect: DOMRect;
+  trigger: HTMLElement | null;
+}
+
+function anchorFrom(el: HTMLElement): MenuAnchor {
+  return { rect: el.getBoundingClientRect(), trigger: el };
+}
+
+interface PortalMenuProps {
+  anchor: MenuAnchor;
+  onClose: () => void;
+  className?: string;
+  role?: string;
+  ariaLabel?: string;
+  children: ReactNode;
+}
+
+/**
+ * Generic fixed-position menu rendered into document.body, so clipped / pointer-events-limited
+ * composer ancestors can never hide it. Opens upward from the trigger's rect, clamped to the viewport.
+ * Closes on outside pointerdown, Escape, window resize, or when the owner closes it after a selection.
+ */
+function PortalMenu({ anchor, onClose, className = '', role = 'menu', ariaLabel, children }: PortalMenuProps) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+  const rawBottom = window.innerHeight - anchor.rect.top + 8;
+  const [pos, setPos] = useState<{ left: number; bottom: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const bottom = Math.max(8, rawBottom);
+    const width = el.offsetWidth;
+    const maxLeft = Math.max(8, window.innerWidth - width - 8);
+    const left = Math.min(Math.max(8, anchor.rect.left), maxLeft);
+    setPos((prev) => (prev && prev.left === left && prev.bottom === bottom ? prev : { left, bottom }));
+  }, [anchor, rawBottom]);
+
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (menuRef.current && menuRef.current.contains(target)) return;
+      if (anchor.trigger && anchor.trigger.contains(target)) return;
+      closeRef.current();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeRef.current();
+    };
+    const onResize = () => closeRef.current();
+    document.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('resize', onResize);
+    return () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [anchor]);
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      className={`cv-portal-menu ${className}`.trim()}
+      role={role}
+      aria-label={ariaLabel}
+      style={{
+        position: 'fixed',
+        left: pos ? pos.left : anchor.rect.left,
+        bottom: pos ? pos.bottom : Math.max(8, rawBottom),
+        zIndex: 1000,
+        visibility: pos ? 'visible' : 'hidden',
+      }}
+      onPointerDown={(e) => e.stopPropagation()}
+      onContextMenu={(e) => e.stopPropagation()}
+    >
+      {children}
+    </div>,
+    document.body,
+  );
+}
+
+const VIDEO_CHIPS: { id: string; label: string; presets: string[] }[] = [
+  { id: 'style', label: '风格与运镜', presets: ['电影感推镜', '手持跟拍', '轨道横移', '航拍俯冲', '一镜到底长镜头'] },
+  { id: 'plan3d', label: '3D规划', presets: ['360°环绕运镜', '俯视俯拍', '低角度仰拍', '侧面平视', '第一人称视角'] },
+  { id: 'storyboard', label: '分镜', presets: ['远景转中景', '起承转合三镜', '多镜头快切', '推近特写'] },
+];
+
+const COUNT_OPTIONS: SelectOption[] = [1, 2, 3, 4].map((n) => ({ value: n, label: `${n} 张` }));
 
 function refIdentity(r: AssetRef): string {
   return `${r.assetId ?? ''}|${r.url || r.filePath || ''}|${r.name || ''}|${r.mediaType}`;
@@ -79,7 +175,8 @@ export default function CvComposer(props: CvComposerProps) {
   const addWrapRef = useRef<HTMLDivElement>(null);
   const hoverTimer = useRef<number | null>(null);
   const [hover, setHover] = useState<PreviewHover | null>(null);
-  const [addMenu, setAddMenu] = useState(false);
+  const [addMenu, setAddMenu] = useState<MenuAnchor | null>(null);
+  const [chipMenu, setChipMenu] = useState<(MenuAnchor & { id: string }) | null>(null);
   const [caret, setCaret] = useState(0);
   const [mentionMuted, setMentionMuted] = useState(false);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -105,6 +202,7 @@ export default function CvComposer(props: CvComposerProps) {
   const imgRefCount = pool.filter((r) => r.mediaType === 'image').length;
   const check = useMemo(() => checkComposer(effectiveComposer, model, list.length > 0), [effectiveComposer, model, list.length]);
   const hint = check.hint || extraHint;
+  const imageCount = effectiveImageCount(composer.count);
 
   const modelOptions: SelectOption[] = useMemo(() => {
     const editOnly = mode === 'image' && imgRefCount > 0;
@@ -167,16 +265,6 @@ export default function CvComposer(props: CvComposerProps) {
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [expanded]);
-
-  // ----- add-ref menu outside click -----
-  useEffect(() => {
-    if (!addMenu) return;
-    const onDown = (e: PointerEvent) => {
-      if (addWrapRef.current && !addWrapRef.current.contains(e.target as Node)) setAddMenu(false);
-    };
-    document.addEventListener('pointerdown', onDown, true);
-    return () => document.removeEventListener('pointerdown', onDown, true);
-  }, [addMenu]);
 
   // ----- hover preview -----
   const cancelClose = () => {
@@ -288,6 +376,33 @@ export default function CvComposer(props: CvComposerProps) {
     onUploadFiles(Array.from(files));
   };
 
+  const toggleAddMenu = (el: HTMLElement) => {
+    setChipMenu(null);
+    setAddMenu((cur) => (cur ? null : anchorFrom(el)));
+  };
+
+  const toggleChipMenu = (id: string, el: HTMLElement) => {
+    setAddMenu(null);
+    setChipMenu((cur) => (cur && cur.id === id ? null : { ...anchorFrom(el), id }));
+  };
+
+  // Append a preset phrase to the prompt, separated by a full-width comma when the prompt is non-empty.
+  const appendPreset = (text: string) => {
+    setChipMenu(null);
+    const base = prompt.replace(/\s+$/, '');
+    let next = base.length > 0 ? `${base}，${text}` : text;
+    if (next.length > MAX_PROMPT_LEN) next = next.slice(0, MAX_PROMPT_LEN);
+    onChange({ ...composer, prompt: next });
+    const end = next.length;
+    window.requestAnimationFrame(() => {
+      const node = taRef.current;
+      if (!node) return;
+      node.focus();
+      try { node.setSelectionRange(end, end); } catch { /* ignore */ }
+      setCaret(end);
+    });
+  };
+
   // ----- select options -----
   const modeOptions: SelectOption[] = useMemo(
     () => (model?.modes || []).map((m) => ({ value: m, label: MODE_LABELS[m] || m })),
@@ -388,26 +503,14 @@ export default function CvComposer(props: CvComposerProps) {
             <button
               type="button"
               className={`cv-ref-add${addMenu ? ' is-open' : ''}`}
-              onClick={() => setAddMenu((v) => !v)}
+              onClick={(e) => toggleAddMenu(e.currentTarget)}
+              onPointerDown={(e) => e.stopPropagation()}
               title="添加参考素材"
               aria-label="添加参考素材"
-              aria-expanded={addMenu}
+              aria-expanded={Boolean(addMenu)}
             >
               <Plus size={16} />
             </button>
-            {addMenu && (
-              <div className="cv-menu cv-ref-menu" role="menu">
-                <button type="button" role="menuitem" className="cv-menu-item" onClick={() => { setAddMenu(false); onAddSelectedNode(); }}>
-                  <ImageIcon size={15} /><span>从画布选中节点添加</span>
-                </button>
-                <button type="button" role="menuitem" className="cv-menu-item" onClick={() => { setAddMenu(false); onOpenAssetPick(); }}>
-                  <Plus size={15} /><span>从素材库选择</span>
-                </button>
-                <button type="button" role="menuitem" className="cv-menu-item" onClick={() => { setAddMenu(false); fileRef.current?.click(); }}>
-                  <Plus size={15} /><span>上传素材</span>
-                </button>
-              </div>
-            )}
           </div>
         </div>
 
@@ -432,6 +535,25 @@ export default function CvComposer(props: CvComposerProps) {
           onChange={(e) => { onFilePicked(e.target.files); e.target.value = ''; }}
         />
       </div>
+
+      {mode === 'video' && (
+        <div className="cv-video-chips" role="toolbar" aria-label="视频提示词灵感">
+          {VIDEO_CHIPS.map((group) => (
+            <button
+              key={group.id}
+              type="button"
+              className={`cv-chip${chipMenu && chipMenu.id === group.id ? ' is-open' : ''}`}
+              aria-haspopup="menu"
+              aria-expanded={Boolean(chipMenu && chipMenu.id === group.id)}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => toggleChipMenu(group.id, e.currentTarget)}
+            >
+              {group.label}
+            </button>
+          ))}
+          <span className="cv-chip is-muted" role="button" aria-disabled="true" title="样片库即将开放">样片</span>
+        </div>
+      )}
 
       {/* Row 2: prompt */}
       <div className="cv-composer-textwrap">
@@ -508,6 +630,18 @@ export default function CvComposer(props: CvComposerProps) {
           emptyText="暂无分辨率"
           menuClassName="cv-pop"
         />
+        {mode === 'image' ? (
+          <SelectMenu
+            className="cv-sel cv-sel-count"
+            value={imageCount}
+            onChange={(v) => onChange({ ...composer, count: Number(v) })}
+            options={COUNT_OPTIONS}
+            ariaLabel="生成数量"
+            menuClassName="cv-pop"
+          />
+        ) : (
+          <span className="cv-count-fixed" title="每次生成 1 条视频">1X</span>
+        )}
         {mode === 'video' && (
           <SelectMenu
             className="cv-sel cv-sel-dur"
@@ -535,6 +669,50 @@ export default function CvComposer(props: CvComposerProps) {
           {submitting ? <Spinner size={18} /> : <ArrowUp size={19} />}
         </button>
       </div>
+
+      {addMenu && (
+        <PortalMenu
+          anchor={addMenu}
+          onClose={() => setAddMenu(null)}
+          className="cv-menu cv-ref-menu"
+          ariaLabel="添加参考素材"
+        >
+          <button type="button" role="menuitem" className="cv-menu-item" onClick={() => { setAddMenu(null); onAddSelectedNode(); }}>
+            <ImageIcon size={15} /><span>从画布选中节点添加</span>
+          </button>
+          <button type="button" role="menuitem" className="cv-menu-item" onClick={() => { setAddMenu(null); onOpenAssetPick(); }}>
+            <Plus size={15} /><span>从素材库选择</span>
+          </button>
+          <button type="button" role="menuitem" className="cv-menu-item" onClick={() => { setAddMenu(null); fileRef.current?.click(); }}>
+            <Plus size={15} /><span>上传素材</span>
+          </button>
+        </PortalMenu>
+      )}
+
+      {chipMenu && (() => {
+        const group = VIDEO_CHIPS.find((g) => g.id === chipMenu.id);
+        if (!group) return null;
+        return (
+          <PortalMenu
+            anchor={chipMenu}
+            onClose={() => setChipMenu(null)}
+            className="cv-chip-menu"
+            ariaLabel={group.label}
+          >
+            {group.presets.map((text) => (
+              <button
+                key={text}
+                type="button"
+                role="menuitem"
+                className="cv-menu-item"
+                onClick={() => appendPreset(text)}
+              >
+                <span>{text}</span>
+              </button>
+            ))}
+          </PortalMenu>
+        );
+      })()}
 
       {expanded && createPortal(
         <div

@@ -230,9 +230,148 @@
   flex: 1;
   min-width: 0;
   min-height: 0;
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* 文件夹路径头：通用素材为根，进入项目文件夹后给返回入口 */
+.cv-root .cvd-folder-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 30px;
+  padding: 0 2px;
+}
+.cv-root .cvd-folder-path {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.cv-root .cvd-folder-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--cvd-text);
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.cv-root .cvd-folder-now > svg { flex: none; color: var(--cvd-accent); }
+.cv-root .cvd-folder-now > strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.cv-root .cvd-folder-sep { flex: none; color: var(--cvd-faint); font-size: 13px; }
+.cv-root .cvd-folder-back {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px 0 6px;
+  border-radius: 999px;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, .09);
+  color: var(--cvd-muted);
+  font-size: 12.5px;
+  white-space: nowrap;
+  transition: background .14s, color .14s, border-color .14s;
+}
+.cv-root .cvd-folder-back > svg { flex: none; }
+.cv-root .cvd-folder-back:hover {
+  background: rgba(255, 255, 255, .06);
+  border-color: rgba(255, 255, 255, .18);
+  color: var(--cvd-text);
+}
+.cv-root .cvd-folder-count {
+  flex: none;
+  font-size: 12px;
+  color: var(--cvd-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* 上传目标提示 */
+.cv-root .cvd-target {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  height: 26px;
+  padding: 0 11px 0 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, .035);
+  border: 1px solid var(--cvd-line-soft);
+  color: var(--cvd-muted);
+  font-size: 12px;
+  line-height: 1;
+}
+.cv-root .cvd-target > svg { flex: none; color: var(--cvd-accent); }
+.cv-root .cvd-target > span { flex: none; }
+.cv-root .cvd-target > strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--cvd-text);
+}
+
+/* 拖拽上传蒙层 */
+.cv-root .cvd-main.is-drag .cvd-scroll { opacity: .35; pointer-events: none; }
+.cv-root .cvd-dropveil {
+  position: absolute;
+  inset: 38px 0 0 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 20px;
+  background: rgba(17, 17, 19, .72);
+  border: 1px dashed var(--cvd-accent-line);
+  color: var(--cvd-text);
+  pointer-events: none;
+  -webkit-backdrop-filter: blur(3px);
+  backdrop-filter: blur(3px);
+}
+.cv-root .cvd-dropveil > svg { color: var(--cvd-accent); }
+.cv-root .cvd-dropveil > strong { font-size: 14px; font-weight: 600; }
+.cv-root .cvd-dropveil > span { font-size: 12px; color: var(--cvd-muted); }
+
+/* 项目文件夹加载失败的小提示 */
+.cv-root .cvd-side-err {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(255, 107, 107, .06);
+  border: 1px solid rgba(255, 107, 107, .2);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--cvd-danger);
+}
+.cv-root .cvd-side-err > span { min-width: 0; overflow-wrap: anywhere; }
+.cv-root .cvd-side-err > button {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--cvd-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .cv-root .cvd-toolbar {

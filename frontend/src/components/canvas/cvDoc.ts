@@ -459,6 +459,13 @@ export interface ComposerCheck {
   costCredits: number;
 }
 
+/** Image generation count: clamped to 1..4, defaults to 1 when absent or invalid. */
+export function effectiveImageCount(count?: number): number {
+  const n = Number(count ?? 1);
+  if (!Number.isFinite(n)) return 1;
+  return Math.min(4, Math.max(1, Math.round(n)));
+}
+
 export function checkComposer(c: ComposerState, model: VideoModel | null, hasModels: boolean): ComposerCheck {
   if (!model) {
     return { hint: hasModels ? '请选择可用模型' : '暂无可用模型，请先在管理后台配置渠道', canSubmit: false, costCredits: 0 };
@@ -466,7 +473,8 @@ export function checkComposer(c: ComposerState, model: VideoModel | null, hasMod
   const promptOk = c.prompt.trim().length >= 2;
   const imgRefs = c.refs.filter((r) => r.mediaType === 'image');
   if (c.mode === 'image') {
-    const cost = imageCredits(model, c.resolution);
+    // Single cost site for image mode: N images cost N × per-image credits (video stays 1×).
+    const cost = imageCredits(model, c.resolution) * effectiveImageCount(c.count);
     if (imgRefs.length > 0) {
       const max = Math.max(0, model.maxRefs ?? 0);
       if (!model.supportsEdit || max === 0) return { hint: '当前模型不支持参考图编辑', canSubmit: false, costCredits: cost };

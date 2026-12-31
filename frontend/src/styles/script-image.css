@@ -165,7 +165,7 @@
 .script-output-foot details p span { flex-shrink: 0; font-family: monospace; color: var(--muted-2); }
 
 /* ============ Image studio ============ */
-.image-heading { align-items: center; }
+.image-heading { align-items: center; justify-content: flex-end; margin-bottom: 16px; }
 .image-head-stats { display: flex; align-items: center; gap: 13px; padding: 10px 15px; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-sm); }
 .image-head-stats span { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .image-head-stats strong { font-size: 15px; color: var(--ink); font-weight: 800; margin-right: 3px; }

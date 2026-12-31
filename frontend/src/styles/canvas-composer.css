@@ -165,6 +165,7 @@
 .cv-composer-anchor .cv-composer .cv-sel-ratio { width: 86px; }
 .cv-composer-anchor .cv-composer .cv-sel-res { width: 82px; }
 .cv-composer-anchor .cv-composer .cv-sel-dur { width: 74px; }
+.cv-composer-anchor .cv-composer .cv-sel-count { width: 68px; }
 
 .cv-composer-anchor .cv-composer .select-trigger {
   width: 100%;
@@ -383,3 +384,126 @@
 }
 .cv-pano-toggle:hover { background: rgba(255, 255, 255, .06); color: #e8e8e8; }
 .cv-pano-toggle.is-on { background: #e8e8e8; border-color: #e8e8e8; color: #111; }
+
+/* ---------- generation count (image: 1–4 select, video: fixed 1X chip) ---------- */
+
+.cv-composer-anchor .cv-count-fixed {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, .045);
+  border: 1px solid rgba(255, 255, 255, .07);
+  color: #b9b9c0;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+}
+
+/* ---------- video prompt chips (风格与运镜 / 3D规划 / 分镜 / 样片) ---------- */
+
+.cv-composer-anchor .cv-video-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cv-composer-anchor .cv-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, .09);
+  background: rgba(255, 255, 255, .045);
+  color: #c9c9d1;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .14s ease, border-color .14s ease, color .14s ease;
+}
+
+.cv-composer-anchor .cv-chip:hover,
+.cv-composer-anchor .cv-chip.is-open {
+  background: rgba(228, 159, 83, .1);
+  border-color: rgba(228, 159, 83, .6);
+  color: #f3c590;
+}
+
+.cv-composer-anchor .cv-chip.is-muted {
+  background: transparent;
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, .08);
+  color: #64646d;
+  cursor: default;
+  pointer-events: none;
+}
+
+/* ---------- portal menus (rendered into document.body, fixed above everything) ---------- */
+
+.cv-portal-menu {
+  position: fixed;
+  z-index: 1000;
+  box-sizing: border-box;
+  min-width: 200px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: min(360px, calc(100vh - 16px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  background: #17181c;
+  border: 1px solid rgba(255, 255, 255, .1);
+  border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .6);
+  pointer-events: auto;
+  animation: cv-portal-pop .14s ease-out;
+}
+
+@keyframes cv-portal-pop {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* `.cv-menu` (canvas.css) is position:absolute — two classes outrank it for the add-ref portal menu. */
+.cv-menu.cv-portal-menu {
+  position: fixed;
+  z-index: 1000;
+}
+
+.cv-portal-menu.cv-ref-menu { min-width: 214px; }
+.cv-portal-menu.cv-chip-menu { min-width: 176px; }
+
+.cv-portal-menu .cv-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  font-size: 12.5px;
+  color: #d7d9e3;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease;
+}
+
+.cv-portal-menu .cv-menu-item:hover,
+.cv-portal-menu .cv-menu-item:focus-visible {
+  background: rgba(255, 255, 255, .07);
+  color: #fff;
+  outline: none;
+}
