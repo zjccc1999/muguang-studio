@@ -66,6 +66,9 @@ const LAST_KEY = 'mg_canvas_last';
 const HUB_PIN_KEY = 'mg_canvas_hub_pinned';
 const SAVE_DEBOUNCE = 1500;
 const VIEWPORT_DEBOUNCE = 2000;
+const KEEPALIVE_MAX_BYTES = 60000;
+const POLL_TIMEOUT_MS = 15000;
+const POLL_MAX_FAILS = 5;
 
 function sortCanvases(list: CanvasSummary[]): CanvasSummary[] {
   return [...list].sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
@@ -76,16 +79,24 @@ function parseTime(s?: string | null): number {
   return Date.parse(String(s).replace(' ', 'T'));
 }
 
+function buildSaveBody(title: string, nodes: CanvasNode[], edges: CanvasEdge[], viewport: Viewport, groups: CanvasGroup[]): string {
+  return JSON.stringify({ title, data: serializeDoc(nodes, edges, viewport, groups) });
+}
+
 // Best-effort persistence when the tab is closing / the page unmounts with unsaved edits.
-function saveKeepalive(id: string, title: string, nodes: CanvasNode[], edges: CanvasEdge[], viewport: Viewport, groups: CanvasGroup[]): void {
+// Browsers silently reject keepalive requests whose body exceeds 64 KiB, so larger payloads are sent
+// as normal requests and the caller keeps the user on the page until the debounced save lands.
+// Returns true when the request fits the keepalive quota.
+function saveKeepalive(id: string, body: string): boolean {
+  const keepalive = new Blob([body]).size <= KEEPALIVE_MAX_BYTES;
   try {
-    const body = JSON.stringify({ title, data: serializeDoc(nodes, edges, viewport, groups) });
     void fetch(`/api/canvases/${encodeURIComponent(id)}`, {
-      method: 'PATCH', credentials: 'include', keepalive: true,
+      method: 'PATCH', credentials: 'include', keepalive,
       headers: { 'Content-Type': 'application/json' }, body,
     }).catch(() => undefined);
+    return keepalive;
   } catch {
-    /* ignore */
+    return false;
   }
 }
 
@@ -237,7 +248,8 @@ export default function CanvasPage() {
   // ---------- refs for DOM ----------
   const surfaceRef = useRef<HTMLDivElement>(null);
   const pageFileRef = useRef<HTMLInputElement>(null);
-  const pollBusyRef = useRef(false);
+  const pollInflightRef = useRef<Set<string>>(new Set());
+  const pollFailsRef = useRef<Map<string, number>>(new Map());
 
   // ======================================================================
   // Stable document mutators
@@ -268,16 +280,20 @@ export default function CanvasPage() {
     dirtyRef.current = false;
     setSaveState('saving');
     const payload = { title: titleRef.current, data: serializeDoc(nodesRef.current, edgesRef.current, viewportRef.current, groupsRef.current) };
+    const savingId = id;
+    const stillCurrent = (): boolean => currentIdRef.current === savingId;
     try {
       const res = await patch<{ canvas: CanvasSummary }>(`/canvases/${encodeURIComponent(id)}`, payload);
       if (res?.canvas) {
         const s = res.canvas;
-        setCanvases((list) => sortCanvases(list.map((c) => (c.id === s.id ? { ...c, ...s, title: titleRef.current } : c))));
+        setCanvases((list) => sortCanvases(list.map((c) => (c.id === s.id ? { ...c, ...s, title: payload.title } : c))));
       }
+      savingRef.current = false;
+      // A late reply for a canvas that is no longer open must not touch the new canvas's save state.
+      if (!stillCurrent()) return true;
       const at = Date.now();
       saveAtRef.current = at;
       setSaveAt(at);
-      savingRef.current = false;
       if (dirtyRef.current || saveAgainRef.current) {
         saveAgainRef.current = false;
         dirtyRef.current = true;
@@ -291,6 +307,7 @@ export default function CanvasPage() {
       return true;
     } catch (e) {
       savingRef.current = false;
+      if (!stillCurrent()) return false;
       dirtyRef.current = true;
       setSaveState('dirty');
       notifyRef.current(errorMessage(e, '保存画布失败'), 'error');
@@ -316,28 +333,38 @@ export default function CanvasPage() {
     vpTimerRef.current = window.setTimeout(() => { vpTimerRef.current = null; void doSaveRef.current(); }, VIEWPORT_DEBOUNCE);
   }, []);
 
-  const flushSave = async (): Promise<void> => {
-    if (!currentIdRef.current || !loadedRef.current) return;
+  // Resolves true only when every pending edit of the current canvas has reached the server.
+  const flushSave = async (): Promise<boolean> => {
+    if (!currentIdRef.current || !loadedRef.current) return true;
     if (savingRef.current) {
       saveAgainRef.current = true;
       for (let i = 0; i < 80 && savingRef.current; i++) await new Promise((r) => setTimeout(r, 50));
+      if (savingRef.current) return false;
     }
-    if (dirtyRef.current) await doSaveRef.current();
+    if (dirtyRef.current) return doSaveRef.current();
+    return true;
   };
 
   // ======================================================================
   // Canvas library operations
   // ======================================================================
+  const openSeqRef = useRef(0);
   const openCanvas = async (id: string, opts?: { skipFlush?: boolean }): Promise<void> => {
+    const seq = ++openSeqRef.current;
+    const hadLoaded = loadedRef.current;
     if (!opts?.skipFlush && loadedRef.current) {
       if (id === currentIdRef.current) return;
-      await flushSave();
+      const ok = await flushSave();
+      if (!ok) { notifyRef.current('画布仍在保存，请稍后重试', 'info'); return; }
+      // A newer open request superseded this one while we were waiting for the save.
+      if (seq !== openSeqRef.current) return;
     }
     loadedRef.current = false;
     clearSaveTimers();
     setBooting(true);
     try {
       const res = await api<{ canvas: CanvasFull }>(`/canvases/${encodeURIComponent(id)}`);
+      if (seq !== openSeqRef.current) return;
       const c = res.canvas;
       const doc = normalizeDoc(c.data);
       currentIdRef.current = c.id;
@@ -373,11 +400,15 @@ export default function CanvasPage() {
       setLoadError('');
       loadedRef.current = true;
     } catch (e) {
+      if (seq !== openSeqRef.current) return;
+      // Keep the previously opened canvas saveable when a switch fails; only a failed first boot
+      // leaves the editor without a loaded canvas.
+      loadedRef.current = hadLoaded;
       const msg = errorMessage(e, '打开画布失败');
       setLoadError(msg);
       notifyRef.current(msg, 'error');
     } finally {
-      setBooting(false);
+      if (seq === openSeqRef.current) setBooting(false);
     }
   };
   const openCanvasRef = useRef(openCanvas);
@@ -412,7 +443,7 @@ export default function CanvasPage() {
     if (creatingRef.current) return;
     creatingRef.current = true;
     try {
-      await flushSave();
+      if (!(await flushSave())) { notify('画布仍在保存，请稍后重试', 'info'); return; }
       const n = canvasesRef.current.length + 1;
       const nextTitle = `新画布 ${n}`;
       const res = await post<{ canvas: CanvasFull }>('/canvases', { title: nextTitle });
@@ -443,7 +474,7 @@ export default function CanvasPage() {
     const id = currentIdRef.current;
     if (!id) return;
     try {
-      await flushSave();
+      if (!(await flushSave())) { notify('画布仍在保存，请稍后重试', 'info'); return; }
       const res = await post<{ canvas: CanvasFull }>(`/canvases/${encodeURIComponent(id)}/duplicate`);
       const sum = summaryOf(res.canvas);
       setCanvases((list) => sortCanvases([sum, ...list.filter((c) => c.id !== sum.id)]));
@@ -458,12 +489,10 @@ export default function CanvasPage() {
   const deleteCanvas = async (): Promise<void> => {
     const id = currentIdRef.current;
     if (!id) return;
+    // Persist pending edits first; only a confirmed delete is allowed to discard them.
+    if (!(await flushSave())) { notify('画布仍在保存，请稍后重试', 'info'); return; }
     clearSaveTimers();
     dirtyRef.current = false; saveAgainRef.current = false;
-    if (savingRef.current) {
-      for (let i = 0; i < 80 && savingRef.current; i++) await new Promise((r) => setTimeout(r, 50));
-      clearSaveTimers();
-    }
     loadedRef.current = false;
     try {
       await del(`/canvases/${encodeURIComponent(id)}`);
@@ -482,6 +511,9 @@ export default function CanvasPage() {
       }
     } catch (e) {
       loadedRef.current = true;
+      dirtyRef.current = true;
+      setSaveState('dirty');
+      markDirty(400);
       notify(errorMessage(e, '删除画布失败'), 'error');
     }
   };
@@ -522,17 +554,32 @@ export default function CanvasPage() {
   }, []);
 
   useEffect(() => {
-    const onBeforeUnload = () => {
-      if (dirtyRef.current && loadedRef.current && currentIdRef.current) {
-        saveKeepalive(currentIdRef.current, titleRef.current, nodesRef.current, edgesRef.current, viewportRef.current, groupsRef.current);
+    const flushOnHide = (): void => {
+      if (!dirtyRef.current || !loadedRef.current || !currentIdRef.current) return;
+      const body = buildSaveBody(titleRef.current, nodesRef.current, edgesRef.current, viewportRef.current, groupsRef.current);
+      saveKeepalive(currentIdRef.current, body);
+    };
+    const onBeforeUnload = (e: BeforeUnloadEvent): void => {
+      if (!dirtyRef.current || !loadedRef.current || !currentIdRef.current) return;
+      const body = buildSaveBody(titleRef.current, nodesRef.current, edgesRef.current, viewportRef.current, groupsRef.current);
+      if (!saveKeepalive(currentIdRef.current, body)) {
+        // Above the keepalive quota: ask the browser to confirm leaving so the regular save can finish.
+        e.preventDefault();
+        e.returnValue = '';
       }
     };
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'hidden' && dirtyRef.current && loadedRef.current) void doSaveRef.current();
+    };
+    const onPageHide = (): void => { flushOnHide(); };
     window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('beforeunload', onBeforeUnload);
-      if (dirtyRef.current && loadedRef.current && currentIdRef.current) {
-        saveKeepalive(currentIdRef.current, titleRef.current, nodesRef.current, edgesRef.current, viewportRef.current, groupsRef.current);
-      }
+      window.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flushOnHide();
       if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current);
       if (vpTimerRef.current !== null) window.clearTimeout(vpTimerRef.current);
     };
@@ -1565,7 +1612,12 @@ export default function CanvasPage() {
       notify(`当前模型最多支持 ${maxRefs} 个参考素材（含连线素材 ${upstream.length} 个）`, 'error'); return false;
     }
 
-    submittingIdsRef.current.add(sel.id);
+    const reuse = selIsGen && sel.type === genType;
+    const targetId = reuse ? sel.id : uid(kind === 'image' ? 'imgg' : 'vidg');
+    // The guard above keyed on the clicked node; the lock itself is keyed on the generation node
+    // that will actually receive the task, so a double click on a draft cannot submit twice.
+    if (submittingIdsRef.current.has(targetId)) return false;
+    submittingIdsRef.current.add(targetId);
     setSubmittingIds(Array.from(submittingIdsRef.current));
     const params: Partial<CanvasNode> = kind === 'image'
       ? {
@@ -1584,10 +1636,12 @@ export default function CanvasPage() {
       genId: undefined, imageUrl: undefined, videoUrl: undefined, thumbUrl: undefined, assetId: undefined, name: undefined,
       createdAt: new Date().toISOString(),
     };
-    const reuse = selIsGen && sel.type === genType;
+    // A reused generation node keeps its previous output on screen until the new task is accepted,
+    // so a failed submission can never wipe the last finished result. genId is cleared in memory
+    // only, so the poller never mistakes the old task for the new one.
     const pending: CanvasNode = reuse
-      ? { ...sel, ...params, ...reset }
-      : { id: uid(kind === 'image' ? 'imgg' : 'vidg'), type: genType, ...nextNodePos(MEDIA_WIDTH, 250), ...params, ...reset };
+      ? { ...sel, ...params, genStatus: 'queued', genProgress: 0, genStage: '准备参考素材…', genError: undefined, genId: undefined }
+      : { id: targetId, type: genType, ...nextNodePos(MEDIA_WIDTH, 250), ...params, ...reset };
     pushHistory();
     if (reuse) {
       applyNodes(nodesRef.current.map((n) => (n.id === pending.id ? pending : n)));
@@ -1602,7 +1656,8 @@ export default function CanvasPage() {
       applyComposers(drafts);
     }
     if (!opts?.keepSelection) selectNode(pending.id);
-    markDirty(SAVE_DEBOUNCE);
+    // Nothing is persisted until the POST returns a genId: a reload or canvas switch mid-flight
+    // therefore cannot leave a "queued" node with no task behind it.
     try {
       const prepared = await materializeRefs(used, pending.id);
       const finalRefs: AssetRef[] = kind === 'video' && c.videoMode === 'first_last'
@@ -1631,21 +1686,33 @@ export default function CanvasPage() {
       const updated: CanvasNode = {
         ...pending, genId, genStatus: status, genProgress: rawProgress, genStage: rawStage, genError: undefined,
         references: finalRefs, costCredits: rawCost > 0 ? rawCost : chk.costCredits,
+        ...(reuse ? { imageUrl: undefined, videoUrl: undefined, thumbUrl: undefined, assetId: undefined, name: undefined } : {}),
       };
-      applyNodes(nodesRef.current.map((n) => (n.id === pending.id ? updated : n)));
-      markDirty(SAVE_DEBOUNCE);
+      // Only apply the server's answer to the node it was issued for; if the user switched canvases
+      // or deleted the node while the request was in flight, the reply is dropped.
+      if (nodesRef.current.some((n) => n.id === pending.id)) {
+        applyNodes(nodesRef.current.map((n) => (n.id === pending.id ? updated : n)));
+        markDirty(SAVE_DEBOUNCE);
+      }
       addAgentLog(`${kind === 'image' ? '提交图片生成' : '提交视频生成'}：${prompt.slice(0, 18)}`);
       notify('已提交生成任务，正在排队处理…', 'success');
       refreshUser().catch(() => undefined);
       return true;
     } catch (e) {
       const msg = errorMessage(e, '提交生成失败');
-      applyNodes(nodesRef.current.map((n) => (n.id === pending.id ? { ...n, genStatus: 'failed' as GenStatus, genError: msg, genProgress: 0, genStage: '' } : n)));
-      markDirty(SAVE_DEBOUNCE);
+      if (nodesRef.current.some((n) => n.id === pending.id)) {
+        if (reuse) {
+          // Restore the previous output untouched; nothing was persisted while the request was pending.
+          applyNodes(nodesRef.current.map((n) => (n.id === pending.id ? sel : n)));
+        } else {
+          applyNodes(nodesRef.current.map((n) => (n.id === pending.id ? { ...n, genStatus: 'failed' as GenStatus, genError: msg, genProgress: 0, genStage: '' } : n)));
+          markDirty(SAVE_DEBOUNCE);
+        }
+      }
       notify(msg, 'error');
       return false;
     } finally {
-      submittingIdsRef.current.delete(sel.id);
+      submittingIdsRef.current.delete(pending.id);
       setSubmittingIds(Array.from(submittingIdsRef.current));
     }
   };
@@ -1699,9 +1766,11 @@ export default function CanvasPage() {
     const costCredits = kind === 'image' ? imageCredits(model, resolution) : videoCredits(model, duration, resolution, hasVideoRef);
     submittingIdsRef.current.add(id);
     setSubmittingIds(Array.from(submittingIdsRef.current));
+    // Keep the previous output and genId on the node until the replacement task is accepted,
+    // so an error or a canvas switch mid-flight never destroys the last finished result.
     const pending: CanvasNode = {
       ...node, genKind: kind, genStatus: 'queued', genProgress: 0, genStage: '准备参考素材…', genError: undefined,
-      genId: undefined, imageUrl: undefined, videoUrl: undefined, thumbUrl: undefined, assetId: undefined, name: undefined,
+      genId: undefined,
       channelId: fm.channelId, modelKey: model.key, modelName: model.name, ratio, resolution,
       duration: kind === 'video' ? duration : undefined, mode: kind === 'video' ? videoMode : 'image',
       outputFormat: kind === 'image' ? outputFormat : undefined, quality: kind === 'image' ? quality : undefined,
@@ -1709,7 +1778,6 @@ export default function CanvasPage() {
     };
     pushHistory();
     applyNodes(nodesRef.current.map((n) => (n.id === id ? pending : n)));
-    markDirty(SAVE_DEBOUNCE);
     try {
       const prepared = await materializeRefs(used, id);
       const finalRefs: AssetRef[] = kind === 'video' && videoMode === 'first_last'
@@ -1737,16 +1805,21 @@ export default function CanvasPage() {
       const updated: CanvasNode = {
         ...pending, genId, genStatus: status, genProgress: rawProgress, genStage: rawStage, genError: undefined,
         references: finalRefs, costCredits: rawCost > 0 ? rawCost : costCredits,
+        imageUrl: undefined, videoUrl: undefined, thumbUrl: undefined, assetId: undefined, name: undefined,
       };
-      applyNodes(nodesRef.current.map((n) => (n.id === id ? updated : n)));
-      markDirty(SAVE_DEBOUNCE);
+      if (nodesRef.current.some((n) => n.id === id)) {
+        applyNodes(nodesRef.current.map((n) => (n.id === id ? updated : n)));
+        markDirty(SAVE_DEBOUNCE);
+      }
       addAgentLog(`重新生成${kind === 'image' ? '图片' : '视频'}：${prompt.slice(0, 18)}`);
       notify('已重新提交生成任务', 'success');
       refreshUser().catch(() => undefined);
     } catch (e) {
       const msg = errorMessage(e, '重新生成失败');
-      applyNodes(nodesRef.current.map((n) => (n.id === id ? { ...n, genStatus: 'failed' as GenStatus, genError: msg, genProgress: 0, genStage: '' } : n)));
-      markDirty(SAVE_DEBOUNCE);
+      // Put the old node back verbatim (old genId + output stay valid); nothing was persisted in between.
+      if (nodesRef.current.some((n) => n.id === id)) {
+        applyNodes(nodesRef.current.map((n) => (n.id === id ? node : n)));
+      }
       notify(msg, 'error');
     } finally {
       submittingIdsRef.current.delete(id);
@@ -1849,8 +1922,11 @@ export default function CanvasPage() {
         asset = res.asset;
       }
       if (!asset?.id) throw new Error('保存返回为空');
-      applyNodes(nodesRef.current.map((n) => (n.id === id ? { ...n, assetId: asset.id, name: asset.name } : n)));
-      markDirty(SAVE_DEBOUNCE);
+      // Do not stamp the asset onto the node if a newer generation replaced it while we were saving.
+      if (nodesRef.current.some((n) => n.id === id && n.genId === node.genId)) {
+        applyNodes(nodesRef.current.map((n) => (n.id === id ? { ...n, assetId: asset.id, name: asset.name } : n)));
+        markDirty(SAVE_DEBOUNCE);
+      }
       setAssetVersion((v) => v + 1);
       setAssetsTotal((n) => n + 1);
       addAgentLog(`保存到资产库：${asset.name}`);
@@ -1867,72 +1943,96 @@ export default function CanvasPage() {
   // Polling: one interval, 2s, guarded against overlapping ticks
   // ======================================================================
   const pollTick = async (): Promise<void> => {
-    if (pollBusyRef.current || !loadedRef.current) return;
-    const active = nodesRef.current.filter((n) => isGenNodeType(n.type) && n.genId && isActiveGenStatus(n.genStatus));
+    if (!loadedRef.current) return;
+    const anchorCanvas = currentIdRef.current;
+    const active = nodesRef.current.filter((n) => isGenNodeType(n.type) && n.genId && isActiveGenStatus(n.genStatus) && !pollInflightRef.current.has(n.id));
     if (active.length === 0) return;
-    pollBusyRef.current = true;
     let terminal = false;
-    try {
-      for (const n of active) {
-        const genId = n.genId as string;
-        try {
-          let patchNode: Partial<CanvasNode> | null = null;
-          if (n.type === 'image_gen') {
-            const res = await api<{ generation: ImageGeneration }>(`/image-generations/${encodeURIComponent(genId)}`);
-            const g = res.generation;
-            const st = normalizeGenStatus(g.status);
-            if (st === 'succeeded') {
-              patchNode = { genStatus: st, genProgress: 100, genStage: g.stage || '已完成', imageUrl: g.imageUrl || '', thumbUrl: g.thumbUrl || '', genError: undefined, costCredits: g.creditsCharged > 0 ? g.creditsCharged : n.costCredits };
-              terminal = true;
-            } else if (st === 'failed') {
-              patchNode = { genStatus: st, genError: g.errorMessage || '生成失败', genStage: g.stage || '', genProgress: typeof g.progress === 'number' ? g.progress : n.genProgress };
-              terminal = true;
-            } else if (st === 'canceled') {
-              patchNode = { genStatus: st, genStage: g.stage || '已取消', genProgress: typeof g.progress === 'number' ? g.progress : n.genProgress };
-              terminal = true;
+    // Every node is polled on its own with a bounded timeout, so one slow request never stalls the rest.
+    await Promise.all(active.map(async (n) => {
+      const genId = n.genId as string;
+      pollInflightRef.current.add(n.id);
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), POLL_TIMEOUT_MS);
+      try {
+        let patchNode: Partial<CanvasNode> | null = null;
+        if (n.type === 'image_gen') {
+          const res = await api<{ generation: ImageGeneration }>(`/image-generations/${encodeURIComponent(genId)}`, { signal: controller.signal });
+          const g = res.generation;
+          const st = normalizeGenStatus(g.status);
+          if (st === 'succeeded') {
+            if (!g.imageUrl) {
+              patchNode = { genStatus: 'failed', genError: '生成成功但未返回图片地址', genStage: g.stage || '', genProgress: 100 };
             } else {
-              patchNode = { genStatus: st, genProgress: typeof g.progress === 'number' ? g.progress : n.genProgress, genStage: g.stage || n.genStage || '' };
+              patchNode = { genStatus: st, genProgress: 100, genStage: g.stage || '已完成', imageUrl: g.imageUrl, thumbUrl: g.thumbUrl || '', genError: undefined, costCredits: g.creditsCharged > 0 ? g.creditsCharged : n.costCredits };
             }
+            terminal = true;
+          } else if (st === 'failed') {
+            patchNode = { genStatus: st, genError: g.errorMessage || '生成失败', genStage: g.stage || '', genProgress: typeof g.progress === 'number' ? g.progress : n.genProgress };
+            terminal = true;
+          } else if (st === 'canceled') {
+            patchNode = { genStatus: st, genStage: g.stage || '已取消', genProgress: typeof g.progress === 'number' ? g.progress : n.genProgress };
+            terminal = true;
           } else {
-            const res = await api<{ generation: Generation }>(`/generations/${encodeURIComponent(genId)}`);
-            const g = res.generation;
-            const st = normalizeGenStatus(g.status);
-            if (st === 'succeeded') {
-              patchNode = { genStatus: st, genProgress: 100, genStage: g.stage || '已完成', videoUrl: g.videoUrl || '', thumbUrl: g.thumbUrl || '', genError: undefined, costCredits: g.creditsCharged > 0 ? g.creditsCharged : n.costCredits };
-              terminal = true;
-            } else if (st === 'failed') {
-              patchNode = { genStatus: st, genError: g.errorMessage || '生成失败', genStage: g.stage || '', genProgress: typeof g.progress === 'number' ? g.progress : n.genProgress };
-              terminal = true;
-            } else if (st === 'canceled') {
-              patchNode = { genStatus: st, genStage: g.stage || '已取消', genProgress: typeof g.progress === 'number' ? g.progress : n.genProgress };
-              terminal = true;
+            patchNode = { genStatus: st, genProgress: typeof g.progress === 'number' ? g.progress : n.genProgress, genStage: g.stage || n.genStage || '' };
+          }
+        } else {
+          const res = await api<{ generation: Generation }>(`/generations/${encodeURIComponent(genId)}`, { signal: controller.signal });
+          const g = res.generation;
+          const st = normalizeGenStatus(g.status);
+          if (st === 'succeeded') {
+            if (!g.videoUrl) {
+              patchNode = { genStatus: 'failed', genError: '生成成功但未返回视频地址', genStage: g.stage || '', genProgress: 100 };
             } else {
-              patchNode = { genStatus: st, genProgress: typeof g.progress === 'number' ? g.progress : n.genProgress, genStage: g.stage || n.genStage || '' };
+              patchNode = { genStatus: st, genProgress: 100, genStage: g.stage || '已完成', videoUrl: g.videoUrl, thumbUrl: g.thumbUrl || '', genError: undefined, costCredits: g.creditsCharged > 0 ? g.creditsCharged : n.costCredits };
             }
+            terminal = true;
+          } else if (st === 'failed') {
+            patchNode = { genStatus: st, genError: g.errorMessage || '生成失败', genStage: g.stage || '', genProgress: typeof g.progress === 'number' ? g.progress : n.genProgress };
+            terminal = true;
+          } else if (st === 'canceled') {
+            patchNode = { genStatus: st, genStage: g.stage || '已取消', genProgress: typeof g.progress === 'number' ? g.progress : n.genProgress };
+            terminal = true;
+          } else {
+            patchNode = { genStatus: st, genProgress: typeof g.progress === 'number' ? g.progress : n.genProgress, genStage: g.stage || n.genStage || '' };
           }
-          if (patchNode) {
-            const cur = nodesRef.current.find((x) => x.id === n.id);
-            if (cur && cur.genId === genId) {
-              applyNodes(nodesRef.current.map((x) => (x.id === n.id ? ({ ...x, ...patchNode } as CanvasNode) : x)));
-              markDirty(SAVE_DEBOUNCE);
-              if (patchNode.genStatus === 'succeeded') addAgentLog(`${n.type === 'image_gen' ? '图片' : '视频'}生成完成：${(n.prompt || '').slice(0, 18)}`);
-            }
-          }
-        } catch (e) {
-          if (e instanceof ApiError && e.status === 404) {
-            const cur = nodesRef.current.find((x) => x.id === n.id);
-            if (cur && cur.genId === genId) {
-              applyNodes(nodesRef.current.map((x) => (x.id === n.id ? { ...x, genStatus: 'failed' as GenStatus, genError: '任务不存在或已过期', genProgress: 0, genStage: '' } : x)));
-              markDirty(SAVE_DEBOUNCE);
-            }
-          }
-          // Other errors are treated as transient and retried on the next tick.
         }
+        pollFailsRef.current.delete(genId);
+        if (patchNode) {
+          const cur = nodesRef.current.find((x) => x.id === n.id);
+          if (cur && cur.genId === genId && currentIdRef.current === anchorCanvas) {
+            applyNodes(nodesRef.current.map((x) => (x.id === n.id ? ({ ...x, ...patchNode } as CanvasNode) : x)));
+            markDirty(SAVE_DEBOUNCE);
+            if (patchNode.genStatus === 'succeeded') addAgentLog(`${n.type === 'image_gen' ? '图片' : '视频'}生成完成：${(n.prompt || '').slice(0, 18)}`);
+          }
+        }
+      } catch (e) {
+        if (currentIdRef.current !== anchorCanvas) return;
+        const cur = nodesRef.current.find((x) => x.id === n.id);
+        if (!cur || cur.genId !== genId) return;
+        if (e instanceof ApiError && e.status === 404) {
+          applyNodes(nodesRef.current.map((x) => (x.id === n.id ? { ...x, genStatus: 'failed' as GenStatus, genError: '任务不存在或已过期', genProgress: 0, genStage: '' } : x)));
+          markDirty(SAVE_DEBOUNCE);
+          terminal = true;
+        } else {
+          // Transient failures (network, timeout, 5xx, 401/403) are retried with a bounded budget; after
+          // POLL_MAX_FAILS consecutive failures the node stops spinning and shows what went wrong.
+          const fails = (pollFailsRef.current.get(genId) || 0) + 1;
+          pollFailsRef.current.set(genId, fails);
+          if (fails >= POLL_MAX_FAILS) {
+            pollFailsRef.current.delete(genId);
+            const reason = errorMessage(e, '查询生成状态失败');
+            applyNodes(nodesRef.current.map((x) => (x.id === n.id ? { ...x, genStatus: 'failed' as GenStatus, genError: `查询生成状态失败：${reason}`, genProgress: 0, genStage: '' } : x)));
+            markDirty(SAVE_DEBOUNCE);
+            terminal = true;
+          }
+        }
+      } finally {
+        window.clearTimeout(timeout);
+        pollInflightRef.current.delete(n.id);
       }
-    } finally {
-      pollBusyRef.current = false;
-      if (terminal) refreshUser().catch(() => undefined);
-    }
+    }));
+    if (terminal) refreshUser().catch(() => undefined);
   };
   const pollRef = useRef(pollTick);
   pollRef.current = pollTick;

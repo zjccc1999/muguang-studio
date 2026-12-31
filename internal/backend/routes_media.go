@@ -107,6 +107,19 @@ func mediaIsAdminAuth(auth *AuthInfo) bool {
 	return auth != nil && !auth.Agent && str(auth.UserRow, "role") == "admin"
 }
 
+// mediaCanAccessOwned reports whether auth may read a record owned by ownerID.
+// Agents inherit their owner's role check through mediaIsAdminAuth, and rows
+// without an owner are visible only to administrators.
+func mediaCanAccessOwned(auth *AuthInfo, ownerID any) bool {
+	if mediaIsAdminAuth(auth) {
+		return true
+	}
+	if auth == nil || ownerID == nil {
+		return false
+	}
+	return int64(toInt(ownerID, 0)) == rowInt(auth.UserRow, "id")
+}
+
 // mediaAuth accepts the agent middleware's injected identity before falling back to cookie/JWT auth.
 func (a *App) mediaAuth(w http.ResponseWriter, r *http.Request) (*AuthInfo, bool) {
 	if info := authInfoFromContext(r); info != nil {
@@ -1088,7 +1101,8 @@ func (a *App) mediaGenerationStats() (map[string]any, error) {
 }
 
 func (a *App) handleMediaGenerationList(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.mediaAuth(w, r); !ok {
+	auth, ok := a.mediaAuth(w, r)
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
@@ -1099,8 +1113,12 @@ func (a *App) handleMediaGenerationList(w http.ResponseWriter, r *http.Request) 
 	if v := q.Get("projectId"); v != "" {
 		filter.ProjectID = toInt(v, 0)
 	}
-	if v := q.Get("userId"); v != "" {
-		filter.UserID = toInt(v, 0)
+	if mediaIsAdminAuth(auth) {
+		if v := q.Get("userId"); v != "" {
+			filter.UserID = toInt(v, 0)
+		}
+	} else {
+		filter.UserID = int(rowInt(auth.UserRow, "id"))
 	}
 	filter.Status = q.Get("status")
 	filter.Search = q.Get("search")
@@ -1412,6 +1430,10 @@ func (a *App) handleMediaGenerationGet(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 404, "任务不存在")
 		return
 	}
+	if !mediaCanAccessOwned(auth, generation["userId"]) {
+		a.fail(w, 404, "任务不存在")
+		return
+	}
 	a.json(w, 200, map[string]any{"generation": generation, "user": a.mediaFreshUser(rowInt(auth.UserRow, "id"))})
 }
 
@@ -1611,7 +1633,8 @@ func (a *App) handleMediaGenerationDelete(w http.ResponseWriter, r *http.Request
 }
 
 func (a *App) handleMediaShotGenerations(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.mediaAuth(w, r); !ok {
+	auth, ok := a.mediaAuth(w, r)
+	if !ok {
 		return
 	}
 	id := pathID(r, "id")
@@ -1624,7 +1647,11 @@ func (a *App) handleMediaShotGenerations(w http.ResponseWriter, r *http.Request)
 		a.fail(w, 404, "片段不存在")
 		return
 	}
-	generations, err := a.mediaListGenerationsFast(mediaGenerationFilter{ShotID: id, Limit: 40, IncludeDetails: true})
+	filter := mediaGenerationFilter{ShotID: id, Limit: 40, IncludeDetails: true}
+	if !mediaIsAdminAuth(auth) {
+		filter.UserID = int(rowInt(auth.UserRow, "id"))
+	}
+	generations, err := a.mediaListGenerationsFast(filter)
 	if err != nil {
 		a.mediaFailErr(w, err, "服务器内部错误")
 		return
@@ -1651,9 +1678,13 @@ func (a *App) mediaGetImageFull(id string) (map[string]any, error) {
 	return mediaMapImageGenerationWithRetention(row), nil
 }
 
-func mediaImageGenerationWhere(status, search string) (string, []any) {
+func mediaImageGenerationWhere(status, search string, userID int) (string, []any) {
 	where := []string{}
 	params := []any{}
+	if userID > 0 {
+		where = append(where, "ig.user_id = ?")
+		params = append(params, userID)
+	}
 	if status != "" {
 		if status == "active" {
 			where = append(where, "ig.status IN ('queued','submitting','processing')")
@@ -1674,8 +1705,8 @@ func mediaImageGenerationWhere(status, search string) (string, []any) {
 	return clause, params
 }
 
-func (a *App) mediaListImageGenerations(status, search string, limit int, includeDetails bool) ([]map[string]any, error) {
-	clause, params := mediaImageGenerationWhere(status, search)
+func (a *App) mediaListImageGenerations(status, search string, userID, limit int, includeDetails bool) ([]map[string]any, error) {
+	clause, params := mediaImageGenerationWhere(status, search, userID)
 	if limit < 1 {
 		limit = 1
 	}
@@ -1705,8 +1736,8 @@ func (a *App) mediaListImageGenerations(status, search string, limit int, includ
 
 // mediaListImageGenerationsFast mirrors mediaListImageGenerations (see
 // TestPerf20FastPathParity) with typed rows and raw JSON passthrough.
-func (a *App) mediaListImageGenerationsFast(status, search string, limit int, includeDetails bool) ([]perfImageGenerationDTO, error) {
-	clause, params := mediaImageGenerationWhere(status, search)
+func (a *App) mediaListImageGenerationsFast(status, search string, userID, limit int, includeDetails bool) ([]perfImageGenerationDTO, error) {
+	clause, params := mediaImageGenerationWhere(status, search, userID)
 	if limit < 1 {
 		limit = 1
 	}
@@ -1726,7 +1757,8 @@ func (a *App) mediaImageStats() (map[string]any, error) {
 }
 
 func (a *App) handleMediaImageGenerationList(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.mediaAuth(w, r); !ok {
+	auth, ok := a.mediaAuth(w, r)
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
@@ -1734,7 +1766,15 @@ func (a *App) handleMediaImageGenerationList(w http.ResponseWriter, r *http.Requ
 	if v := q.Get("limit"); v != "" {
 		limit = toInt(v, 80)
 	}
-	generations, err := a.mediaListImageGenerationsFast(q.Get("status"), q.Get("search"), limit, q.Get("includeDetails") != "false")
+	userID := 0
+	if mediaIsAdminAuth(auth) {
+		if v := q.Get("userId"); v != "" {
+			userID = toInt(v, 0)
+		}
+	} else {
+		userID = int(rowInt(auth.UserRow, "id"))
+	}
+	generations, err := a.mediaListImageGenerationsFast(q.Get("status"), q.Get("search"), userID, limit, q.Get("includeDetails") != "false")
 	if err != nil {
 		a.mediaFailErr(w, err, "服务器内部错误")
 		return
@@ -1947,6 +1987,10 @@ func (a *App) handleMediaImageGenerationGet(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if generation == nil {
+		a.fail(w, 404, "图片任务不存在")
+		return
+	}
+	if !mediaCanAccessOwned(auth, generation["userId"]) {
 		a.fail(w, 404, "图片任务不存在")
 		return
 	}
@@ -3567,15 +3611,22 @@ func (a *App) mediaGetSkillRunFull(id string) (map[string]any, error) {
 	return mediaMapScriptRunWithRetention(row), nil
 }
 
-func (a *App) mediaListSkillRuns(projectID int) ([]map[string]any, error) {
-	rows, err := a.queryRows(`SELECT r.id, r.project_id, r.user_id, r.skill_key, r.title, r.instruction,
+func (a *App) mediaListSkillRuns(projectID, userID int) ([]map[string]any, error) {
+	query := `SELECT r.id, r.project_id, r.user_id, r.skill_key, r.title, r.instruction,
       r.script_snapshot, r.options_json, r.llm_channel_id, r.llm_model, r.status,
       r.stage, r.output, r.error_message, r.finish_reason, r.prompt_tokens,
       r.completion_tokens, r.elapsed_ms, r.logs_json, r.created_at, r.started_at,
       r.completed_at, r.updated_at, r.expired_at, u.name AS user_name, l.name AS llm_channel_name
      FROM script_runs r LEFT JOIN users u ON u.id = r.user_id
      LEFT JOIN llm_channels l ON l.id = r.llm_channel_id
-     WHERE r.project_id = ? ORDER BY r.created_at DESC, r.rowid DESC LIMIT 60`, projectID)
+     WHERE r.project_id = ?`
+	params := []any{projectID}
+	if userID > 0 {
+		query += " AND r.user_id = ?"
+		params = append(params, userID)
+	}
+	query += " ORDER BY r.created_at DESC, r.rowid DESC LIMIT 60"
+	rows, err := a.queryRows(query, params...)
 	if err != nil {
 		return nil, err
 	}
@@ -3677,7 +3728,8 @@ func (a *App) handleMediaSkillsList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *App) handleMediaSkillRunList(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.mediaAuth(w, r); !ok {
+	auth, ok := a.mediaAuth(w, r)
+	if !ok {
 		return
 	}
 	id := pathID(r, "id")
@@ -3690,7 +3742,11 @@ func (a *App) handleMediaSkillRunList(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, 404, "项目不存在")
 		return
 	}
-	runs, err := a.mediaListSkillRuns(id)
+	userID := 0
+	if !mediaIsAdminAuth(auth) {
+		userID = int(rowInt(auth.UserRow, "id"))
+	}
+	runs, err := a.mediaListSkillRuns(id, userID)
 	if err != nil {
 		a.mediaFailErr(w, err, "服务器内部错误")
 		return
@@ -3840,7 +3896,8 @@ func (a *App) handleMediaSkillRunCreate(w http.ResponseWriter, r *http.Request) 
 }
 
 func (a *App) handleMediaSkillRunGet(w http.ResponseWriter, r *http.Request) {
-	if _, ok := a.mediaAuth(w, r); !ok {
+	auth, ok := a.mediaAuth(w, r)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
@@ -3850,6 +3907,10 @@ func (a *App) handleMediaSkillRunGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if run == nil {
+		a.fail(w, 404, "技能任务不存在")
+		return
+	}
+	if !mediaCanAccessOwned(auth, run["userId"]) {
 		a.fail(w, 404, "技能任务不存在")
 		return
 	}

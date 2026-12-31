@@ -158,11 +158,11 @@ func TestPerf20FastPathParity(t *testing.T) {
 		path   string
 		filter mediaGenerationFilter
 	}{
-		{"generations details", "/api/generations?limit=60", mediaGenerationFilter{Limit: 60, IncludeDetails: true}},
-		{"generations slim", "/api/generations?limit=60&includeDetails=false", mediaGenerationFilter{Limit: 60}},
-		{"generations status", "/api/generations?limit=3&status=active", mediaGenerationFilter{Limit: 3, Status: "active", IncludeDetails: true}},
-		{"generations search", "/api/generations?limit=5&search=" + "%E5%BC%82%E5%B8%B8", mediaGenerationFilter{Limit: 5, Search: "异常", IncludeDetails: true}},
-		{"generations project", fmt.Sprintf("/api/generations?limit=200&projectId=%d", pid), mediaGenerationFilter{Limit: 200, ProjectID: int(pid), IncludeDetails: true}},
+		{"generations details", "/api/generations?limit=60", mediaGenerationFilter{UserID: int(h.uid), Limit: 60, IncludeDetails: true}},
+		{"generations slim", "/api/generations?limit=60&includeDetails=false", mediaGenerationFilter{UserID: int(h.uid), Limit: 60}},
+		{"generations status", "/api/generations?limit=3&status=active", mediaGenerationFilter{UserID: int(h.uid), Limit: 3, Status: "active", IncludeDetails: true}},
+		{"generations search", "/api/generations?limit=5&search=" + "%E5%BC%82%E5%B8%B8", mediaGenerationFilter{UserID: int(h.uid), Limit: 5, Search: "异常", IncludeDetails: true}},
+		{"generations project", fmt.Sprintf("/api/generations?limit=200&projectId=%d", pid), mediaGenerationFilter{UserID: int(h.uid), Limit: 200, ProjectID: int(pid), IncludeDetails: true}},
 	} {
 		want, err := app.mediaListGenerations(tc.filter)
 		if err != nil {
@@ -173,7 +173,7 @@ func TestPerf20FastPathParity(t *testing.T) {
 	}
 
 	// ---- GET /api/shots/{id}/generations ----
-	wantShot, err := app.mediaListGenerations(mediaGenerationFilter{ShotID: int(shotID), Limit: 40, IncludeDetails: true})
+	wantShot, err := app.mediaListGenerations(mediaGenerationFilter{UserID: int(h.uid), ShotID: int(shotID), Limit: 40, IncludeDetails: true})
 	if err != nil {
 		t.Fatalf("canonical shot generations: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestPerf20FastPathParity(t *testing.T) {
 		{"image generations status", "/api/image-generations?limit=4&status=failed", "failed", "", 4, true},
 		{"image generations search", "/api/image-generations?limit=6&search=" + "%E5%BC%82%E5%B8%B8", "", "异常", 6, true},
 	} {
-		want, err := app.mediaListImageGenerations(tc.status, tc.search, tc.limit, tc.details)
+		want, err := app.mediaListImageGenerations(tc.status, tc.search, int(h.uid), tc.limit, tc.details)
 		if err != nil {
 			t.Fatalf("%s canonical: %v", tc.name, err)
 		}
