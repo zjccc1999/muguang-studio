@@ -16,7 +16,7 @@
 
 ## 下载
 
-从 GitHub Release [go-v1.0.2](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v1.0.2) 下载对应平台的单个二进制，并附有 `SHA256SUMS.txt` 供校验：
+从 GitHub Release [go-v2.0.0](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v2.0.0) 下载对应平台的单个二进制，并附有 `SHA256SUMS.txt` 供校验：
 
 | 平台 | 架构 | 资产 |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ Linux / macOS 首次运行前执行 `chmod +x`。下文以 `muguang` 指代下�
 校验方式（以 Linux amd64 为例）：
 
 ```sh
-curl -L -O https://github.com/zjccc1999/muguang-studio/releases/download/go-v1.0.2/SHA256SUMS.txt
+curl -L -O https://github.com/zjccc1999/muguang-studio/releases/download/go-v2.0.0/SHA256SUMS.txt
 grep muguang-go-linux-amd64 SHA256SUMS.txt
 sha256sum muguang-go-linux-amd64
 ```
@@ -47,7 +47,7 @@ Linux / macOS 的裸 CLI 二进制没有文件管理器图标：Linux 用 [`pack
 
 Windows 用户不需要命令行，下载后直接双击即可使用：
 
-1. 从 [go-v1.0.2](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v1.0.2) 下载 `muguang-go-windows-amd64.exe`（Intel/AMD 64 位 Windows 10/11；Windows on Arm 下载 `muguang-go-windows-arm64.exe`）。
+1. 从 [go-v2.0.0](https://github.com/zjccc1999/muguang-studio/releases/tag/go-v2.0.0) 下载 `muguang-go-windows-amd64.exe`（Intel/AMD 64 位 Windows 10/11；Windows on Arm 下载 `muguang-go-windows-arm64.exe`）。
 2. 把 exe 放到一个固定目录（例如 `D:\muguang-studio\`），**直接双击**。程序会启动内嵌 Go 后端并默认进入桌面托盘模式：后端健康后显示品牌托盘图标，并自动打开独立应用窗口访问 `http://127.0.0.1:8787`；右键托盘图标可选择「打开幕光工作室」「隐藏到托盘」「退出并停止服务」。无需再加 `--tray`，也不需要安装额外运行时或解压依赖。
 3. 首次登录默认管理员为 `admin@zjccc` / `zjccc`，登录后请修改密码。数据与媒体保存在 exe 所在目录的 `runtime\data`、`runtime\storage`；移动程序时请把整个目录一起移动或备份。
 4. 双击启动仍会保留一个控制台窗口显示日志；运行期间请保持它打开。关闭控制台窗口或按 `Ctrl+C` 会停止服务；日常退出也可用托盘右键菜单「退出并停止服务」。需要再次使用就重新双击。
@@ -122,11 +122,11 @@ Apple 芯片 Mac 推荐直接使用原生 `arm64` Go 单文件版，不需要安
 mkdir -p "$HOME/muguang-studio"
 cd "$HOME/muguang-studio"
 curl -L -o muguang-go-darwin-arm64 \
-  https://github.com/zjccc1999/muguang-studio/releases/download/go-v1.0.2/muguang-go-darwin-arm64
+  https://github.com/zjccc1999/muguang-studio/releases/download/go-v2.0.0/muguang-go-darwin-arm64
 
 # 2. 校验 SHA-256（与 SHA256SUMS.txt 中的值一致）
 curl -L -o SHA256SUMS.txt \
-  https://github.com/zjccc1999/muguang-studio/releases/download/go-v1.0.2/SHA256SUMS.txt
+  https://github.com/zjccc1999/muguang-studio/releases/download/go-v2.0.0/SHA256SUMS.txt
 grep muguang-go-darwin-arm64 SHA256SUMS.txt
 shasum -a 256 muguang-go-darwin-arm64
 
@@ -164,7 +164,7 @@ uname -m   # x86_64 使用 amd64；aarch64 使用 arm64
 
 # 下面以 amd64 为例；ARM64 把文件名替换为 muguang-go-linux-arm64
 curl -L -o muguang-go-linux-amd64 \
-  https://github.com/zjccc1999/muguang-studio/releases/download/go-v1.0.2/muguang-go-linux-amd64
+  https://github.com/zjccc1999/muguang-studio/releases/download/go-v2.0.0/muguang-go-linux-amd64
 chmod +x muguang-go-linux-amd64
 ./muguang-go-linux-amd64 version
 ./muguang-go-linux-amd64 start --root "$HOME/muguang-studio"
@@ -183,7 +183,7 @@ docker compose up -d --build
 或直接拉取镜像运行：
 
 ```sh
-docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:go-v1.0.2
+docker run -p 8787:8787 -v muguang-data:/data ghcr.io/zjccc1999/muguang-studio:go-v2.0.0
 ```
 
 也可以使用 `ghcr.io/zjccc1999/muguang-studio:latest`。仓库根目录的 [Dockerfile](../Dockerfile) 与 [compose.yaml](../compose.yaml) 使用同一镜像定义和持久卷 `/data`：数据与媒体保存在卷内的 `/data/data` 与 `/data/storage`，容器映射 `8787:8787`。升级时保留卷，拉取新镜像并重建容器即可。
